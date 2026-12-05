@@ -12,7 +12,7 @@
 <!-- Read-only for the Coder. The Auditor checks the directory is unchanged since the latest SHA below. -->
 <!-- On re-baselining, add the new SHA as a new line; never delete earlier lines (audit trail). -->
 - **Directory:** `tests/acceptance/`
-- **Baseline SHA:** `<sha>` — YYYY-MM-DD — initial baseline, approved by [user]
+- **Baseline SHA:** `a8927d92bbffcc83be340f8a6fe4b67a11471cc8` — 2026-12-05 — initial baseline (design.md revision 3, approved by the user 2026-12-05: "Approve revision 3"; Standard tier, no coverage-table gate)
 
 ## Coder Checkpoints (filled by Claude — orchestrator, before each Coder invocation)
 <!-- Read-only for the Coder. The Auditor's boundary check compares against the latest line. Add one line per invocation; never delete earlier lines (audit trail). -->
