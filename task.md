@@ -14,6 +14,7 @@
 - **Directory:** `tests/acceptance/`
 - **Baseline SHA:** `a8927d92bbffcc83be340f8a6fe4b67a11471cc8` — 2026-12-05 — initial baseline (design.md revision 3, approved by the user 2026-12-05: "Approve revision 3"; Standard tier, no coverage-table gate)
 - **Baseline SHA:** `ccfb9905391001dbedc2d381aabd9a665097f29f` — 2026-12-05 — re-baseline, defects A (INV-18 assertion in `engine_properties.rs` asserted more than C-14/C-19) and B (`RawPipe` synchronous-handle deadlock in `src/win.rs`) reported by the Coder
+- **Baseline SHA:** `cbf1144785af23f0993d8e571087f9a9ab88a167` — 2026-12-06 — re-baseline, Phase 1 revision 4 (approved by the user 2026-12-05: "Approve revision 4"): C-93 and INV-20 tests, C-28 off-inventory note test; `ScopeQuery`/`scopes_from_query` stubs added to `rpy-core`
 
 ## Coder Checkpoints (filled by Claude — orchestrator, before each Coder invocation)
 <!-- Read-only for the Coder. The Auditor's boundary check compares against the latest line. Add one line per invocation; never delete earlier lines (audit trail). -->
