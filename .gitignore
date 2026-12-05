@@ -5,3 +5,5 @@
 *.rpylex
 *.rpyconv
 *.proptest-regressions
+# Session worktrees
+/.claude/worktrees/

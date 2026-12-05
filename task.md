@@ -3,8 +3,8 @@
 > **Workflow:** Standard SDLC — Phase 2 (Coder)
 > **Assigned to:** `coder` subagent (`.claude/agents/coder.md`)
 > **Coder model:** `claude-haiku-5-5`, effort `high` (pinned in `coder.md` frontmatter; record any change here)
-> **Source of truth:** `design.md` revision 2. Section A is the WHAT (clauses C-01–C-89, errors E-01–E-30, invariants INV-01–INV-19). Section B is the WHERE (stack, components, trust boundaries, persistence)
-> **Status:** `Blocked` — `design.md` revision 2 and this `task.md` were approved by the user on 2026-12-05 ("Approve with defaults"). The revision 3 amendment (Phase 1.5 gaps G-1, G-2 and minor ambiguities) was approved by the user on 2026-12-05 ("Approve revision 3"), with Q-13 resolved as yes (Auditor review plus a Phase 4 manual checklist for the B.7a (b) items; the user runs the C-73 two-monitor check if they have a second monitor, otherwise it is recorded as Auditor review only). Waiting for the Phase 1.5 baseline
+> **Source of truth:** `design.md` revision 3. Section A is the WHAT (clauses C-01–C-92, errors E-01–E-30, invariants INV-01–INV-19). Section B is the WHERE (stack, components, trust boundaries, persistence)
+> **Status:** `In Progress` — Phase 1.5 baseline locked at `a8927d9`; data vendored; ready for the Coder. `design.md` revision 2 and this `task.md` were approved by the user on 2026-12-05 ("Approve with defaults"). The revision 3 amendment (Phase 1.5 gaps G-1, G-2 and minor ambiguities) was approved by the user on 2026-12-05 ("Approve revision 3"), with Q-13 resolved as yes (Auditor review plus a Phase 4 manual checklist for the B.7a (b) items; the user runs the C-73 two-monitor check if they have a second monitor, otherwise it is recorded as Auditor review only).
 
 ---
 
@@ -21,7 +21,7 @@
 - **Checkpoint SHA:** `<sha>` — YYYY-MM-DD HH:MM — invocation 1 — initial
 
 ## Prerequisites (orchestrator, before the first Coder invocation)
-- [ ] Pinned data sources vendored into `data/sources/`, with `SOURCES.toml` recording the commit SHA and the SHA-256 of each file:
+- [x] Pinned data sources vendored (2026-12-05: rime-luna-pinyin@84685a7, rime-essay@d95eeae, OpenCC@f850085) into `data/sources/`, with `SOURCES.toml` recording the commit SHA and the SHA-256 of each file:
   - rime-luna-pinyin and rime-essay (LGPL-3.0)
   - OpenCC `STPhrases.txt` and `STCharacters.txt` (Apache-2.0)
 
