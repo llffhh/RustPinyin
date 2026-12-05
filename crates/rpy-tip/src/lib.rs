@@ -41,6 +41,8 @@ mod input_scope;
 #[cfg(windows)]
 mod register;
 #[cfg(windows)]
+mod render;
+#[cfg(windows)]
 mod service;
 #[cfg(windows)]
 mod ui_element;

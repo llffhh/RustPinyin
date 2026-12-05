@@ -3,7 +3,8 @@
 #
 # Language-agnostic security gates (secrets, dependency CVEs, SAST) run as-is.
 # RustPinyin M1 (design.md B.1, B.7, B.9): lint-test runs on windows-2025 (fmt, clippy, unit tests, the locked
-# acceptance suite in debug and release); inv17-portability runs the portable crates on ubuntu-24.04 (INV-17).
+# acceptance suite in debug and release); installer builds the MSI with WiX 7.0.1 on windows-2025 and uploads it
+# (B.8); inv17-portability runs the portable crates on ubuntu-24.04 (INV-17).
 # The smoke E2E tests (tests/acceptance/smoke) run against staging in Phase 4, never here.
 # The Rust toolchain is the one pinned in rust-toolchain.toml; rustup installs it on first use.
 #
@@ -109,6 +110,45 @@ jobs:
         run: cargo test -p rpy-acceptance --release
       - name: Smoke tests compile (not run; they run on staging in Phase 4)
         run: cargo test -p rpy-smoke --no-run
+
+  # design.md B.8 (revision 4): the MSI is built only here, never on a developer PC. WiX 7.0.1 is the dotnet tool
+  # pinned in .config/dotnet-tools.json; installer/build-msi.ps1 runs it and writes the MSI and its SHA-256.
+  installer:
+    name: installer
+    runs-on: windows-2025
+    timeout-minutes: 45
+    needs: lint-test
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The .NET SDK that runs the WiX tool. TODO(pin): replace the tag with a commit SHA (# v4) before the
+      # first run; the Coder cannot resolve SHAs offline.
+      - name: Install the .NET SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            8.0.x
+            10.0.x
+      - name: Build release binaries
+        run: cargo build --release --workspace
+      - name: Build the system lexicon and converter from the vendored sources
+        run: |
+          mkdir -p target/rpy-data
+          cargo run --release -p rpy-dictc -- rime --dict data/sources/rime-luna-pinyin/luna_pinyin.dict.yaml --essay data/sources/rime-essay/essay.txt --out target/rpy-data/system.rpylex --source "rime-luna-pinyin@84685a7 + rime-essay@d95eeae"
+          cargo run --release -p rpy-dictc -- opencc --phrases data/sources/opencc/STPhrases.txt --chars data/sources/opencc/STCharacters.txt --out target/rpy-data/s2t.rpyconv --source "OpenCC@f850085"
+      - name: Build the MSI (WiX 7.0.1, dotnet tool)
+        shell: pwsh
+        run: ./installer/build-msi.ps1
+      # Unsigned unless the signing secret is configured (C-88); the release step attaches the same files.
+      - name: Upload the MSI
+        uses: actions/upload-artifact@v4 # TODO(pin): replace the tag with a commit SHA before the first run
+        with:
+          name: RustPinyin-msi
+          if-no-files-found: error
+          path: |
+            target/installer/*.msi
+            target/installer/*.msi.sha256
 
   inv17-portability:
     name: inv17-portability

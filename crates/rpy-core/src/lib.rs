@@ -545,9 +545,29 @@ pub enum ScopeQuery<'a> {
 }
 
 /// C-93: maps an input-scope query result to `HostTraits::scopes`. Never panics.
-#[allow(unused_variables)]
+///
+/// `Read` gives one kind per value, in order. `NotSet` gives no kinds (an ordinary field). `Failed` gives
+/// `[Private]`, so an unreadable scope composes but never learns (INV-20, C-44).
 pub fn scopes_from_query(q: ScopeQuery<'_>) -> Vec<ScopeKind> {
-    todo!()
+    match q {
+        ScopeQuery::Read(values) => values.iter().map(|&v| scope_of_value(v)).collect(),
+        ScopeQuery::NotSet => Vec::new(),
+        ScopeQuery::Failed => vec![ScopeKind::Private],
+    }
+}
+
+/// C-93: the kind of one `InputScope` value (the `IS_*` enumeration). Every other value, including negative
+/// ones, is `Other`.
+fn scope_of_value(v: i32) -> ScopeKind {
+    match v {
+        // IS_PASSWORD, IS_NUMERIC_PASSWORD
+        31 | 63 => ScopeKind::Password,
+        // IS_NUMERIC_PIN, IS_ALPHANUMERIC_PIN, IS_ALPHANUMERIC_PIN_SET
+        64..=66 => ScopeKind::Pin,
+        // IS_PRIVATE
+        61 => ScopeKind::Private,
+        _ => ScopeKind::Other,
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]

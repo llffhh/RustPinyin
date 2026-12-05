@@ -26,6 +26,7 @@ $required = @(
     (Join-Path $root 'licenses\LICENSE-MIT'),
     (Join-Path $root 'licenses\LICENSE-APACHE'),
     (Join-Path $root 'licenses\NOTICE'),
+    (Join-Path $root 'licenses\GPL-3.0.txt'),
     (Join-Path $root 'licenses\rime\LICENSE-LGPL-3.0'),
     (Join-Path $root 'licenses\opencc\LICENSE-APACHE-2.0'),
     (Join-Path $root 'data\sources\SOURCES.toml'),
@@ -35,15 +36,16 @@ $required = @(
 $missing = $required | Where-Object { -not (Test-Path $_) }
 if ($missing) { throw "Missing installer inputs:`n$($missing -join "`n")" }
 
-# The GPL-3.0 text is required by the LGPL-3.0 notice (licenses\GPL-3.0-MISSING.txt explains how to add it).
-$gpl = Join-Path $root 'licenses\GPL-3.0.txt'
-if (-not (Test-Path $gpl)) { throw 'licenses\GPL-3.0.txt is missing; see licenses\GPL-3.0-MISSING.txt.' }
-
 New-Item -ItemType Directory -Force -Path $outDir | Out-Null
 $msi = Join-Path $outDir "RustPinyin-$version-x64.msi"
 
 & dotnet tool restore
 if ($LASTEXITCODE -ne 0) { throw 'dotnet tool restore failed.' }
+
+# WiX 7 asks for its licence acceptance once per machine. The project is non-commercial open source (B.9, Q-04).
+# A failure here is not fatal: if acceptance is still required, `wix build` below stops with the reason.
+& dotnet tool run wix -- eula accept wix7
+if ($LASTEXITCODE -ne 0) { Write-Warning 'WiX EULA acceptance returned a non-zero exit code; continuing.' }
 
 & dotnet tool run wix -- build -arch x64 `
     -d "Version=$version" -d "BinDir=$binDir" -d "DataDir=$dataDir" -d "RepoDir=$root" `

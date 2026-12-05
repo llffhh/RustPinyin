@@ -22,6 +22,7 @@
 <!-- Rejection limit: the first three "rejected by" lines need no decision. Before writing the fourth (and every later one), stop and ask the user; record the decision on that line, e.g. "rejected by Auditor — round 5 approved by [user]". -->
 - **Checkpoint SHA:** `efea4ca0a168e98fc3f9ded34417e4d138213884` — 2026-12-05 18:58 — invocation 1 — initial
 - **Checkpoint SHA:** `0f6d68006cc3eba3f1c62e2cd0139b8875e38b43` — 2026-12-05 20:37 — invocation 2 — re-baseline (ccfb990) + incomplete handoff from invocation 1 (not a rejection)
+- **Checkpoint SHA:** `b8e5b03417d38fb1fdf60314c24222646446c032` — 2026-12-06 00:04 — invocation 3 — Phase 1 revision 4 + re-baseline (cbf1144); Direct2D deviation fix (not a rejection)
 
 ## Prerequisites (orchestrator, before the first Coder invocation)
 - [x] Pinned data sources vendored (2026-12-05: rime-luna-pinyin@84685a7, rime-essay@d95eeae, OpenCC@f850085) into `data/sources/`, with `SOURCES.toml` recording the commit SHA and the SHA-256 of each file:
@@ -34,9 +35,11 @@
 ## Setup & Scaffolding
 - [x] Cargo workspace with the packages in design.md A.1 (`rpy-engine`, `rpy-dict`, `rpy-core`, `rpy-tip`, `rpy-broker`, `rpy-ctl`, `rpy-dictc`) plus the existing `tests/acceptance` packages as members (you choose the file layout)
 - [x] `rust-toolchain.toml` pinned to 1.100.1, edition 2024; `rpy-tip` built with `panic = "unwind"` (C-68)
-- [ ] Dependencies exactly as in design.md B.1 "Allowed dependencies", at the pinned versions; `Cargo.lock` committed
+- [x] Dependencies exactly as in design.md B.1 "Allowed dependencies", at the pinned versions; `Cargo.lock` committed
   - not ticked (iteration 2): `git diff` of `Cargo.lock` against HEAD is empty, so the lock is unchanged since the checkpoint; `thiserror` (design B.1 "Errors") is in the lock but no workspace crate uses it; `embed-resource` (design B.1 build) is not in the lock and cannot be resolved offline; both stay declared in the root `Cargo.toml` (decisions in Iteration 2)
-- [ ] Licence files: `LICENSE-MIT`, `LICENSE-APACHE`, `NOTICE` (project + OpenCC attribution), and the LGPL-3.0/GPL-3.0 texts for the Rime data
+  - ticked in iteration 3: `thiserror` and `embed-resource` are removed from the root `Cargo.toml` (revision 4). `cargo check --locked --offline --workspace` passes, and `Cargo.lock` has no diff. `thiserror` stays in the lock only as a transitive dependency of the pinned `rusqlite` (`sqlite-wasm-rs` to `rsqlite-vfs`), which B.1 allows. `embed-resource` is not in the lock. No manifest warnings remain
+- [x] Licence files: `LICENSE-MIT`, `LICENSE-APACHE`, `NOTICE` (project + OpenCC attribution), and the LGPL-3.0/GPL-3.0 texts for the Rime data
+  - done in iteration 3: the orchestrator added the official `licenses/GPL-3.0.txt` and removed the placeholder. The references to `GPL-3.0-MISSING.txt` in both `NOTICE` files and in `installer/build-msi.ps1` are updated; `build-msi.ps1` now requires `licenses\GPL-3.0.txt` in its input list
   - partly done in iteration 1 and checked in iteration 2: root and `licenses/` copies of `LICENSE-MIT`, `LICENSE-APACHE` and `NOTICE` (with the Rime and OpenCC attribution); `licenses/rime/LICENSE-LGPL-3.0`; `licenses/opencc/LICENSE-APACHE-2.0`. The GPL-3.0 full text is not available offline, so `licenses/GPL-3.0-MISSING.txt` stands in for it and this item stays open until `licenses/GPL-3.0.txt` is added (Iteration 2)
 - [x] CI: replace the SETUP placeholders in `.github/workflows/sdlc-ci.yml`:
   - the `lint-test` job runs on `windows-2025`: fmt, clippy `-D warnings`, unit tests, and `cargo test -p rpy-acceptance` in debug and `--release`
@@ -88,20 +91,25 @@
   - broker client, data loading, UI-element protocol, panic containment
   - no language-bar item and no other UI
   - done in iteration 2: compartment sinks (C-64), UIElement protocol (C-67, `ui_element.rs`), INV-16 input-scope detection (`input_scope.rs`, fail-closed for the policy's scope kinds), display attribute provider (`display.rs`). The live TSF behaviour of these (compartment advise, scope read in a real context, attribute rendering) is not verified here and is listed under Iteration 2 Flagged
-- [ ] **Candidate window (in `rpy-tip`)** — C-70–C-79:
+- [x] **Candidate window (in `rpy-tip`)** — C-70–C-79:
   - layered, never activated, follows the caret
   - per-monitor DPI; one-row built-in style with light/dark, accent colour and script font
   - mouse, UIA provider, WinEvents, render-failure handling
   - not ticked (iteration 2): the UIA provider (C-76, `uia.rs`) and the Windows accent colour (C-41, C-74, `accent.rs`) are implemented. The window is drawn with GDI (`window.rs`), but design B.1 names Direct2D and DirectWrite for it: this stack deviation is reported to the orchestrator to route back (Iteration 2)
-- [ ] **Revision 4 changes** (design.md "What changed in revision 4"):
-  - [ ] Candidate window renders with Direct2D + DirectWrite (B.1, with the listed `windows` features); any other renderer is replaced
-  - [ ] TIP derives `scopes` through `scopes_from_query` (C-58, C-93); a field whose input scope cannot be read composes but sends no `Learn` (INV-20)
-  - [ ] `thiserror` and `embed-resource` removed from the workspace manifests and `Cargo.lock`; error types use hand-written `Display`/`Error` with `E-xx: detail` text; `rpy-tip` `build.rs` runs `rc.exe` (Windows SDK 10.0.26100.0) for the icon and version resource, and passes the `.def` file to the linker
-- [ ] **Installer (`installer/`, WiX 7.0.1, built in CI only)** — C-84–C-88. Deliverables are the WiX sources plus a GitHub Actions job on `windows-2025` that installs the .NET SDK and WiX 7.0.1 as a dotnet tool, builds the MSI and uploads it as an artifact (design.md B.8, revision 4). No local MSI build is required:
+  - ticked in iteration 3: the window now draws with Direct2D and DirectWrite into a 32-bit premultiplied DIB (`render.rs`) and is presented with `UpdateLayeredWindow` (per-pixel alpha). The GDI drawing is gone. The layered, never-activated popup, per-monitor-v2 DPI (now taken from the caret's monitor, C-73), the accent colour, INV-19 contrast and the UIA provider are kept. A failed call drops the renderer and retries once with new resources (C-78). A second failure returns E-25 and the window hides. Unit tests read back the drawn pixels
+- [x] **Revision 4 changes** (design.md "What changed in revision 4"):
+  - [x] Candidate window renders with Direct2D + DirectWrite (B.1, with the listed `windows` features); any other renderer is replaced
+    - done in iteration 3. The `windows` features `Win32_Graphics_Direct2D`, `Win32_Graphics_Direct2D_Common`, `Win32_Graphics_DirectWrite`, `Win32_Graphics_Dxgi_Common` and `Win32_Graphics_Gdi` are enabled, and `Foundation_Numerics` is added for `Vector2`
+  - [x] TIP derives `scopes` through `scopes_from_query` (C-58, C-93); a field whose input scope cannot be read composes but sends no `Learn` (INV-20)
+    - done in iteration 3: `input_scope.rs` maps every read to `ScopeQuery::Read`, `NotSet` or `Failed`, and `rpy_core::scopes_from_query` produces the kinds. A failed read is `[Private]`
+  - [x] `thiserror` and `embed-resource` removed from the workspace manifests and `Cargo.lock`; error types use hand-written `Display`/`Error` with `E-xx: detail` text; `rpy-tip` `build.rs` runs `rc.exe` (Windows SDK 10.0.26100.0) for the icon and version resource, and passes the `.def` file to the linker
+    - done in iteration 3: `build.rs` prefers `rc.exe` from SDK 10.0.26100.0 and warns when it falls back to the newest SDK. It now also compiles a VERSIONINFO resource (B.1 "version info"). `Cargo.lock` keeps `thiserror` only as a transitive dependency of `rusqlite` (see the dependencies item)
+- [x] **Installer (`installer/`, WiX 7.0.1, built in CI only)** — C-84–C-88. Deliverables are the WiX sources plus a GitHub Actions job on `windows-2025` that installs the .NET SDK and WiX 7.0.1 as a dotnet tool, builds the MSI and uploads it as an artifact (design.md B.8, revision 4). No local MSI build is required:
   - per-machine x64 MSI: prerequisite check, versioned DLL folder, registration through `DllRegisterServer`
   - ACLs, HKLM Run, optional enable-for-user, silent install
   - uninstall order, major upgrade, optional signing step
   - drafted in iteration 2, not built: `installer/RustPinyin.wxs`, `installer/build-msi.ps1` and `.config/dotnet-tools.json` (WiX 7.0.1). The offline environment has no WiX toolchain and no network, so the MSI is untested (Iteration 2)
+  - ticked in iteration 3 (revision 4, B.8: "WiX sources + CI build job"): the `installer` job in `.github/workflows/sdlc-ci.yml` runs on `windows-2025` after `lint-test`. It installs the .NET SDK, restores WiX 7.0.1 with `dotnet tool restore`, builds the release binaries and the data, runs `installer/build-msi.ps1`, and uploads `target/installer/*.msi` and its `.sha256` as the artifact `RustPinyin-msi`. The MSI is not built locally (expected). Open items: the action pins (see Iteration 3 Flagged) and the WiX EULA command (unverified)
 - [x] **Branding resources** — placeholder black-and-white branding icon (16–48 px, 32-bit alpha) embedded in the DLL for the profile and the taskbar indicator (C-55, Q-08); not copied from Microsoft assets
   - done in iteration 2: `crates/rpy-tip/build.rs` generates the placeholder icon (16, 32 and 48 px, 32-bit alpha), compiles it with `rc.exe` and links it into the DLL; `ExtractAssociatedIcon` returns the 32 px icon at index 0; the DLL exports are exactly the four COM exports
 - [x] All acceptance tests now PASSING (`cargo test -p rpy-acceptance` and `--release`)
@@ -124,14 +132,15 @@
 - [x] All unit tests pass locally (209 across the non-acceptance crates, 0 failed: broker 18, core 55, ctl 4, dict 40, dictc 14, engine 47, rpy-tip 31)
 
 ## Checklist Before Handoff to Auditor
-- [ ] All above tasks checked off
-  - not ticked: see the items above; scope is not complete
+- [x] All above tasks checked off
+  - done in iteration 3: every item above is ticked (the open points are listed in Iteration 3 Flagged for Auditor)
 - [x] Linter passes with zero findings (`cargo fmt --all --check` exit 0; `cargo clippy --workspace --all-targets -- -D warnings` exit 0; the only remaining output is two Cargo manifest warnings for unused workspace dependencies)
 - [x] Full acceptance suite passes
   - done in iteration 2: release 296 passed, 0 failed; debug 295 passed, 1 ignored (C-24, release only); see the acceptance item above
 - [x] Nothing in the acceptance directory created, modified, or deleted (`git status --short tests/acceptance` is empty)
-- [ ] Baseline stubs kept: every public signature, derive and `code()` method unchanged; no `#[must_use]` added to contracted items (design.md A.1)
+- [x] Baseline stubs kept: every public signature, derive and `code()` method unchanged; no `#[must_use]` added to contracted items (design.md A.1)
   - not ticked: in iteration 2 the public signatures of `rpy-engine`, `rpy-dict` and `rpy-core` were compared with design.md A.1 and match; the `rpy-tip` and `rpy-broker` surfaces are not compared, and additions include `rpy-tip` `module_handle`, `module_path`, `class_object` and the test-only modules
+  - ticked in iteration 3: the `rpy-tip` and `rpy-broker` public surfaces were compared with the baseline stubs at `a8927d9` and with A.5 and A.6. Every stub item is present with the same name, fields, derives and `code()`. Additions are allowed extras: `rpy-tip` public modules `data`, `host`, `keymap` and `layout`, the constant `PROFILE_DESCRIPTION`, and `rpy-broker` `BrokerHandle::wait` and `BrokerError::new` (crate-private). One availability difference is flagged: `rpy-tip::registration_plan` is `cfg(windows)` (see Iteration 3 Flagged). `scopes_from_query` and `ScopeQuery` keep the revision 4 stub
 - [x] B.7a (b) items are implemented so the Auditor can review them (named error paths, `ffi_guard` on every COM entry, no write calls in `rpy-tip`)
 - [x] Component boundaries in code match `design.md` Section B:
   - the engine has no Windows dependencies
@@ -233,3 +242,69 @@
 **Files modified in this iteration:** `crates/rpy-broker/src/service.rs` (test module declaration), `crates/rpy-dict/src/lib.rs` (`dead_code` allowance), `crates/rpy-tip/src/input_scope.rs` (tail expression, clippy), `crates/rpy-tip/src/factory.rs` (`CreateInstance` wrapped in `com_guard`), `task.md`. Plus formatting-only changes across the workspace from `cargo fmt --all`.
 
 **Files deleted:** none.
+
+### Iteration 3 — 2026-12-06 00:23
+**Triggered by:** initial invocation of this round (orchestrator, checkpoint `b8e5b03`; design.md revision 4 approved 2026-12-05, re-baselined at `cbf1144`). This is not a rejection; no `coder_feedback.md` was present.
+
+**Done in this iteration (in the orchestrator's order):**
+1. **C-93 and INV-20.** `scopes_from_query` is implemented in `rpy-core` (the stub signature and derives are unchanged; the `#[allow(unused_variables)]` on the stub is removed). `Read` gives one kind per value: 31 and 63 Password, 64 to 66 Pin, 61 Private, every other value Other. `NotSet` gives an empty list. `Failed` gives `[Private]`. Unit tests: `crates/rpy-core/tests/scope_units.rs` (9).
+2. **TIP scope read (C-58).** `crates/rpy-tip/src/input_scope.rs` reads the context into a `Found` (values, not set, or failed) and maps it with `scopes_from_query`. The read is `Failed` when the edit session is refused, `GetAppProperty` fails, `GetValue` fails, the value is not VT_UNKNOWN, the `ITfInputScope` cast fails, or `GetInputScopes` fails. It is `NotSet` when the value is empty. Before this round every failure became an empty list (an ordinary field). The TIP-local `scope_kind` mapping in `host.rs` is removed. `host.rs` tests now check that a failed read reaches the policy as Private (no learning, `Connect`) and that a Password read turns composition off.
+3. **Direct2D and DirectWrite candidate window.** New `crates/rpy-tip/src/render.rs`:
+   - a Direct2D DC render target (96 DPI, `B8G8R8A8_UNORM`, premultiplied) bound to a 32-bit top-down DIB;
+   - DirectWrite text formats and layouts for measuring and drawing, with grayscale text antialiasing;
+   - a rounded background, a border, an optional shadow, the highlight, labels at `label_size_ratio`, candidate text, and the paging arrows;
+   - presentation with `UpdateLayeredWindow` (`ULW_ALPHA`, `AC_SRC_ALPHA`).
+   `window.rs` keeps the layered never-activated popup, hit testing, the click and wheel handling, the UIA snapshot, WinEvents, and `show`/`hide`. The GDI drawing and the colour-key path (`SetLayeredWindowAttributes`) are removed. The `rpy-tip` feature list gains the five `Win32_Graphics_*` features from B.1 and `Foundation_Numerics`.
+4. **Device loss (C-78, E-25).** Any failing render or measure call drops the `Renderer` (factories and surfaces), recreates it, and retries once. A second failure makes `show` return `None`, which the service already reports as E-25. The window is hidden and inline composition continues. No drawing path panics: every D2D and DirectWrite call returns `Result`, and `EndDraw` runs even when the drawing failed.
+5. **DPI (C-73).** The drawing DPI is the DPI of the monitor that holds the resolved caret (`GetDpiForMonitor`, `MDT_EFFECTIVE_DPI`). It falls back to `GetDpiForWindow`, then 96.
+6. **Manifests.** `thiserror` and `embed-resource` are removed from the root `Cargo.toml`. `cargo check --locked --offline --workspace` passes, `Cargo.lock` has no diff, and cargo prints no manifest warnings.
+7. **`build.rs` (B.1 revision 4).** `rc.exe` from Windows SDK 10.0.26100.0 is preferred. If that SDK is absent, the newest installed `rc.exe` is used and a `cargo:warning` names it. The script now also compiles a VERSIONINFO resource (B.1 says "version info"). Unit tests: `version_quad` and `version_resource` (2).
+8. **Signature diff (A.1, A.5, A.6).** `rpy-tip` and `rpy-broker` compared with the baseline stubs at `a8927d9` (see the checklist item). Result: no signature, field, derive or `code()` mismatch. The additions are listed under Deviations and Flagged.
+9. **Installer and CI.** `installer/build-msi.ps1`: GPL placeholder references removed, `licenses\GPL-3.0.txt` added to the required inputs, and `dotnet tool run wix -- eula accept wix7` run before the build (see Flagged). `.github/workflows/sdlc-ci.yml` gains an `installer` job on `windows-2025`, after `lint-test`, that installs .NET 8 and 10, builds the release binaries and the data, runs `build-msi.ps1`, and uploads the MSI and its `.sha256` as the artifact `RustPinyin-msi`. `NOTICE` and `licenses/NOTICE` now refer to the official `licenses/GPL-3.0.txt`.
+10. **Unit tests added.** `rpy-core/tests/scope_units.rs` (9). `rpy-tip` render tests (6): colour conversion, translucent alpha, DIP conversion, rounded rectangles, a real Direct2D paint that reads the premultiplied pixels back (transparent corner, opaque white background), and DIB reuse for the same size. `rpy-tip` window plan tests (4): one row with a next arrow, height scaling with DPI, the widths kept. `rpy-tip` host tests (2, replacing the scope mapping test). `build.rs` tests (2).
+
+**Verification (final, after the last edit):**
+- `cargo fmt --all --check`: exit 0.
+- `cargo clippy --workspace --all-targets --offline -- -D warnings`: exit 0, no warnings.
+- `cargo build --release --workspace --offline`: exit 0, no warnings (no linker warnings either).
+- `cargo check --locked --offline --workspace`: exit 0.
+- Unit tests, `cargo test --workspace --exclude rpy-acceptance --exclude rpy-smoke --offline`: 227 passed, 0 failed.
+- Acceptance, debug, not elevated, `cargo test -p rpy-acceptance --offline`: 305 passed, 0 failed, 1 ignored (C-24, release only). The earlier red run had 9 failures, all in the revision 4 tests, and these now pass.
+- Acceptance, release, not elevated, with `RPY_SYSTEM_LEXICON=target\rpy-data\system.rpylex` and `RPY_S2T_CONVERTER=target\rpy-data\s2t.rpyconv`: 306 passed, 0 failed, 0 ignored. C-24 runs and passes.
+- Smoke package: `cargo test -p rpy-smoke --no-run --offline` builds. Not run.
+- `git status --short tests/acceptance`: empty. `git diff cbf1144 -- tests/acceptance`: empty.
+
+**Assumptions made:**
+- A failed `GetAppProperty` call is `Failed` (private, composes, no learning). A property that is present but empty is `NotSet`. I did not hard-code a TSF "no property" HRESULT, because `TF_E_NOPROP` is not in the pinned `windows` 0.101.0 and I could not confirm its value offline. See Flagged item 1.
+- A property value that is not VT_UNKNOWN is `Failed`. The design lists no case for it, and `Failed` is the conservative choice.
+- An empty `GetInputScopes` list is `Read(&[])`, which gives an empty list (an ordinary field), as C-93 says.
+- DirectWrite's locale is `zh-TW` for the JhengHei family and `zh-CN` otherwise. A null locale gave `E_INVALIDARG` in the first test run, so a real name is required. The design does not name a locale.
+- The DPI for drawing is that of the monitor holding the resolved caret (C-73 reads "the monitor the window is on").
+- `activate()` still passes an empty scope list. No context exists yet, which is the same as `NotSet`. The first focus change reads the real scope.
+
+**Deviations from plan:**
+- **Shadow.** `CS_DROPSHADOW` is removed from the window class. Per-pixel-alpha contents do not take the class shadow, so C-41's "subtle shadow" is drawn inside the row: a 1 DIP translucent black offset under the background (`shadow = true`). The window size is unchanged.
+- **Label size.** Labels are now drawn at `label_size_ratio` (0.85 times the text size), as C-41 says. The GDI version drew labels at the full size. This is a visible change to the look, and the Auditor should check it against C-41.
+- **Colour key.** No `SetLayeredWindowAttributes` and no colour key. The corners are transparent through the DIB's alpha.
+- **Show sequence.** `UpdateLayeredWindow` sets the content and position, and `SetWindowPos(HWND_TOPMOST, SWP_NOACTIVATE | SWP_SHOWWINDOW)` shows the window at that position.
+- **`build.rs`.** The SDK pin and the VERSIONINFO resource are added (see item 7). The fallback to the newest SDK is a deviation from the pin; it is announced by a build warning.
+- **`thiserror` in the lock.** It stays in `Cargo.lock` only as a transitive dependency of the pinned `rusqlite`, through `sqlite-wasm-rs` and `rsqlite-vfs`. B.1 allows transitive dependencies. Removing it would change `rusqlite`.
+
+**Flagged for Auditor:**
+1. **Underspecified clause, C-93 / C-58 (design defect candidate, not structural).** C-93 says `NotSet` means "the context has no input-scope property". It also says `Failed` covers "getting the property ... returned an error". The clause does not say which TSF result a context without the property produces: an error from `GetAppProperty`, or an empty `VT_EMPTY` value. I implemented an error as `Failed`. If the host reports an absent property as an error, every ordinary field becomes `[Private]`. Such fields then compose but never learn, so J-03 (learning) fails on staging. The Phase 4 manual check should confirm that learning works in Notepad. The orchestrator may want C-93 to name the TSF result that means "no property". I did not work around it.
+2. **Live behaviour not verified.** This environment has no TSF host and no display device. Verified here: the renderer's Direct2D output (the offscreen DIB readback test), the scope mapping, and the scope read paths (by review). Not verified: `UpdateLayeredWindow` in a real host, the visual result, the device-loss recovery path (only by review: `window.rs` `render_op`, `render.rs` `Renderer`), and the `GetInputScopes` path in a real TSF context.
+3. **Review points for C-41 and C-74.** Label size now 0.85 times the text (item 2 of the deviations). Shadow drawn inside the row (item 1). Please check both against C-41 with the Phase 4 visual check.
+4. **`registration_plan` availability.** The stub is unconditional. The function is now `#[cfg(windows)]`, because its category GUIDs come from the `windows` crate. The only acceptance test that calls it, `tests/acceptance/tests/tip.rs`, is `#![cfg(windows)]`, so the acceptance suite is unaffected. The non-Windows `rpy-tip` has no `registration_plan`.
+5. **Public additions.** `rpy-tip` adds public modules `data`, `host`, `keymap` and `layout`, and the constant `PROFILE_DESCRIPTION`. `rpy-broker` adds `BrokerHandle::wait` and a crate-private `BrokerError::new`. These are extra public helpers, which A.1 allows. The `BrokerError` fields are private, as A.5 allows.
+6. **CI pins (rule breach until fixed).** `actions/setup-dotnet@v4` and `actions/upload-artifact@v4` are not pinned to commit SHAs, which `sdlc-ci.yml` requires for third-party actions. The Coder has no network access to resolve the SHAs. The workflow carries `TODO(pin)` comments. The orchestrator or Publisher must pin both before the first CI run. The .NET versions `8.0.x` and `10.0.x` are chosen without checking WiX 7.0.1's runtime requirement.
+7. **WiX EULA command (unverified).** `dotnet tool run wix -- eula accept wix7` is my recollection of WiX's licence-acceptance command for version 7. I could not check it offline. A non-zero exit only prints a warning. If acceptance is still needed, the next `wix build` stops with the reason.
+8. **MSI not built.** No WiX toolchain offline (expected, B.8). The MSI, its registration sequence and the `.wxs` remain untested (carried over from Iteration 2, item 8).
+9. **`thiserror` in `Cargo.lock`.** The root manifest no longer declares it. The lock keeps it as a transitive dependency of `rusqlite` (`rsqlite-vfs` to `sqlite-wasm-rs`), which B.1 allows. The Auditor should confirm that is acceptable under "removed from `Cargo.lock`".
+10. **Render device loss and E-25.** `show` returns `None` only after two failed attempts. It also returns `None` when the renderer cannot be created. Both reach the existing E-25 queue in `service.rs`.
+11. **Stale notes.** The Iteration 2 note "the candidate window is drawn with GDI" and its flagged item 9 (stack deviation) are resolved by this iteration. They stay as written, because the audit trail must not be edited.
+
+**Files created:** `crates/rpy-tip/src/render.rs`, `crates/rpy-core/tests/scope_units.rs`.
+
+**Files modified:** `Cargo.toml` (root, `thiserror` and `embed-resource` removed), `crates/rpy-core/src/lib.rs` (`scopes_from_query`), `crates/rpy-tip/Cargo.toml` (features), `crates/rpy-tip/build.rs` (SDK pin, VERSIONINFO, tests), `crates/rpy-tip/src/{host.rs,input_scope.rs,lib.rs,window.rs}`, `installer/build-msi.ps1`, `NOTICE`, `licenses/NOTICE`, `.github/workflows/sdlc-ci.yml`, `task.md`.
+
+**Files deleted:** none by this invocation. The orchestrator removed `licenses/GPL-3.0-MISSING.txt` before it started, and I did not touch it.

@@ -18,5 +18,5 @@ Bundled data (not linked into any program; a separate data file in the installat
    Licence: Apache License 2.0. Text: licenses/opencc/LICENSE-APACHE-2.0.
    Upstream has no NOTICE file at this commit; this attribution is the NOTICE for it.
 
-The GNU General Public License, version 3, referenced by the LGPL-3.0 text, is in licenses/GPL-3.0.txt when the
-full text is available to the build (see licenses/GPL-3.0-MISSING.txt).
+The GNU General Public License, version 3, referenced by the LGPL-3.0 text, is in licenses/GPL-3.0.txt (the
+official text).

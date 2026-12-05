@@ -1,37 +1,36 @@
-//! The candidate window (C-70 to C-75, C-77, C-78): one layered, non-activating, top-most popup row drawn with
-//! GDI. It is created only while candidates exist (C-71). It never takes focus or activation.
+//! The candidate window (C-70 to C-75, C-77, C-78): one layered, non-activating, top-most popup row. The row is drawn
+//! by `render` with Direct2D and DirectWrite and presented with `UpdateLayeredWindow` (design B.1). The window is
+//! created only while candidates exist (C-71), and it never takes focus or activation.
 
 use std::cell::RefCell;
 use std::sync::Once;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use rpy_core::{CaretSource, RectPx, Rgba, SizePx, Style, place_candidate_window, resolve_caret};
-use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use rpy_core::{CaretSource, RectPx, SizePx, Style, place_candidate_window, resolve_caret};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, CreateFontW, CreatePen, CreateSolidBrush, DeleteObject, EndPaint,
-    EnumDisplayMonitors, FONT_CHARSET, FONT_CLIP_PRECISION, FONT_OUTPUT_PRECISION, FONT_QUALITY,
-    FillRect, GetDC, GetMonitorInfoW, GetTextExtentPoint32W, HDC, HMONITOR, InvalidateRect,
-    MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromRect, PAINTSTRUCT, PS_SOLID, ReleaseDC,
-    RoundRect, SelectObject, SetBkMode, SetTextColor, TRANSPARENT, TextOutW,
+    EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO,
+    MonitorFromRect,
 };
 use windows::Win32::UI::Accessibility::{
     NotifyWinEvent, UIA_MenuClosedEventId, UIA_MenuOpenedEventId,
 };
 use windows::Win32::UI::HiDpi::{
-    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext,
+    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForMonitor, GetDpiForWindow,
+    MDT_EFFECTIVE_DPI, SetThreadDpiAwarenessContext,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CREATESTRUCTW, CS_DROPSHADOW, CreateWindowExW, DefWindowProcW, DestroyWindow,
-    EVENT_OBJECT_IME_CHANGE, EVENT_OBJECT_IME_HIDE, EVENT_OBJECT_IME_SHOW, GWLP_USERDATA,
-    GetClientRect, GetWindowLongPtrW, GetWindowRect, HWND_TOPMOST, IsWindowVisible, LWA_ALPHA,
-    LWA_COLORKEY, RegisterClassExW, SW_HIDE, SWP_NOACTIVATE, SWP_SHOWWINDOW,
-    SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos, ShowWindow, WM_GETOBJECT,
-    WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEWHEEL, WM_NCCREATE, WM_NCDESTROY, WM_PAINT,
-    WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    CREATESTRUCTW, CreateWindowExW, DefWindowProcW, DestroyWindow, EVENT_OBJECT_IME_CHANGE,
+    EVENT_OBJECT_IME_HIDE, EVENT_OBJECT_IME_SHOW, GWLP_USERDATA, GetClientRect, GetWindowLongPtrW,
+    GetWindowRect, HWND_TOPMOST, IsWindowVisible, RegisterClassExW, SW_HIDE, SWP_NOACTIVATE,
+    SWP_SHOWWINDOW, SetWindowLongPtrW, SetWindowPos, ShowWindow, WM_GETOBJECT, WM_LBUTTONUP,
+    WM_MOUSEACTIVATE, WM_MOUSEWHEEL, WM_NCCREATE, WM_NCDESTROY, WNDCLASSEXW, WS_EX_LAYERED,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
-use windows::core::{BOOL, HSTRING, PCWSTR};
+use windows::core::{BOOL, PCWSTR};
 
 use crate::layout::{Model, RowMetrics, Span, layout_row};
+use crate::render::Renderer;
 
 /// What a click or wheel tick asks for (C-75).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,8 +40,6 @@ pub enum Click {
     Next,
 }
 
-/// The colour key that the corners are painted with, so they show through the layered window.
-const COLOR_KEY: COLORREF = COLORREF(0x00FF_00FF);
 /// OBJID_CLIENT, the object id WinEvents use for a window's client area.
 const OBJID_CLIENT: i32 = -4;
 /// The IME WinEvents (C-77).
@@ -69,17 +66,26 @@ struct Shared {
 /// The mouse-click callback installed by the text service.
 type ClickHandler = Box<dyn Fn(Click)>;
 
-/// Everything the paint and hit-test code needs, computed when the window is shown.
+/// Everything the paint and hit-test code needs, computed when the window is shown. Sizes are physical pixels.
 #[derive(Clone)]
-struct Painted {
-    model: Model,
-    style: Style,
-    dpi: u32,
-    width: i32,
-    height: i32,
-    spans: Vec<Span>,
-    hits: Vec<(RECT, Click)>,
-    arrows: Vec<(i32, bool)>,
+pub(crate) struct Painted {
+    pub(crate) model: Model,
+    pub(crate) style: Style,
+    pub(crate) dpi: u32,
+    pub(crate) width: i32,
+    pub(crate) height: i32,
+    /// The height of one text line (about 1.5 em).
+    pub(crate) line_h: i32,
+    /// The highlight padding around a candidate.
+    pub(crate) pad: i32,
+    /// The gap between a candidate's label and its text.
+    pub(crate) label_gap: i32,
+    /// The measured `(label, text)` widths of each candidate on the page.
+    pub(crate) widths: Vec<(i32, i32)>,
+    pub(crate) spans: Vec<Span>,
+    pub(crate) hits: Vec<(RECT, Click)>,
+    /// The paging arrows: x position and whether it is the next arrow.
+    pub(crate) arrows: Vec<(i32, bool)>,
 }
 
 /// The candidate window owned by a text service instance.
@@ -87,6 +93,9 @@ pub struct CandidateWindow {
     hwnd: Option<HWND>,
     shared: Box<Shared>,
     visible: bool,
+    /// The Direct2D and DirectWrite resources. Dropped after a failed call, so the next attempt recreates them
+    /// (C-78).
+    renderer: Option<Renderer>,
 }
 
 /// Dip to pixel conversion for the monitor DPI.
@@ -99,69 +108,13 @@ fn text_height(style: &Style, dpi: u32) -> i32 {
     (style.font_size_pt * dpi as f32 / 72.0 * 1.5).round() as i32
 }
 
-fn colorref(c: Rgba) -> COLORREF {
-    COLORREF(u32::from(c.r) | (u32::from(c.g) << 8) | (u32::from(c.b) << 16))
-}
-
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().collect()
 }
 
-/// The font for a style at a DPI. The face falls back through GDI's font mapping when it is missing.
-unsafe fn make_font(style: &Style, dpi: u32) -> windows::Win32::Graphics::Gdi::HFONT {
-    let height = -((style.font_size_pt * dpi as f32 / 72.0).round() as i32);
-    let face = HSTRING::from(style.font_family);
-    // SAFETY: the face name is a valid wide string for the call.
-    unsafe {
-        CreateFontW(
-            height,
-            0,
-            0,
-            0,
-            400,
-            0,
-            0,
-            0,
-            FONT_CHARSET(1),
-            FONT_OUTPUT_PRECISION(0),
-            FONT_CLIP_PRECISION(0),
-            FONT_QUALITY(5),
-            0,
-            PCWSTR(face.as_ptr()),
-        )
-    }
-}
-
-/// Measures every candidate's label and text width in device pixels.
-fn measure(model: &Model, style: &Style, dpi: u32) -> Vec<(i32, i32)> {
-    // SAFETY: the screen DC is released before returning; the font is deleted after use.
-    unsafe {
-        let hdc = GetDC(None);
-        let font = make_font(style, dpi);
-        let old = SelectObject(hdc, font.into());
-        let widths = model
-            .items
-            .iter()
-            .map(|it| (text_width(hdc, &it.label), text_width(hdc, &it.text)))
-            .collect();
-        SelectObject(hdc, old);
-        let _ = DeleteObject(font.into());
-        ReleaseDC(None, hdc);
-        widths
-    }
-}
-
-fn text_width(hdc: HDC, s: &str) -> i32 {
-    let w = wide(s);
-    let mut size = windows::Win32::Foundation::SIZE::default();
-    // SAFETY: `w` is a valid buffer of `w.len()` code units for the call.
-    let _ = unsafe { GetTextExtentPoint32W(hdc, &w, &mut size) };
-    size.cx
-}
-
-/// Computes the full paint plan for a model: sizes, spans, hit rectangles and arrow positions.
-fn plan(model: Model, style: Style, dpi: u32) -> Painted {
-    let widths = measure(&model, &style, dpi);
+/// Computes the full paint plan for a model from its measured widths: spans, height, hit rectangles and arrow
+/// positions (C-74). Pure, so the geometry is testable without a window.
+pub(crate) fn plan(model: Model, style: Style, dpi: u32, widths: Vec<(i32, i32)>) -> Painted {
     let m = RowMetrics {
         pad_h: px(style.padding_h_dip, dpi),
         spacing: px(style.candidate_spacing_dip, dpi),
@@ -169,7 +122,8 @@ fn plan(model: Model, style: Style, dpi: u32) -> Painted {
         arrow_w: px(ARROW_W_DIP, dpi),
     };
     let (spans, width) = layout_row(&widths, m, model.has_prev, model.has_next);
-    let height = text_height(&style, dpi) + 2 * px(style.padding_v_dip, dpi);
+    let line_h = text_height(&style, dpi);
+    let height = line_h + 2 * px(style.padding_v_dip, dpi);
     let pad_pix = px(HIGHLIGHT_PAD_DIP, dpi);
     let mut hits: Vec<(RECT, Click)> = spans
         .iter()
@@ -219,6 +173,10 @@ fn plan(model: Model, style: Style, dpi: u32) -> Painted {
         dpi,
         width,
         height,
+        line_h,
+        pad: pad_pix,
+        label_gap: m.label_gap,
+        widths,
         spans,
         hits,
         arrows,
@@ -284,108 +242,26 @@ fn work_area_of(caret: RectPx) -> RectPx {
     }
 }
 
-unsafe fn paint(hwnd: HWND, shared: &Shared) {
-    let mut ps = PAINTSTRUCT::default();
-    // SAFETY: `hwnd` is the window being painted; EndPaint pairs with BeginPaint below.
-    let hdc = unsafe { BeginPaint(hwnd, &mut ps) };
-    if let Some(p) = shared.painted.borrow().as_ref() {
-        draw(hdc, p);
-    }
-    // SAFETY: pairs with the BeginPaint above.
-    unsafe {
-        let _ = EndPaint(hwnd, &ps);
-    }
-}
-
-fn draw(hdc: HDC, p: &Painted) {
-    let s = &p.style;
-    let dpi = p.dpi;
-    let client = RECT {
-        left: 0,
-        top: 0,
-        right: p.width,
-        bottom: p.height,
+/// C-73: the DPI of the monitor that holds the caret, which is where the window is placed. Falls back to the
+/// window's own DPI, and then to 96.
+fn dpi_for(hwnd: HWND, caret: RectPx) -> u32 {
+    let r = RECT {
+        left: caret.left,
+        top: caret.top,
+        right: caret.right,
+        bottom: caret.bottom,
     };
-    // SAFETY: every GDI object created here is selected out and deleted before returning; the DC belongs to
-    // the paint cycle the caller opened.
+    // SAFETY: the rect and the out pointers are locals for the calls.
     unsafe {
-        let key = CreateSolidBrush(COLOR_KEY);
-        FillRect(hdc, &client, key);
-        let _ = DeleteObject(key.into());
-
-        let bg = CreateSolidBrush(colorref(s.background));
-        let border = CreatePen(
-            PS_SOLID,
-            px(s.border_width_dip, dpi).max(1),
-            colorref(s.border),
-        );
-        let old_brush = SelectObject(hdc, bg.into());
-        let old_pen = SelectObject(hdc, border.into());
-        let radius = px(s.corner_radius_dip, dpi) * 2;
-        let _ = RoundRect(hdc, 0, 0, p.width, p.height, radius, radius);
-        SelectObject(hdc, old_brush);
-        SelectObject(hdc, old_pen);
-        let _ = DeleteObject(bg.into());
-        let _ = DeleteObject(border.into());
-
-        let font = make_font(s, dpi);
-        let old_font = SelectObject(hdc, font.into());
-        SetBkMode(hdc, TRANSPARENT);
-        let line_h = text_height(s, dpi);
-        let text_top = (p.height - line_h) / 2;
-        let highlight = CreateSolidBrush(colorref(s.highlight_background));
-        let pad = px(HIGHLIGHT_PAD_DIP, dpi);
-        let radius_h = px(s.highlight_radius_dip, dpi) * 2;
-
-        for (i, (item, span)) in p.model.items.iter().zip(&p.spans).enumerate() {
-            let selected = i == p.model.highlighted;
-            if selected {
-                let old = SelectObject(hdc, highlight.into());
-                let _ = RoundRect(
-                    hdc,
-                    span.left - pad,
-                    text_top - pad,
-                    span.right + pad,
-                    text_top + line_h + pad,
-                    radius_h,
-                    radius_h,
-                );
-                SelectObject(hdc, old);
-            }
-            let label_w = text_width(hdc, &item.label);
-            let label_color = if selected { s.highlight_text } else { s.index };
-            let text_color = if selected { s.highlight_text } else { s.text };
-            SetTextColor(hdc, colorref(label_color));
-            draw_text(hdc, span.left, text_top, &item.label);
-            SetTextColor(hdc, colorref(text_color));
-            draw_text(
-                hdc,
-                span.left + label_w + px(s.label_gap_dip, dpi),
-                text_top,
-                &item.text,
-            );
+        let mon = MonitorFromRect(&r, MONITOR_DEFAULTTONEAREST);
+        let (mut x, mut y) = (0u32, 0u32);
+        if GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &mut x, &mut y).is_ok() && x != 0 {
+            return x;
         }
-        let _ = DeleteObject(highlight.into());
-
-        SetTextColor(hdc, colorref(s.arrow));
-        for (x, next) in &p.arrows {
-            draw_text(
-                hdc,
-                *x,
-                text_top,
-                if *next { "\u{203A}" } else { "\u{2039}" },
-            );
+        match GetDpiForWindow(hwnd) {
+            0 => 96,
+            d => d,
         }
-        SelectObject(hdc, old_font);
-        let _ = DeleteObject(font.into());
-    }
-}
-
-fn draw_text(hdc: HDC, x: i32, y: i32, s: &str) {
-    let w = wide(s);
-    // SAFETY: `w` is a valid buffer for the call.
-    unsafe {
-        let _ = TextOutW(hdc, x, y, &w);
     }
 }
 
@@ -425,17 +301,9 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             LRESULT(0)
         }
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE),
-        WM_PAINT => {
-            // SAFETY: the user data pointer is the live Shared box while the window exists.
-            if let Some(shared) = unsafe { shared_of(hwnd) } {
-                // SAFETY: called from WM_PAINT for this window.
-                unsafe { paint(hwnd, shared) };
-            }
-            LRESULT(0)
-        }
         WM_LBUTTONUP => {
             let (x, y) = (signed_low(lp.0), signed_high(lp.0));
-            // SAFETY: see WM_PAINT.
+            // SAFETY: the user data pointer is the live Shared box while the window exists.
             if let Some(shared) = unsafe { shared_of(hwnd) } {
                 dispatch_click(shared, x, y);
             }
@@ -443,7 +311,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
         }
         WM_MOUSEWHEEL => {
             let delta = signed_high(wp.0 as isize);
-            // SAFETY: see WM_PAINT.
+            // SAFETY: see WM_LBUTTONUP.
             if let Some(shared) = unsafe { shared_of(hwnd) } {
                 let click = if delta > 0 { Click::Prev } else { Click::Next };
                 fire(shared, click);
@@ -455,7 +323,8 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             // SAFETY: forwards the unchanged arguments to the default procedure.
             None => unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
         },
-        // SAFETY: forwards the unchanged arguments to the default procedure.
+        // SAFETY: forwards the unchanged arguments to the default procedure. The contents are presented with
+        // UpdateLayeredWindow, so no WM_PAINT drawing happens here.
         _ => unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
     }
 }
@@ -557,13 +426,13 @@ fn fire(shared: &Shared, click: Click) {
 static REGISTER: Once = Once::new();
 static CLASS_OK: AtomicBool = AtomicBool::new(false);
 
-/// Registers the window class once for this process.
+/// Registers the window class once for this process. The class has no shadow style: the shadow is drawn in the
+/// row itself (C-41), because the contents are per-pixel alpha.
 fn register_class() -> bool {
     REGISTER.call_once(|| {
         let class: &'static [u16] = Box::leak(wide(WINDOW_CLASS).into_boxed_slice());
         let wc = WNDCLASSEXW {
             cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
-            style: CS_DROPSHADOW,
             lpfnWndProc: Some(wnd_proc),
             hInstance: crate::register::module_handle().into(),
             lpszClassName: PCWSTR(class.as_ptr()),
@@ -585,6 +454,7 @@ impl CandidateWindow {
                 on_click: RefCell::new(None),
             }),
             visible: false,
+            renderer: None,
         }
     }
 
@@ -625,17 +495,32 @@ impl CandidateWindow {
         unsafe {
             SetThreadDpiAwarenessContext(prev);
         }
-        let hwnd = hwnd.ok()?;
-        // SAFETY: a valid layered window; colour key for the corners and full opacity elsewhere.
-        unsafe {
-            let _ = SetLayeredWindowAttributes(hwnd, COLOR_KEY, 255, LWA_COLORKEY | LWA_ALPHA);
+        hwnd.ok()
+    }
+
+    /// Runs a drawing or measuring call with the renderer. A failed call drops the Direct2D and DirectWrite
+    /// resources and tries once more with new ones (C-78). None when the second attempt fails too, which is E-25.
+    fn render_op<T>(
+        &mut self,
+        mut op: impl FnMut(&mut Renderer) -> windows::core::Result<T>,
+    ) -> Option<T> {
+        for _attempt in 0..2 {
+            if self.renderer.is_none() {
+                self.renderer = Renderer::new().ok();
+            }
+            let renderer = self.renderer.as_mut()?;
+            match op(renderer) {
+                Ok(v) => return Some(v),
+                Err(_) => self.renderer = None,
+            }
         }
-        Some(hwnd)
+        None
     }
 
     /// Shows the window for `model` near the caret (C-71, C-72). `host_rect` is the caret as the host reports
     /// it. `last_good` remembers the last rect that was used, and is updated. Returns where the caret came
-    /// from, so the caller can report E-27 when it was not the host.
+    /// from, so the caller can report E-27 when it was not the host. None means the window could not be
+    /// created or drawn (E-25): the window is then hidden and inline composition continues.
     pub fn show(
         &mut self,
         owner: HWND,
@@ -649,23 +534,33 @@ impl CandidateWindow {
             self.hwnd = Some(self.create(owner)?);
         }
         let hwnd = self.hwnd?;
-        // SAFETY: the window handle is live while `self.hwnd` is Some.
-        let dpi = unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(hwnd) };
-        let dpi = if dpi == 0 { 96 } else { dpi };
-        let painted = plan(model, style, dpi);
-        let size = SizePx {
-            w: painted.width,
-            h: painted.height,
-        };
         let owner_client = client_rect_on_screen(owner);
         let monitors = monitor_rects();
         let (caret, source) = resolve_caret(host_rect, &monitors, *last_good, owner_client);
         if source == CaretSource::Host {
             *last_good = Some(caret);
         }
+        let dpi = dpi_for(hwnd, caret);
+        let widths = self.render_op(|r| r.measure(&model, &style, dpi));
+        let Some(widths) = widths else {
+            self.hide();
+            return None;
+        };
+        let painted = plan(model, style, dpi, widths);
+        let size = SizePx {
+            w: painted.width,
+            h: painted.height,
+        };
         let work = work_area_of(caret);
         let gap = px(GAP_DIP as f32, dpi);
         let (x, y) = place_candidate_window(caret, size, work, gap);
+        if self
+            .render_op(|r| r.render(hwnd, (x, y), &painted))
+            .is_none()
+        {
+            self.hide();
+            return None;
+        }
         let prev_highlight = self
             .shared
             .painted
@@ -674,7 +569,8 @@ impl CandidateWindow {
             .map(|p| p.model.highlighted);
         let highlight = painted.model.highlighted;
         *self.shared.painted.borrow_mut() = Some(painted);
-        // SAFETY: the window is live; SWP_NOACTIVATE keeps focus where it is (C-70).
+        // SAFETY: the window is live; SWP_NOACTIVATE keeps focus where it is (C-70). The layered contents and
+        // position were set by `render`; this makes the window visible on top without activating it.
         unsafe {
             let _ = SetWindowPos(
                 hwnd,
@@ -685,7 +581,6 @@ impl CandidateWindow {
                 size.h,
                 SWP_NOACTIVATE | SWP_SHOWWINDOW,
             );
-            let _ = InvalidateRect(Some(hwnd), None, true);
             NotifyWinEvent(
                 if self.visible {
                     EVENT_IME_CHANGE
@@ -770,6 +665,27 @@ impl Drop for CandidateWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::layout::Item;
+    use rpy_core::{Theme, style};
+    use rpy_engine::Script;
+
+    fn sample_model(has_next: bool) -> Model {
+        Model {
+            items: vec![
+                Item {
+                    label: "1".to_string(),
+                    text: "你".to_string(),
+                },
+                Item {
+                    label: "2".to_string(),
+                    text: "尼".to_string(),
+                },
+            ],
+            highlighted: 0,
+            has_prev: false,
+            has_next,
+        }
+    }
 
     #[test]
     fn dip_scales_with_dpi() {
@@ -778,21 +694,55 @@ mod tests {
     }
 
     #[test]
-    fn colour_packs_as_bgr() {
-        let c = colorref(Rgba {
-            r: 0x11,
-            g: 0x22,
-            b: 0x33,
-            a: 255,
-        });
-        assert_eq!(c.0, 0x0033_2211);
-    }
-
-    #[test]
     fn signed_coordinates_unpack_negative_values() {
         // Low word -1 and high word -2 (as a packed LPARAM).
         let packed = (((-2i32) as u32 & 0xFFFF) << 16 | ((-1i32) as u32 & 0xFFFF)) as isize;
         assert_eq!(signed_low(packed), -1);
         assert_eq!(signed_high(packed), -2);
+    }
+
+    #[test]
+    fn plan_lays_out_one_row_with_a_next_arrow() {
+        let st = style(Theme::Light, Script::Simplified, None, 0);
+        let (pad_v, spacing) = (px(st.padding_v_dip, 96), px(st.candidate_spacing_dip, 96));
+        let p = plan(sample_model(true), st, 96, vec![(10, 20), (10, 20)]);
+        assert_eq!(p.spans.len(), 2);
+        // The next arrow follows the last candidate after one candidate spacing (C-74).
+        assert_eq!(p.arrows, vec![(p.spans[1].right + spacing, true)]);
+        // Two candidates, then the next arrow.
+        assert_eq!(p.hits.len(), 3);
+        assert_eq!(p.hits.last().map(|h| h.1), Some(Click::Next));
+        assert_eq!(p.height, p.line_h + 2 * pad_v);
+        assert!(p.width > p.spans[1].right);
+    }
+
+    #[test]
+    fn plan_scales_the_height_with_the_dpi() {
+        let at_96 = plan(
+            sample_model(false),
+            style(Theme::Light, Script::Simplified, None, 0),
+            96,
+            vec![(10, 20), (10, 20)],
+        );
+        let at_144 = plan(
+            sample_model(false),
+            style(Theme::Light, Script::Simplified, None, 0),
+            144,
+            vec![(10, 20), (10, 20)],
+        );
+        assert!(at_144.height > at_96.height);
+        assert!(at_144.line_h > at_96.line_h);
+    }
+
+    #[test]
+    fn plan_keeps_the_widths_it_was_given() {
+        let p = plan(
+            sample_model(false),
+            style(Theme::Dark, Script::Traditional, None, 0),
+            96,
+            vec![(7, 30), (9, 11)],
+        );
+        assert_eq!(p.widths, vec![(7, 30), (9, 11)]);
+        assert!(p.arrows.is_empty());
     }
 }
