@@ -1,0 +1,479 @@
+//! The broker's shared state and request handling (C-39, C-47 to C-54). Everything the server threads
+//! touch sits behind one mutex, so requests are applied one at a time.
+
+use std::io::{BufReader, BufWriter, Write};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::Sender;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+use rpy_core::ipc::{ClientKind, LearnRecordWire, Request, Response};
+use rpy_core::{Config, load_config};
+use rpy_dict::{Recovery, UserStore, backup_time_of};
+use rpy_engine::Script;
+
+use crate::log::Log;
+use crate::rules::{
+    LearnRateLimiter, kind_allows, record_from_wire, script_from_wire, script_name,
+    valid_local_path, write_state_atomic,
+};
+use crate::section;
+
+/// Per-connection state the dispatcher needs.
+pub struct ClientCtx {
+    pub kind: ClientKind,
+    pub limiter: LearnRateLimiter,
+}
+
+/// What the server does after a reply.
+pub struct Reply {
+    pub response: Response,
+    /// True when the connection must be closed after the reply (E-19, Shutdown).
+    pub close: bool,
+}
+
+fn reply(response: Response) -> Reply {
+    Reply {
+        response,
+        close: false,
+    }
+}
+
+fn error(code: &str) -> Response {
+    Response::Error {
+        code: code.to_string(),
+    }
+}
+
+/// The currently published user layer (C-47).
+struct Layer {
+    name: String,
+    size: u64,
+    handle: isize,
+}
+
+struct Inner {
+    store: UserStore,
+    /// The UTC day (seconds / 86400) of the last backup taken for a write (C-33).
+    backed_up_day: Option<u64>,
+    config: Config,
+    config_text: Option<String>,
+    config_error: Option<String>,
+    script: Script,
+    generation: u64,
+    layer: Option<Layer>,
+    last_error: Option<String>,
+    recovered: Option<String>,
+    subscribers: Vec<(u64, Sender<Response>)>,
+    next_subscriber: u64,
+    owner_sid: String,
+}
+
+/// The broker state shared by every connection thread.
+pub struct Service {
+    pub data_dir: PathBuf,
+    pub shared_dir: PathBuf,
+    pub stop: std::sync::Arc<AtomicBool>,
+    log: Log,
+    inner: Mutex<Inner>,
+}
+
+fn now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+const SECONDS_PER_DAY: u64 = 86_400;
+
+/// Lists the store's backups and returns the newest time (C-33, `Status.last_backup`).
+fn newest_backup(data_dir: &Path) -> Option<u64> {
+    std::fs::read_dir(data_dir.join("backup"))
+        .ok()?
+        .flatten()
+        .filter_map(|e| backup_time_of(&e.file_name().to_string_lossy()))
+        .max()
+}
+
+impl Service {
+    /// Opens the store, reads the config and state, and publishes the first layer (C-39, C-40, C-47).
+    pub fn open(
+        data_dir: &Path,
+        shared_dir: &Path,
+        stop: std::sync::Arc<AtomicBool>,
+    ) -> Result<Service, &'static str> {
+        let log = Log::new(&data_dir.join("logs"));
+        let (store, report) = UserStore::open(data_dir).map_err(|e| e.code())?;
+        let recovered = report.recovered.map(|r| match r {
+            Recovery::FromBackup { .. } => "FromBackup".to_string(),
+            Recovery::Empty => "Empty".to_string(),
+        });
+        if let Some(r) = &recovered {
+            log.event("store_recovered", r);
+        }
+        let script = read_state(shared_dir);
+        let owner_sid = rpy_core::win::own_identity()
+            .map(|i| i.user_sid)
+            .map_err(|_| "E-06")?;
+        let service = Service {
+            data_dir: data_dir.to_path_buf(),
+            shared_dir: shared_dir.to_path_buf(),
+            stop,
+            log,
+            inner: Mutex::new(Inner {
+                store,
+                backed_up_day: newest_backup(data_dir).map(|t| t / SECONDS_PER_DAY),
+                config: Config::default(),
+                config_text: None,
+                config_error: None,
+                script,
+                generation: 0,
+                layer: None,
+                last_error: None,
+                recovered,
+                subscribers: Vec::new(),
+                next_subscriber: 1,
+                owner_sid,
+            }),
+        };
+        service.reload_config();
+        {
+            let mut inner = service.lock();
+            publish(&mut inner, &service.log)?;
+        }
+        Ok(service)
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
+        // A poisoned lock means a thread panicked while holding it. The state is still consistent for reads,
+        // so keep serving rather than take the whole broker down.
+        self.inner.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// The generation most recently published.
+    pub fn generation(&self) -> u64 {
+        self.lock().generation
+    }
+
+    /// Registers a Tip client for `UserLayerChanged` pushes. Returns the subscription id.
+    pub fn subscribe(&self, tx: Sender<Response>) -> u64 {
+        let mut inner = self.lock();
+        let id = inner.next_subscriber;
+        inner.next_subscriber += 1;
+        inner.subscribers.push((id, tx));
+        id
+    }
+
+    pub fn unsubscribe(&self, id: u64) {
+        self.lock().subscribers.retain(|(s, _)| *s != id);
+    }
+
+    /// Re-reads `config.toml` when its text changed (C-38, C-53). A missing file means the default config. An
+    /// invalid file keeps the last valid config and records its error code.
+    pub fn reload_config(&self) {
+        let path = self.shared_dir.join("config.toml");
+        let text = std::fs::read_to_string(&path).ok();
+        let mut inner = self.lock();
+        if text == inner.config_text {
+            return;
+        }
+        match load_config(&path) {
+            Ok(c) => {
+                inner.config = c;
+                if inner.config_error.take().is_some() {
+                    self.log.event("config_ok", "");
+                }
+            }
+            Err(e) => {
+                let code = e.code().to_string();
+                if inner.config_error.as_deref() != Some(code.as_str()) {
+                    self.log.event("config_error", &format!("code={code}"));
+                }
+                inner.config_error = Some(code);
+            }
+        }
+        inner.config_text = text;
+    }
+
+    /// Records an event in the broker log.
+    pub fn log_event(&self, event: &str, detail: &str) {
+        self.log.event(event, detail);
+    }
+
+    /// Ends every published section (shutdown).
+    pub fn close_layers(&self) {
+        let mut inner = self.lock();
+        if let Some(l) = inner.layer.take() {
+            section::close(l.handle);
+        }
+    }
+
+    /// The dispatcher: applies one request from a client of `ctx.kind` (C-48, C-49).
+    pub fn dispatch(&self, ctx: &mut ClientCtx, req: Request) -> Reply {
+        if !kind_allows(ctx.kind, &req) {
+            return reply(error("E-18"));
+        }
+        match req {
+            Request::Hello { .. } => reply(error("E-19")),
+            Request::Learn { record } => reply(self.learn(ctx, record)),
+            Request::Forget { record } => reply(self.forget(record)),
+            Request::SetScript { script } => match script_from_wire(&script) {
+                Some(s) => reply(self.set_script(s)),
+                None => Reply {
+                    response: error("E-19"),
+                    close: true,
+                },
+            },
+            Request::GetUserLayer => reply(self.user_layer()),
+            Request::Export { path } => reply(self.export(&path)),
+            Request::Import { path } => reply(self.import(&path)),
+            Request::Clear => reply(self.clear()),
+            Request::RestoreLatestBackup => reply(self.restore()),
+            Request::Status => reply(self.status()),
+            Request::Shutdown => {
+                self.stop.store(true, Ordering::SeqCst);
+                Reply {
+                    response: Response::Ok,
+                    close: true,
+                }
+            }
+            Request::Diag { code, count } => {
+                self.log
+                    .event("diag", &format!("code={code} count={count}"));
+                reply(Response::Ok)
+            }
+        }
+    }
+
+    /// C-33: the first write of each day is preceded by a consistent backup. A failed backup is logged and
+    /// does not block the write; the next write tries again.
+    fn backup_before_write(&self, inner: &mut Inner) {
+        let now = now_secs();
+        let day = now / SECONDS_PER_DAY;
+        if inner.backed_up_day == Some(day) {
+            return;
+        }
+        match inner.store.backup_now(now) {
+            Ok(()) => inner.backed_up_day = Some(day),
+            Err(e) => self
+                .log
+                .event("backup_failed", &format!("code={}", e.code())),
+        }
+    }
+
+    fn learn(&self, ctx: &mut ClientCtx, record: LearnRecordWire) -> Response {
+        if !ctx.limiter.allow(Instant::now()) {
+            self.log.event("learn_rate_limited", "code=E-18");
+            return error("E-18");
+        }
+        let mut inner = self.lock();
+        if !inner.config.learning {
+            return error("E-18");
+        }
+        let Some(rec) = record_from_wire(&record) else {
+            return error("E-12");
+        };
+        self.backup_before_write(&mut inner);
+        if let Err(e) = inner.store.learn(&rec, now_secs()) {
+            return self.stored_error(&mut inner, e.code());
+        }
+        match publish(&mut inner, &self.log) {
+            Ok(()) => Response::Ok,
+            Err(code) => self.stored_error(&mut inner, code),
+        }
+    }
+
+    fn forget(&self, record: LearnRecordWire) -> Response {
+        let mut inner = self.lock();
+        let Some(rec) = record_from_wire(&record) else {
+            return error("E-12");
+        };
+        self.backup_before_write(&mut inner);
+        match inner.store.forget(&rec) {
+            Ok(_) => match publish(&mut inner, &self.log) {
+                Ok(()) => Response::Ok,
+                Err(code) => self.stored_error(&mut inner, code),
+            },
+            Err(e) => self.stored_error(&mut inner, e.code()),
+        }
+    }
+
+    fn set_script(&self, script: Script) -> Response {
+        let mut inner = self.lock();
+        match write_state_atomic(&self.shared_dir, script) {
+            Ok(()) => {
+                inner.script = script;
+                Response::Ok
+            }
+            Err(_) => self.stored_error(&mut inner, "E-06"),
+        }
+    }
+
+    fn user_layer(&self) -> Response {
+        let inner = self.lock();
+        match &inner.layer {
+            Some(l) => Response::UserLayer {
+                generation: inner.generation,
+                mapping: l.name.clone(),
+                size: l.size,
+            },
+            None => error("E-06"),
+        }
+    }
+
+    fn export(&self, path: &str) -> Response {
+        if !valid_local_path(path) {
+            return error("E-22");
+        }
+        let inner = self.lock();
+        let file = match std::fs::File::create(path) {
+            Ok(f) => f,
+            Err(_) => return error("E-11"),
+        };
+        let mut out = BufWriter::new(file);
+        let written = inner.store.export(&mut out);
+        let flushed = out.flush();
+        match (written, flushed) {
+            (Ok(entries), Ok(())) => Response::Exported { entries },
+            _ => {
+                // C-49 / E-11: a partial export file is removed.
+                drop(out);
+                let _ = std::fs::remove_file(path);
+                error("E-11")
+            }
+        }
+    }
+
+    fn import(&self, path: &str) -> Response {
+        if !valid_local_path(path) {
+            return error("E-22");
+        }
+        let file = match std::fs::File::open(path) {
+            Ok(f) => f,
+            Err(_) => return error("E-09"),
+        };
+        let mut inner = self.lock();
+        let mut input = BufReader::new(file);
+        self.backup_before_write(&mut inner);
+        match inner.store.import(&mut input) {
+            Ok(report) => {
+                let first_errors: Vec<(usize, String)> = report
+                    .skipped
+                    .iter()
+                    .take(10)
+                    .map(|l| (l.line, l.error.code().to_string()))
+                    .collect();
+                let resp = Response::Imported {
+                    added: report.added,
+                    merged: report.merged,
+                    skipped: report.skipped.len(),
+                    first_errors,
+                };
+                match publish(&mut inner, &self.log) {
+                    Ok(()) => resp,
+                    Err(code) => self.stored_error(&mut inner, code),
+                }
+            }
+            Err(e) => error(e.code()),
+        }
+    }
+
+    fn clear(&self) -> Response {
+        let mut inner = self.lock();
+        self.backup_before_write(&mut inner);
+        match inner.store.clear() {
+            Ok(()) => match publish(&mut inner, &self.log) {
+                Ok(()) => Response::Cleared,
+                Err(code) => self.stored_error(&mut inner, code),
+            },
+            Err(e) => self.stored_error(&mut inner, e.code()),
+        }
+    }
+
+    fn restore(&self) -> Response {
+        let mut inner = self.lock();
+        match inner.store.restore_latest_backup(now_secs()) {
+            Ok(backup_time) => match publish(&mut inner, &self.log) {
+                Ok(()) => Response::Restored { backup_time },
+                Err(code) => self.stored_error(&mut inner, code),
+            },
+            Err(e) => self.stored_error(&mut inner, e.code()),
+        }
+    }
+
+    fn status(&self) -> Response {
+        let inner = self.lock();
+        match inner.store.len() {
+            Ok(entries) => Response::Status {
+                entries,
+                generation: inner.generation,
+                learning: inner.config.learning,
+                script: script_name(inner.script).to_string(),
+                last_error: inner.last_error.clone(),
+                last_backup: newest_backup(&self.data_dir),
+                recovered: inner.recovered.clone(),
+                config_error: inner.config_error.clone(),
+            },
+            Err(e) => error(e.code()),
+        }
+    }
+
+    /// Records the last error code for `Status` and logs it, then returns the error response.
+    fn stored_error(&self, inner: &mut Inner, code: &str) -> Response {
+        inner.last_error = Some(code.to_string());
+        self.log.event("request_failed", &format!("code={code}"));
+        error(code)
+    }
+}
+
+/// Writes the default config when none exists (C-39). Never rewrites an existing file.
+pub fn ensure_default_config(shared_dir: &Path) -> Result<(), &'static str> {
+    let path = shared_dir.join("config.toml");
+    if path.exists() {
+        return Ok(());
+    }
+    std::fs::create_dir_all(shared_dir).map_err(|_| "E-06")?;
+    std::fs::write(&path, rpy_core::default_config_text()).map_err(|_| "E-06")
+}
+
+/// Reads `state.toml`. A missing or invalid file means Simplified (C-40, E-15).
+fn read_state(shared_dir: &Path) -> Script {
+    match std::fs::read_to_string(shared_dir.join("state.toml")) {
+        Ok(text) => rpy_core::parse_state(&text)
+            .map(|s| s.script)
+            .unwrap_or(Script::Simplified),
+        Err(_) => Script::Simplified,
+    }
+}
+
+/// Compiles the store into a fresh section and announces it (C-47). The old section is closed.
+fn publish(inner: &mut Inner, log: &Log) -> Result<(), &'static str> {
+    let bytes = inner.store.compile_layer().map_err(|e| e.code())?;
+    let next = inner.generation + 1;
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let name = section::name_for(std::process::id(), next, nanos);
+    let handle = section::create(&name, &bytes, &inner.owner_sid)?;
+    if let Some(old) = inner.layer.take() {
+        section::close(old.handle);
+    }
+    inner.generation = next;
+    inner.layer = Some(Layer {
+        name,
+        size: bytes.len() as u64,
+        handle,
+    });
+    inner.subscribers.retain(|(_, tx)| {
+        tx.send(Response::UserLayerChanged { generation: next })
+            .is_ok()
+    });
+    log.event(
+        "layer_published",
+        &format!("generation={next} bytes={}", bytes.len()),
+    );
+    Ok(())
+}

@@ -1,19 +1,60 @@
-//! `rpy-tip` — the TSF text service DLL (design.md A.6, A.7).
+//! `rpy-tip` — the TSF text service DLL (design.md A.6, C-55 to C-69).
 //!
-//! STUB written by the Phase 1.5 Reviewer so the locked acceptance suite compiles.
-//! The GUID constants are contract values (design.md A.6). `registration_plan` is
-//! `todo!()`; the DLL exports (DllGetClassObject, DllCanUnloadNow, DllRegisterServer,
-//! DllUnregisterServer) are not stubbed and are the Coder's to add.
+//! The DLL exports the four COM entry points. Each one runs inside `ffi_guard` (C-68), so no panic crosses
+//! the boundary. Loading the DLL changes no process-wide state (INV-15): it sets no error mode, no DPI
+//! awareness and no exception filter.
+
+/// Marks a COM object type as usable across threads for the `implement` macro. TSF creates these objects
+/// with `ThreadingModel=Apartment` and calls every method on the thread that owns them. The state is never
+/// shared with another thread, which is the contract this marker relies on (C-58).
+#[allow(unused_macros)]
+macro_rules! apartment_bound {
+    ($($t:ty),+ $(,)?) => {
+        $(
+            // SAFETY: see the macro comment; the object is only ever used on its apartment thread.
+            unsafe impl Send for $t {}
+            // SAFETY: see the macro comment; the object is only ever used on its apartment thread.
+            unsafe impl Sync for $t {}
+        )+
+    };
+}
+
+pub mod data;
+pub mod host;
+pub mod keymap;
+pub mod layout;
+
+#[cfg(windows)]
+mod broker_link;
+#[cfg(windows)]
+mod edit;
+#[cfg(windows)]
+mod factory;
+#[cfg(windows)]
+mod register;
+#[cfg(windows)]
+mod service;
+#[cfg(windows)]
+mod window;
 
 use windows_core::GUID;
 
+/// C-55: the text service class id.
 pub const CLSID_TEXT_SERVICE: GUID = GUID::from_u128(0xB7E3A1C4_5D2F_4E86_9B0A_3C7F1D2E8A65);
+/// C-55: the input profile id.
 pub const GUID_PROFILE: GUID = GUID::from_u128(0xE4C2F9A7_1B3D_4A58_8C6E_0F9D2B7A1C34);
+/// C-55: the display attribute for the inline composition (dotted underline).
 pub const GUID_DISPLAY_ATTRIBUTE_INPUT: GUID =
     GUID::from_u128(0x5A1D7E3C_9F42_4B0E_A6C8_2D4E7F9B1A53);
+/// C-55: the preserved key Ctrl+Shift+F (C-60).
 pub const GUID_PRESERVED_KEY_SCRIPT: GUID = GUID::from_u128(0xC93B5E17_2A6D_4F08_B1E4_7D85A0C3F962);
+/// C-55: zh-CN.
 pub const LANGID_ZH_CN: u16 = 0x0804;
 
+/// The description shown for the profile (C-55).
+pub const PROFILE_DESCRIPTION: &str = "RustPinyin";
+
+/// C-55: what `DllRegisterServer` registers.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RegistrationPlan {
     pub clsid: GUID,
@@ -25,6 +66,105 @@ pub struct RegistrationPlan {
     pub categories: Vec<GUID>,
 }
 
+/// C-55: the registration plan. The category ids are the TSF `GUID_TFCAT_*` values.
+#[cfg(windows)]
 pub fn registration_plan() -> RegistrationPlan {
-    todo!()
+    use windows::Win32::UI::TextServices::{
+        GUID_TFCAT_DISPLAYATTRIBUTEPROVIDER, GUID_TFCAT_TIP_KEYBOARD, GUID_TFCAT_TIPCAP_COMLESS,
+        GUID_TFCAT_TIPCAP_IMMERSIVESUPPORT, GUID_TFCAT_TIPCAP_INPUTMODECOMPARTMENT,
+        GUID_TFCAT_TIPCAP_SECUREMODE, GUID_TFCAT_TIPCAP_SYSTRAYSUPPORT,
+        GUID_TFCAT_TIPCAP_UIELEMENTENABLED,
+    };
+    RegistrationPlan {
+        clsid: CLSID_TEXT_SERVICE,
+        profile: GUID_PROFILE,
+        langid: LANGID_ZH_CN,
+        description: PROFILE_DESCRIPTION.to_string(),
+        icon_index: 0,
+        threading_model: "Apartment",
+        categories: vec![
+            GUID_TFCAT_TIP_KEYBOARD,
+            GUID_TFCAT_DISPLAYATTRIBUTEPROVIDER,
+            GUID_TFCAT_TIPCAP_UIELEMENTENABLED,
+            GUID_TFCAT_TIPCAP_SECUREMODE,
+            GUID_TFCAT_TIPCAP_COMLESS,
+            GUID_TFCAT_TIPCAP_INPUTMODECOMPARTMENT,
+            GUID_TFCAT_TIPCAP_IMMERSIVESUPPORT,
+            GUID_TFCAT_TIPCAP_SYSTRAYSUPPORT,
+        ],
+    }
+}
+
+/// `E_FAIL`, returned by the exports when the guarded body panics (C-45).
+#[cfg(windows)]
+const E_FAIL: i32 = 0x8000_4005u32 as i32;
+
+/// Exported: returns the class factory for the text service (A.6).
+///
+/// # Safety
+/// Called by COM with valid pointers, as the COM contract requires.
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn DllGetClassObject(
+    rclsid: *const GUID,
+    riid: *const GUID,
+    ppv: *mut *mut core::ffi::c_void,
+) -> i32 {
+    rpy_core::ffi_guard(std::panic::AssertUnwindSafe(|| {
+        // SAFETY: COM passes valid GUID pointers and an out pointer for the call.
+        unsafe { factory::class_object(rclsid, riid, ppv) }
+    }))
+}
+
+/// Exported: S_OK when no object of this DLL is alive (A.6).
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+pub extern "system" fn DllCanUnloadNow() -> i32 {
+    rpy_core::ffi_guard(|| if register::live_objects() == 0 { 0 } else { 1 })
+}
+
+/// Exported: C-56. Registers the COM class and the TSF profile and categories, or rolls back and returns a
+/// failing HRESULT (E-23).
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+pub extern "system" fn DllRegisterServer() -> i32 {
+    rpy_core::ffi_guard(|| match register::register() {
+        Ok(()) => 0,
+        Err(hr) => {
+            if hr < 0 {
+                hr
+            } else {
+                E_FAIL
+            }
+        }
+    })
+}
+
+/// Exported: C-57. Removes everything `DllRegisterServer` added. Idempotent.
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+pub extern "system" fn DllUnregisterServer() -> i32 {
+    rpy_core::ffi_guard(|| match register::unregister() {
+        Ok(()) => 0,
+        Err(hr) => {
+            if hr < 0 {
+                hr
+            } else {
+                E_FAIL
+            }
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn constants_match_the_design() {
+        assert_eq!(LANGID_ZH_CN, 0x0804);
+        assert_ne!(CLSID_TEXT_SERVICE, GUID_PROFILE);
+        assert_ne!(GUID_DISPLAY_ATTRIBUTE_INPUT, GUID_PRESERVED_KEY_SCRIPT);
+        assert_eq!(PROFILE_DESCRIPTION, "RustPinyin");
+    }
 }

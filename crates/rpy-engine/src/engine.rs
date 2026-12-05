@@ -1,0 +1,1220 @@
+//! The engine state machine (design.md C-07 to C-22). Pure logic, no Windows dependency (INV-17).
+
+use std::cmp::Ordering;
+use std::collections::HashSet;
+
+use crate::graph::syllable_graph;
+use crate::{
+    CandidateView, CompositionView, EngineConfig, EngineError, InputMode, Key, KeyEvent,
+    KeyOutcome, LearnRecord, LexEntry, LexiconSet, LexiconSource, MemoryLexicon, Script,
+    SourceKind, Syllable, SyllableEdge, SyllablePattern, chinese_punctuation,
+};
+
+/// C-08: raw input is capped at 64 chars.
+const MAX_RAW: usize = 64;
+/// Longest lexicon word considered by the search. Longer words are not offered.
+const MAX_WORD_SYL: usize = 16;
+/// C-15: learned text is 1..=32 chars.
+const LEARN_MAX_CHARS: usize = 32;
+/// Sentence scoring: cost per word (the sum of ln weights minus this favours fewer words).
+const WORD_PENALTY: f64 = 9.0;
+/// Sentence scoring: cost per literal char. Literal text is the last resort.
+const LITERAL_PENALTY: f64 = 12.0;
+/// Sentence scoring: weight given to user-layer and session entries.
+const USER_WEIGHT: f64 = 2000.0;
+/// Tag of each lexicon source in the search, for the origin of a match.
+const TAG_SYSTEM: usize = 0;
+const TAG_USER: usize = 1;
+const TAG_OVERLAY: usize = 2;
+
+/// Where a lexicon word came from. Drives ranking (C-11).
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Origin {
+    System(u32),
+    User(u64),
+    Overlay(u64),
+}
+
+impl Origin {
+    fn source(self) -> SourceKind {
+        match self {
+            Origin::System(_) => SourceKind::System,
+            Origin::User(_) | Origin::Overlay(_) => SourceKind::User,
+        }
+    }
+
+    /// C-11 rule 2: session-learned first, then user layer, then system.
+    fn group(self) -> u8 {
+        match self {
+            Origin::Overlay(_) => 0,
+            Origin::User(_) => 1,
+            Origin::System(_) => 2,
+        }
+    }
+
+    /// Newest first for the session and user layers, highest weight first for the system layer.
+    fn recency(self) -> u64 {
+        match self {
+            Origin::System(w) => u64::from(w),
+            Origin::User(t) | Origin::Overlay(t) => t,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct Segment {
+    raw_len: usize,
+    simplified: String,
+    syllables: Vec<Syllable>,
+}
+
+/// One candidate, in the order the list shows it.
+#[derive(Debug, Clone)]
+struct Cand {
+    simplified: String,
+    syllables: Vec<Syllable>,
+    display: String,
+    origin: Origin,
+    source: SourceKind,
+    covers: usize,
+    covers_all: bool,
+    literal: bool,
+    nonexact: u32,
+    is_word: bool,
+}
+
+/// A lexicon word matched by a path of edges starting at some position.
+#[derive(Debug, Clone)]
+struct Match {
+    end: usize,
+    text: String,
+    syllables: Vec<Syllable>,
+    origin: Origin,
+    nonexact: u32,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Step {
+    End,
+    Literal,
+    Word(usize),
+}
+
+/// One best-path entry of the sentence dynamic programme, for the suffix starting at a position.
+#[derive(Debug, Clone)]
+struct Best {
+    score: f64,
+    nonexact: u32,
+    text: String,
+    words: usize,
+    word_origin: Option<Origin>,
+    literal: bool,
+    step: Step,
+    next: usize,
+}
+
+/// What a key does, decided without changing any state (C-20).
+#[derive(Debug, Clone)]
+enum Act {
+    Noop,
+    Append(char),
+    Backspace,
+    Select(usize),
+    Highlight(i32),
+    Page(bool),
+    Cancel,
+    CommitInline,
+    ToggleMode,
+    Forget,
+    /// A mapped punctuation mark. `quote` is set for `"` and `'`, whose text alternates.
+    Punct {
+        text: String,
+        quote: Option<char>,
+        with_candidate: bool,
+    },
+}
+
+/// The engine. One per TIP instance (design.md B.5).
+pub struct Engine {
+    config: EngineConfig,
+    sources: LexiconSet,
+    learning: bool,
+    mode: InputMode,
+    script: Script,
+    raw: String,
+    consumed: usize,
+    segments: Vec<Segment>,
+    cands: Vec<Cand>,
+    page: usize,
+    highlighted: usize,
+    overlay: Vec<(LearnRecord, u64)>,
+    overlay_seq: u64,
+    overlay_lex: MemoryLexicon,
+    double_quote_open: bool,
+    single_quote_open: bool,
+}
+
+fn validate(config: &EngineConfig) -> Result<(), EngineError> {
+    if (3..=9).contains(&config.page_size) {
+        Ok(())
+    } else {
+        Err(EngineError::config(format!(
+            "page_size {} is out of range 3..=9",
+            config.page_size
+        )))
+    }
+}
+
+fn word_score(origin: Origin) -> f64 {
+    let w = match origin {
+        Origin::System(w) => f64::from(w),
+        Origin::User(_) | Origin::Overlay(_) => USER_WEIGHT,
+    };
+    (w + 1.0).ln() - WORD_PENALTY
+}
+
+/// True when a candidate with this score, non-exact count and text beats the incumbent (C-10). The text is
+/// only built when the score and non-exact count tie, so losing candidates cost no allocation.
+fn beats(
+    score: f64,
+    nonexact: u32,
+    text: impl FnOnce() -> String,
+    incumbent: Option<&Best>,
+) -> bool {
+    let Some(inc) = incumbent else {
+        return true;
+    };
+    if (score - inc.score).abs() > 1e-9 {
+        return score > inc.score;
+    }
+    if nonexact != inc.nonexact {
+        return nonexact < inc.nonexact;
+    }
+    text() < inc.text
+}
+
+fn compare_words(a: &Cand, b: &Cand) -> Ordering {
+    b.covers
+        .cmp(&a.covers)
+        .then(a.origin.group().cmp(&b.origin.group()))
+        .then(b.origin.recency().cmp(&a.origin.recency()))
+        .then((a.nonexact > 0).cmp(&(b.nonexact > 0)))
+        .then(a.simplified.cmp(&b.simplified))
+}
+
+/// True when `text` and `syllables` are held by `source`.
+fn source_holds(source: &dyn LexiconSource, text: &str, syllables: &[Syllable]) -> bool {
+    let pattern: Vec<SyllablePattern> = syllables
+        .iter()
+        .map(|s| SyllablePattern::AnyOf(vec![*s]))
+        .collect();
+    let mut found = Vec::new();
+    source.lookup(&pattern, &mut found);
+    found.iter().any(|e| e.text == text)
+}
+
+/// Everything the path search reads, borrowed for one search.
+struct SearchCtx<'a> {
+    edges: &'a [SyllableEdge],
+    /// For each edge, the exact syllable its span spells (None for initials and partial edges).
+    exact: &'a [Option<Syllable>],
+    from: &'a [Vec<usize>],
+    lexicons: &'a [(usize, &'a dyn LexiconSource)],
+    len: usize,
+}
+
+/// The number of non-exact edges on a path, for the matched syllables (C-10 rule 2, C-11 rule 3).
+/// Abbreviation and partial edges always count. A fuzzy edge counts only when the matched syllable
+/// is not its exact spelling, so an exact match ranks above a fuzzy match on the same span.
+fn nonexact_count(ctx: &SearchCtx<'_>, path: &[usize], syllables: &[Syllable]) -> u32 {
+    let mut count = 0;
+    for (k, &ei) in path.iter().enumerate() {
+        let e = &ctx.edges[ei];
+        // A partial or initial-only edge is always a non-exact match; a fuzzy edge is non-exact when its
+        // spelling differs from the exact one.
+        if e.partial
+            || matches!(e.pattern, SyllablePattern::Initial(_))
+            || (e.fuzzy && ctx.exact[ei] != syllables.get(k).copied())
+        {
+            count += 1;
+        }
+    }
+    count
+}
+
+fn walk(
+    ctx: &SearchCtx<'_>,
+    pos: usize,
+    pattern: &mut Vec<SyllablePattern>,
+    path: &mut Vec<usize>,
+    out: &mut Vec<Match>,
+) {
+    for &ei in &ctx.from[pos] {
+        let e = &ctx.edges[ei];
+        pattern.push(e.pattern.clone());
+        path.push(ei);
+        let mut prefix = false;
+        for (tag, source) in ctx.lexicons {
+            if !source.has_prefix(pattern) {
+                continue;
+            }
+            prefix = true;
+            let mut found = Vec::new();
+            source.lookup(pattern, &mut found);
+            for entry in found {
+                let origin = match *tag {
+                    TAG_SYSTEM => Origin::System(entry.weight),
+                    TAG_USER => Origin::User(entry.last_used.unwrap_or(0)),
+                    _ => Origin::Overlay(entry.last_used.unwrap_or(0)),
+                };
+                let nonexact = nonexact_count(ctx, path, &entry.syllables);
+                out.push(Match {
+                    end: e.end,
+                    text: entry.text,
+                    syllables: entry.syllables,
+                    origin,
+                    nonexact,
+                });
+            }
+        }
+        if prefix && e.end < ctx.len && pattern.len() < MAX_WORD_SYL {
+            walk(ctx, e.end, pattern, path, out);
+        }
+        path.pop();
+        pattern.pop();
+    }
+}
+
+impl Engine {
+    pub fn new(config: EngineConfig, sources: LexiconSet) -> Result<Engine, EngineError> {
+        validate(&config)?;
+        Ok(Engine {
+            config,
+            sources,
+            learning: false,
+            mode: InputMode::Chinese,
+            script: Script::Simplified,
+            raw: String::new(),
+            consumed: 0,
+            segments: Vec::new(),
+            cands: Vec::new(),
+            page: 0,
+            highlighted: 0,
+            overlay: Vec::new(),
+            overlay_seq: 0,
+            overlay_lex: MemoryLexicon::new(SourceKind::User, Vec::new()),
+            double_quote_open: true,
+            single_quote_open: true,
+        })
+    }
+
+    pub fn set_config(&mut self, config: EngineConfig) -> Result<(), EngineError> {
+        validate(&config)?;
+        self.config = config;
+        self.clear();
+        Ok(())
+    }
+
+    pub fn set_sources(&mut self, sources: LexiconSet) {
+        self.sources = sources;
+        // C-22: drop overlay entries the new user layer already holds.
+        if let Some(user) = self.sources.user.clone() {
+            self.overlay
+                .retain(|(r, _)| !source_holds(user.as_ref(), &r.text, &r.syllables));
+        }
+        self.overlay_rebuild();
+    }
+
+    pub fn set_learning(&mut self, enabled: bool) {
+        self.learning = enabled;
+    }
+
+    pub fn mode(&self) -> InputMode {
+        self.mode
+    }
+
+    pub fn set_mode(&mut self, mode: InputMode) {
+        self.mode = mode;
+        self.clear();
+    }
+
+    pub fn script(&self) -> Script {
+        self.script
+    }
+
+    pub fn set_script(&mut self, script: Script) {
+        self.script = script;
+        self.rebuild(true);
+    }
+
+    pub fn would_handle(&self, key: &KeyEvent) -> bool {
+        self.decide(key).is_some()
+    }
+
+    pub fn handle_key(&mut self, key: &KeyEvent) -> KeyOutcome {
+        match self.decide(key) {
+            None => KeyOutcome::unhandled(),
+            Some(act) => self.apply(act),
+        }
+    }
+
+    pub fn select(&mut self, index_on_page: usize) -> KeyOutcome {
+        if index_on_page < self.page_len() {
+            self.take_candidate(index_on_page, None)
+        } else {
+            KeyOutcome::unhandled()
+        }
+    }
+
+    pub fn page(&mut self, forward: bool) -> KeyOutcome {
+        if self.is_composing() {
+            self.apply(Act::Page(forward))
+        } else {
+            KeyOutcome::unhandled()
+        }
+    }
+
+    pub fn reset(&mut self) {
+        self.clear();
+    }
+
+    pub fn view(&self) -> CompositionView {
+        let ps = self.page_size();
+        let start = (self.page * ps).min(self.cands.len());
+        let end = (start + ps).min(self.cands.len());
+        let candidates = self.cands[start..end]
+            .iter()
+            .enumerate()
+            .map(|(i, c)| CandidateView {
+                text: c.display.clone(),
+                label: (i + 1).to_string(),
+                source: c.source,
+                covers_all: c.covers_all,
+            })
+            .collect();
+        CompositionView {
+            composing: self.is_composing(),
+            inline_text: self.inline_text(),
+            candidates,
+            highlighted: self.highlighted,
+            page: self.page,
+            has_prev_page: self.page > 0,
+            has_next_page: end < self.cands.len(),
+        }
+    }
+
+    // ------------------------------------------------------------------------- state helpers
+
+    fn page_size(&self) -> usize {
+        usize::from(self.config.page_size)
+    }
+
+    fn is_composing(&self) -> bool {
+        !self.raw.is_empty() || !self.segments.is_empty()
+    }
+
+    fn page_len(&self) -> usize {
+        let start = self.page * self.page_size();
+        self.cands.len().saturating_sub(start).min(self.page_size())
+    }
+
+    fn clear(&mut self) {
+        self.raw.clear();
+        self.consumed = 0;
+        self.segments.clear();
+        self.cands.clear();
+        self.page = 0;
+        self.highlighted = 0;
+    }
+
+    /// Appends the converted text of a run of consecutive lexicon words to `display` and clears the run.
+    fn flush_run(&self, run: &mut String, display: &mut String) {
+        if !run.is_empty() {
+            display.push_str(&self.display_text(run));
+            run.clear();
+        }
+    }
+
+    fn display_text(&self, simplified: &str) -> String {
+        if self.script == Script::Traditional
+            && let Some(conv) = &self.sources.converter
+        {
+            return conv.to_traditional(simplified);
+        }
+        simplified.to_string()
+    }
+
+    fn inline_text(&self) -> String {
+        let mut out = String::new();
+        for seg in &self.segments {
+            out.push_str(&self.display_text(&seg.simplified));
+        }
+        out.push_str(&self.raw[self.consumed..]);
+        out
+    }
+
+    fn overlay_rebuild(&mut self) {
+        let entries = self
+            .overlay
+            .iter()
+            .map(|(r, seq)| LexEntry {
+                text: r.text.clone(),
+                syllables: r.syllables.clone(),
+                weight: 1,
+                last_used: Some(*seq),
+            })
+            .collect();
+        self.overlay_lex = MemoryLexicon::new(SourceKind::User, entries);
+    }
+
+    fn overlay_add(&mut self, rec: LearnRecord) {
+        self.overlay
+            .retain(|(r, _)| !(r.text == rec.text && r.syllables == rec.syllables));
+        self.overlay_seq += 1;
+        self.overlay.push((rec, self.overlay_seq));
+        self.overlay_rebuild();
+    }
+
+    /// Recomputes the candidate list and keeps the page and highlight where they fit.
+    fn rebuild(&mut self, keep_position: bool) {
+        let list = self.build_list();
+        self.cands = list;
+        if !keep_position {
+            self.page = 0;
+            self.highlighted = 0;
+        }
+        let len = self.cands.len();
+        let ps = self.page_size();
+        if len == 0 {
+            self.page = 0;
+            self.highlighted = 0;
+            return;
+        }
+        let last_page = (len - 1) / ps;
+        if self.page > last_page {
+            self.page = last_page;
+        }
+        let plen = self.page_len();
+        if self.highlighted >= plen {
+            self.highlighted = plen.saturating_sub(1);
+        }
+    }
+
+    fn lexicons(&self) -> Vec<(usize, &dyn LexiconSource)> {
+        let mut v: Vec<(usize, &dyn LexiconSource)> = Vec::new();
+        if let Some(s) = self.sources.system.as_deref() {
+            v.push((TAG_SYSTEM, s));
+        }
+        if let Some(u) = self.sources.user.as_deref() {
+            v.push((TAG_USER, u));
+        }
+        if !self.overlay.is_empty() {
+            v.push((TAG_OVERLAY, &self.overlay_lex as &dyn LexiconSource));
+        }
+        v
+    }
+
+    /// The candidate list for the raw input that has not been selected yet (C-09 to C-11, C-19).
+    fn build_list(&self) -> Vec<Cand> {
+        let rem = &self.raw[self.consumed..];
+        if rem.is_empty() {
+            if self.segments.is_empty() {
+                return Vec::new();
+            }
+            // Nothing is left to select: the one candidate is the concatenated selection (C-14).
+            let mut display = String::new();
+            let mut simplified = String::new();
+            let mut syllables = Vec::new();
+            for seg in &self.segments {
+                display.push_str(&self.display_text(&seg.simplified));
+                simplified.push_str(&seg.simplified);
+                syllables.extend(seg.syllables.iter().copied());
+            }
+            let source = if self.segments.len() >= 2 {
+                SourceKind::Sentence
+            } else {
+                SourceKind::User
+            };
+            return vec![Cand {
+                simplified,
+                syllables,
+                display,
+                origin: Origin::System(0),
+                source,
+                covers: 0,
+                covers_all: true,
+                literal: false,
+                nonexact: 0,
+                is_word: false,
+            }];
+        }
+
+        let n = rem.len();
+        let edges = syllable_graph(rem, &self.config.fuzzy, self.config.abbreviation);
+        let mut from: Vec<Vec<usize>> = vec![Vec::new(); n + 1];
+        for (i, e) in edges.iter().enumerate() {
+            from[e.start].push(i);
+        }
+        let lexicons = self.lexicons();
+        let exact: Vec<Option<Syllable>> = edges
+            .iter()
+            .map(|e| match e.pattern {
+                SyllablePattern::AnyOf(_) if !e.partial => Syllable::parse(&rem[e.start..e.end]),
+                _ => None,
+            })
+            .collect();
+        let ctx = SearchCtx {
+            edges: &edges,
+            exact: &exact,
+            from: &from,
+            lexicons: &lexicons,
+            len: n,
+        };
+        let mut matches: Vec<Vec<Match>> = Vec::with_capacity(n);
+        for p in 0..n {
+            let mut out = Vec::new();
+            let mut pattern = Vec::new();
+            let mut path = Vec::new();
+            walk(&ctx, p, &mut pattern, &mut path, &mut out);
+            matches.push(out);
+        }
+
+        let sentence = self.sentence(rem, &matches);
+
+        // C-09: every word matched from the first position.
+        let first = std::mem::take(&mut matches[0]);
+        let mut words: Vec<Cand> = first
+            .into_iter()
+            .map(|m| Cand {
+                display: self.display_text(&m.text),
+                simplified: m.text,
+                syllables: m.syllables,
+                origin: m.origin,
+                source: m.origin.source(),
+                covers: m.end,
+                covers_all: m.end == n,
+                literal: false,
+                nonexact: m.nonexact,
+                is_word: true,
+            })
+            .collect();
+        words.sort_by(compare_words);
+
+        // C-11 exception: the most recently learned entry that covers the whole input comes first.
+        let exception = words
+            .iter()
+            .filter(|c| c.covers_all && matches!(c.origin, Origin::Overlay(_)))
+            .max_by_key(|c| c.origin.recency())
+            .or_else(|| {
+                words
+                    .iter()
+                    .filter(|c| c.covers_all && matches!(c.origin, Origin::User(_)))
+                    .max_by_key(|c| c.origin.recency())
+            })
+            .cloned();
+
+        let mut out: Vec<Cand> = Vec::with_capacity(words.len() + 2);
+        if let Some(ex) = exception {
+            out.push(ex);
+        }
+        out.push(sentence);
+        out.extend(words);
+        let keep: Vec<bool> = {
+            let mut seen: HashSet<&str> = HashSet::new();
+            out.iter()
+                .map(|c| seen.insert(c.display.as_str()))
+                .collect()
+        };
+        let mut index = 0usize;
+        out.retain(|_| {
+            let kept = keep[index];
+            index += 1;
+            kept
+        });
+        out
+    }
+
+    /// C-10: the best path covering the whole remaining input.
+    fn sentence(&self, rem: &str, matches: &[Vec<Match>]) -> Cand {
+        let n = rem.len();
+        let bytes = rem.as_bytes();
+        let mut best: Vec<Option<Best>> = vec![None; n + 1];
+        best[n] = Some(Best {
+            score: 0.0,
+            nonexact: 0,
+            text: String::new(),
+            words: 0,
+            word_origin: None,
+            literal: false,
+            step: Step::End,
+            next: n,
+        });
+        for p in (0..n).rev() {
+            let mut chosen: Option<Best> = None;
+            if let Some(tail) = best[p + 1].as_ref() {
+                let score = tail.score - LITERAL_PENALTY;
+                let nonexact = tail.nonexact;
+                if beats(
+                    score,
+                    nonexact,
+                    || format!("{}{}", bytes[p] as char, tail.text),
+                    chosen.as_ref(),
+                ) {
+                    chosen = Some(Best {
+                        score,
+                        nonexact,
+                        text: format!("{}{}", bytes[p] as char, tail.text),
+                        words: tail.words,
+                        word_origin: tail.word_origin,
+                        literal: true,
+                        step: Step::Literal,
+                        next: p + 1,
+                    });
+                }
+            }
+            for (idx, m) in matches[p].iter().enumerate() {
+                let Some(tail) = best[m.end].as_ref() else {
+                    continue;
+                };
+                let score = tail.score + word_score(m.origin);
+                let nonexact = tail.nonexact + m.nonexact;
+                if beats(
+                    score,
+                    nonexact,
+                    || format!("{}{}", m.text, tail.text),
+                    chosen.as_ref(),
+                ) {
+                    chosen = Some(Best {
+                        score,
+                        nonexact,
+                        text: format!("{}{}", m.text, tail.text),
+                        words: tail.words + 1,
+                        word_origin: if tail.words == 0 {
+                            Some(m.origin)
+                        } else {
+                            tail.word_origin
+                        },
+                        literal: tail.literal,
+                        step: Step::Word(idx),
+                        next: m.end,
+                    });
+                }
+            }
+            best[p] = chosen;
+        }
+
+        // Walk the chosen path from the start.
+        let mut display = String::new();
+        let mut run = String::new();
+        let mut simplified = String::new();
+        let mut syllables = Vec::new();
+        let mut p = 0;
+        while p < n {
+            let Some(b) = best[p].as_ref() else {
+                break;
+            };
+            match b.step {
+                Step::Literal => {
+                    let ch = bytes[p] as char;
+                    self.flush_run(&mut run, &mut display);
+                    display.push(ch);
+                    simplified.push(ch);
+                }
+                Step::Word(idx) => {
+                    let m = &matches[p][idx];
+                    run.push_str(&m.text);
+                    simplified.push_str(&m.text);
+                    syllables.extend(m.syllables.iter().copied());
+                }
+                Step::End => break,
+            }
+            p = b.next;
+        }
+        // C-19: consecutive lexicon words convert as one run, so a phrase inside the candidate converts
+        // whole; literal segments pass through unchanged.
+        self.flush_run(&mut run, &mut display);
+        let top = best[0].clone().unwrap_or(Best {
+            score: 0.0,
+            nonexact: 0,
+            text: String::new(),
+            words: 0,
+            word_origin: None,
+            literal: true,
+            step: Step::End,
+            next: 0,
+        });
+        let source = match top.words {
+            0 => SourceKind::Literal,
+            1 => top.word_origin.map_or(SourceKind::System, Origin::source),
+            _ => SourceKind::Sentence,
+        };
+        Cand {
+            simplified,
+            syllables,
+            display,
+            origin: top.word_origin.unwrap_or(Origin::System(0)),
+            source,
+            covers: n,
+            covers_all: true,
+            literal: top.literal,
+            nonexact: top.nonexact,
+            is_word: false,
+        }
+    }
+
+    // ------------------------------------------------------------------------- keys
+
+    fn append(&self, c: char) -> Act {
+        if self.raw.chars().count() >= MAX_RAW {
+            Act::Noop
+        } else {
+            Act::Append(c)
+        }
+    }
+
+    /// Decides what a key does in the current state. `None` means the key is not handled.
+    fn decide(&self, k: &KeyEvent) -> Option<Act> {
+        if k.key == Key::ShiftTap {
+            return Some(Act::ToggleMode);
+        }
+        if self.mode == InputMode::English {
+            return None;
+        }
+        let composing = self.is_composing();
+        let plain = !k.ctrl && !k.alt;
+        match k.key {
+            Key::Letter(c) => {
+                if !plain {
+                    None
+                } else if composing {
+                    c.is_ascii_alphabetic().then(|| self.append(c))
+                } else {
+                    c.is_ascii_lowercase().then(|| self.append(c))
+                }
+            }
+            Key::Digit(d) => {
+                if !composing || !plain {
+                    None
+                } else if d >= 1 && usize::from(d) <= self.page_len() {
+                    Some(Act::Select(usize::from(d) - 1))
+                } else {
+                    Some(Act::Noop)
+                }
+            }
+            Key::Punct(c) => {
+                if !plain {
+                    return None;
+                }
+                if !composing {
+                    return match c {
+                        '"' | '\'' => Some(Act::Punct {
+                            text: String::new(),
+                            quote: Some(c),
+                            with_candidate: false,
+                        }),
+                        _ => chinese_punctuation(c).map(|s| Act::Punct {
+                            text: s.to_string(),
+                            quote: None,
+                            with_candidate: false,
+                        }),
+                    };
+                }
+                match c {
+                    '\'' => Some(self.append('\'')),
+                    '-' => Some(Act::Page(false)),
+                    '=' => Some(Act::Page(true)),
+                    '"' => Some(Act::Punct {
+                        text: String::new(),
+                        quote: Some('"'),
+                        with_candidate: true,
+                    }),
+                    _ => chinese_punctuation(c).map(|s| Act::Punct {
+                        text: s.to_string(),
+                        quote: None,
+                        with_candidate: true,
+                    }),
+                }
+            }
+            Key::Space => (composing && plain).then_some(Act::Select(self.highlighted)),
+            Key::Enter => (composing && plain).then_some(Act::CommitInline),
+            Key::Escape => (composing && plain).then_some(Act::Cancel),
+            Key::Backspace => (composing && plain).then_some(Act::Backspace),
+            Key::Delete => {
+                if !composing {
+                    None
+                } else if k.ctrl && !k.alt {
+                    Some(Act::Forget)
+                } else if plain {
+                    Some(Act::Noop)
+                } else {
+                    None
+                }
+            }
+            Key::Tab | Key::Home | Key::End => (composing && plain).then_some(Act::Noop),
+            Key::Left => (composing && plain).then_some(Act::Highlight(-1)),
+            Key::Right => (composing && plain).then_some(Act::Highlight(1)),
+            Key::Up | Key::PageUp => (composing && plain).then_some(Act::Page(false)),
+            Key::Down | Key::PageDown => (composing && plain).then_some(Act::Page(true)),
+            Key::ShiftTap | Key::Other => None,
+        }
+    }
+
+    fn apply(&mut self, act: Act) -> KeyOutcome {
+        match act {
+            Act::Noop => KeyOutcome::handled_noop(),
+            Act::Append(c) => {
+                self.raw.push(c);
+                self.rebuild(false);
+                changed()
+            }
+            Act::Backspace => {
+                if self.raw.len() > self.consumed {
+                    self.raw.pop();
+                } else if let Some(seg) = self.segments.pop() {
+                    self.consumed -= seg.raw_len;
+                }
+                self.rebuild(false);
+                changed()
+            }
+            Act::Select(i) => self.take_candidate(i, None),
+            Act::Highlight(dir) => {
+                self.move_highlight(dir);
+                changed()
+            }
+            Act::Page(forward) => {
+                self.turn_page(forward);
+                changed()
+            }
+            Act::Cancel => {
+                self.clear();
+                changed()
+            }
+            Act::CommitInline => {
+                let text = self.inline_text();
+                self.clear();
+                KeyOutcome {
+                    commit: Some(text),
+                    ..changed()
+                }
+            }
+            Act::ToggleMode => {
+                let commit = if self.is_composing() {
+                    let text = self.inline_text();
+                    self.clear();
+                    Some(text)
+                } else {
+                    None
+                };
+                self.mode = match self.mode {
+                    InputMode::Chinese => InputMode::English,
+                    InputMode::English => InputMode::Chinese,
+                };
+                KeyOutcome {
+                    commit,
+                    ..changed()
+                }
+            }
+            Act::Forget => self.forget_highlighted(),
+            Act::Punct {
+                text,
+                quote,
+                with_candidate,
+            } => {
+                let mark = match quote {
+                    Some(q) => self.next_quote(q),
+                    None => text,
+                };
+                if with_candidate && self.is_composing() {
+                    self.take_candidate(self.highlighted, Some(&mark))
+                } else {
+                    self.clear();
+                    KeyOutcome {
+                        commit: Some(mark),
+                        ..changed()
+                    }
+                }
+            }
+        }
+    }
+
+    /// C-16 quotes: the mark alternates, starting with the opening mark.
+    fn next_quote(&mut self, q: char) -> String {
+        let (open, close, state) = if q == '"' {
+            ("“", "”", &mut self.double_quote_open)
+        } else {
+            ("‘", "’", &mut self.single_quote_open)
+        };
+        let mark = if *state { open } else { close };
+        *state = !*state;
+        mark.to_string()
+    }
+
+    fn move_highlight(&mut self, dir: i32) {
+        let len = self.cands.len();
+        if len == 0 {
+            return;
+        }
+        let ps = self.page_size();
+        if dir > 0 {
+            if self.highlighted + 1 < self.page_len() {
+                self.highlighted += 1;
+            } else if (self.page + 1) * ps < len {
+                self.page += 1;
+                self.highlighted = 0;
+            }
+        } else if self.highlighted > 0 {
+            self.highlighted -= 1;
+        } else if self.page > 0 {
+            self.page -= 1;
+            self.highlighted = ps - 1;
+        }
+    }
+
+    fn turn_page(&mut self, forward: bool) {
+        let ps = self.page_size();
+        if forward {
+            if (self.page + 1) * ps < self.cands.len() {
+                self.page += 1;
+                self.highlighted = 0;
+            }
+        } else if self.page > 0 {
+            self.page -= 1;
+            self.highlighted = 0;
+        }
+    }
+
+    /// Selects candidate `index` on the current page. A full cover commits, a part is kept as a
+    /// selected prefix (C-14). `mark` is the punctuation added to a commit (C-16).
+    fn take_candidate(&mut self, index: usize, mark: Option<&str>) -> KeyOutcome {
+        let idx = self.page * self.page_size() + index;
+        let Some(cand) = self.cands.get(idx).cloned() else {
+            return KeyOutcome::unhandled();
+        };
+        let rem_len = self.raw.len() - self.consumed;
+        if rem_len == 0 || cand.covers == rem_len {
+            return self.commit_full(cand, mark.unwrap_or(""));
+        }
+        if let Some(mark) = mark {
+            // A part of the input with punctuation: commit what is shown, with no learning.
+            let mut text = String::new();
+            for seg in &self.segments {
+                text.push_str(&self.display_text(&seg.simplified));
+            }
+            text.push_str(&cand.display);
+            text.push_str(&self.raw[self.consumed + cand.covers..]);
+            text.push_str(mark);
+            self.clear();
+            return KeyOutcome {
+                commit: Some(text),
+                ..changed()
+            };
+        }
+        self.segments.push(Segment {
+            raw_len: cand.covers,
+            simplified: cand.simplified,
+            syllables: cand.syllables,
+        });
+        self.consumed += cand.covers;
+        self.rebuild(false);
+        changed()
+    }
+
+    fn commit_full(&mut self, cand: Cand, mark: &str) -> KeyOutcome {
+        let rem_is_empty = self.raw.len() == self.consumed;
+        let mut display = String::new();
+        let mut simplified = String::new();
+        let mut syllables: Vec<Syllable> = Vec::new();
+        if !rem_is_empty {
+            for seg in &self.segments {
+                display.push_str(&self.display_text(&seg.simplified));
+                simplified.push_str(&seg.simplified);
+                syllables.extend(seg.syllables.iter().copied());
+            }
+        }
+        display.push_str(&cand.display);
+        simplified.push_str(&cand.simplified);
+        syllables.extend(cand.syllables.iter().copied());
+        let text = format!("{display}{mark}");
+        let len = simplified.chars().count();
+        let learn = if self.learning
+            && !cand.literal
+            && (1..=LEARN_MAX_CHARS).contains(&len)
+            && !syllables.is_empty()
+        {
+            Some(LearnRecord {
+                text: simplified,
+                syllables,
+            })
+        } else {
+            None
+        };
+        self.clear();
+        if let Some(rec) = &learn {
+            self.overlay_add(rec.clone());
+        }
+        KeyOutcome {
+            handled: true,
+            commit: Some(text),
+            learn,
+            forget: None,
+            changed: true,
+        }
+    }
+
+    fn forget_highlighted(&mut self) -> KeyOutcome {
+        let idx = self.page * self.page_size() + self.highlighted;
+        let Some(cand) = self.cands.get(idx).cloned() else {
+            return KeyOutcome::handled_noop();
+        };
+        if !cand.is_word || matches!(cand.origin, Origin::System(_)) {
+            return KeyOutcome::handled_noop();
+        }
+        let rec = LearnRecord {
+            text: cand.simplified,
+            syllables: cand.syllables,
+        };
+        self.overlay
+            .retain(|(r, _)| !(r.text == rec.text && r.syllables == rec.syllables));
+        self.overlay_rebuild();
+        self.rebuild(true);
+        KeyOutcome {
+            forget: Some(rec),
+            ..changed()
+        }
+    }
+}
+
+/// The outcome of a key that changed the state and produced no commit.
+fn changed() -> KeyOutcome {
+    KeyOutcome {
+        handled: true,
+        commit: None,
+        learn: None,
+        forget: None,
+        changed: true,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Initial, MemoryConverter, ScriptConverter, SyllablePattern};
+    use std::sync::Arc;
+
+    fn edge(
+        start: usize,
+        end: usize,
+        pattern: SyllablePattern,
+        fuzzy: bool,
+        partial: bool,
+    ) -> SyllableEdge {
+        SyllableEdge {
+            start,
+            end,
+            pattern,
+            fuzzy,
+            partial,
+        }
+    }
+
+    fn syl(s: &str) -> Syllable {
+        Syllable::parse(s).unwrap()
+    }
+
+    #[test]
+    fn nonexact_count_counts_initial_and_partial_edges_always() {
+        let edges = [
+            edge(0, 2, SyllablePattern::AnyOf(vec![syl("ni")]), false, false),
+            edge(0, 1, SyllablePattern::Initial(Initial::N), false, false),
+            edge(0, 3, SyllablePattern::AnyOf(vec![syl("bian")]), false, true),
+        ];
+        let exact = [Some(syl("ni")), None, None];
+        let ctx = SearchCtx {
+            edges: &edges,
+            exact: &exact,
+            from: &[],
+            lexicons: &[],
+            len: 0,
+        };
+        assert_eq!(nonexact_count(&ctx, &[0], &[syl("ni")]), 0);
+        assert_eq!(nonexact_count(&ctx, &[1], &[]), 1);
+        assert_eq!(nonexact_count(&ctx, &[2], &[syl("bian")]), 1);
+    }
+
+    #[test]
+    fn nonexact_count_counts_a_fuzzy_edge_only_when_the_match_differs_from_its_exact_spelling() {
+        let edges = [edge(
+            0,
+            2,
+            SyllablePattern::AnyOf(vec![syl("zi"), syl("zhi")]),
+            true,
+            false,
+        )];
+        let exact = [Some(syl("zi"))];
+        let ctx = SearchCtx {
+            edges: &edges,
+            exact: &exact,
+            from: &[],
+            lexicons: &[],
+            len: 0,
+        };
+        assert_eq!(nonexact_count(&ctx, &[0], &[syl("zi")]), 0);
+        assert_eq!(nonexact_count(&ctx, &[0], &[syl("zhi")]), 1);
+    }
+
+    #[test]
+    fn nonexact_count_sums_over_a_whole_path() {
+        let edges = [
+            edge(0, 2, SyllablePattern::AnyOf(vec![syl("ni")]), false, false),
+            edge(
+                2,
+                4,
+                SyllablePattern::AnyOf(vec![syl("zi"), syl("zhi")]),
+                true,
+                false,
+            ),
+            edge(4, 5, SyllablePattern::Initial(Initial::H), false, false),
+        ];
+        let exact = [Some(syl("ni")), Some(syl("zi")), None];
+        let ctx = SearchCtx {
+            edges: &edges,
+            exact: &exact,
+            from: &[],
+            lexicons: &[],
+            len: 0,
+        };
+        let path = [0, 1, 2];
+        let syllables = [syl("ni"), syl("zhi")];
+        assert_eq!(nonexact_count(&ctx, &path, &syllables), 2);
+    }
+
+    fn engine_with_converter(script: Script, with_converter: bool) -> Engine {
+        let converter: Option<Arc<dyn ScriptConverter>> = if with_converter {
+            Some(Arc::new(MemoryConverter::new(
+                vec![("头发".to_string(), "頭髮".to_string())],
+                vec![],
+            )))
+        } else {
+            None
+        };
+        let sources = LexiconSet {
+            converter,
+            ..LexiconSet::default()
+        };
+        let mut engine = Engine::new(EngineConfig::default(), sources).unwrap();
+        engine.set_script(script);
+        engine
+    }
+
+    #[test]
+    fn display_text_is_simplified_unless_traditional_and_a_converter_exists() {
+        let simplified = engine_with_converter(Script::Simplified, true);
+        assert_eq!(simplified.display_text("头发"), "头发");
+
+        let traditional = engine_with_converter(Script::Traditional, true);
+        assert_eq!(traditional.display_text("头发"), "頭髮");
+
+        let no_converter = engine_with_converter(Script::Traditional, false);
+        assert_eq!(no_converter.display_text("头发"), "头发");
+    }
+}
