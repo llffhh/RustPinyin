@@ -25,15 +25,27 @@ pub mod keymap;
 pub mod layout;
 
 #[cfg(windows)]
+mod accent;
+#[cfg(windows)]
 mod broker_link;
+#[cfg(windows)]
+mod compartment;
+#[cfg(windows)]
+mod display;
 #[cfg(windows)]
 mod edit;
 #[cfg(windows)]
 mod factory;
 #[cfg(windows)]
+mod input_scope;
+#[cfg(windows)]
 mod register;
 #[cfg(windows)]
 mod service;
+#[cfg(windows)]
+mod ui_element;
+#[cfg(windows)]
+mod uia;
 #[cfg(windows)]
 mod window;
 
@@ -92,6 +104,18 @@ pub fn registration_plan() -> RegistrationPlan {
             GUID_TFCAT_TIPCAP_IMMERSIVESUPPORT,
             GUID_TFCAT_TIPCAP_SYSTRAYSUPPORT,
         ],
+    }
+}
+
+/// C-68: runs a COM method body that holds no session state under `catch_unwind`. A caught panic returns
+/// `E_FAIL` (C-45) and never escapes the method.
+#[cfg(windows)]
+pub(crate) fn com_guard<T>(f: impl FnOnce() -> windows_core::Result<T>) -> windows_core::Result<T> {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
+        Ok(r) => r,
+        Err(_) => Err(windows_core::Error::from(windows_core::HRESULT(
+            0x8000_4005u32 as i32,
+        ))),
     }
 }
 

@@ -1,0 +1,65 @@
+# Builds the RustPinyin M1 MSI (design.md B.8, C-84 to C-88). Run from the repository root after
+#   cargo build --release --workspace
+#   cargo run --release -p rpy-dictc -- rime ... ; cargo run --release -p rpy-dictc -- opencc ...   (see sdlc-ci.yml)
+# Requires the WiX toolset pinned in .config\dotnet-tools.json (7.0.1): dotnet tool restore.
+# Signing (C-88) is optional: it runs only when RPY_SIGN_CERT_THUMBPRINT is set (a CI secret, never in the session).
+
+$ErrorActionPreference = 'Stop'
+$root = Resolve-Path (Join-Path $PSScriptRoot '..')
+Set-Location $root
+
+$cargoToml = Get-Content (Join-Path $root 'Cargo.toml') -Raw
+$version = [regex]::Match($cargoToml, '(?m)^version = "([^"]+)"').Groups[1].Value
+if (-not $version) { throw 'The workspace version was not found in Cargo.toml.' }
+
+$binDir = Join-Path $root 'target\release'
+$dataDir = Join-Path $root 'target\rpy-data'
+$outDir = Join-Path $root 'target\installer'
+
+# Every input must exist before WiX runs (no partial installer).
+$required = @(
+    (Join-Path $binDir 'rpy_tip.dll'),
+    (Join-Path $binDir 'rpy-broker.exe'),
+    (Join-Path $binDir 'rpy-ctl.exe'),
+    (Join-Path $dataDir 'system.rpylex'),
+    (Join-Path $dataDir 's2t.rpyconv'),
+    (Join-Path $root 'licenses\LICENSE-MIT'),
+    (Join-Path $root 'licenses\LICENSE-APACHE'),
+    (Join-Path $root 'licenses\NOTICE'),
+    (Join-Path $root 'licenses\rime\LICENSE-LGPL-3.0'),
+    (Join-Path $root 'licenses\opencc\LICENSE-APACHE-2.0'),
+    (Join-Path $root 'data\sources\SOURCES.toml'),
+    (Join-Path $root 'data\sources\rime-luna-pinyin\luna_pinyin.dict.yaml'),
+    (Join-Path $root 'data\sources\rime-essay\essay.txt')
+)
+$missing = $required | Where-Object { -not (Test-Path $_) }
+if ($missing) { throw "Missing installer inputs:`n$($missing -join "`n")" }
+
+# The GPL-3.0 text is required by the LGPL-3.0 notice (licenses\GPL-3.0-MISSING.txt explains how to add it).
+$gpl = Join-Path $root 'licenses\GPL-3.0.txt'
+if (-not (Test-Path $gpl)) { throw 'licenses\GPL-3.0.txt is missing; see licenses\GPL-3.0-MISSING.txt.' }
+
+New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+$msi = Join-Path $outDir "RustPinyin-$version-x64.msi"
+
+& dotnet tool restore
+if ($LASTEXITCODE -ne 0) { throw 'dotnet tool restore failed.' }
+
+& dotnet tool run wix -- build -arch x64 `
+    -d "Version=$version" -d "BinDir=$binDir" -d "DataDir=$dataDir" -d "RepoDir=$root" `
+    -o $msi (Join-Path $root 'installer\RustPinyin.wxs')
+if ($LASTEXITCODE -ne 0) { throw 'wix build failed.' }
+
+# C-88: optional signing with SHA-256 and an RFC 3161 timestamp. Skipped when no certificate is configured.
+if ($env:RPY_SIGN_CERT_THUMBPRINT) {
+    $timestamp = if ($env:RPY_TIMESTAMP_URL) { $env:RPY_TIMESTAMP_URL } else { 'http://timestamp.digicert.com' }
+    & signtool sign /sha1 $env:RPY_SIGN_CERT_THUMBPRINT /fd SHA256 /tr $timestamp /td SHA256 $msi
+    if ($LASTEXITCODE -ne 0) { throw 'signtool failed.' }
+} else {
+    Write-Host 'No signing certificate configured: the MSI stays unsigned (C-88).'
+}
+
+# GitHub release checksum (B.8).
+$hash = (Get-FileHash -Algorithm SHA256 $msi).Hash.ToLowerInvariant()
+"$hash  $(Split-Path $msi -Leaf)" | Set-Content -Encoding ascii "$msi.sha256"
+Write-Host "Built $msi"

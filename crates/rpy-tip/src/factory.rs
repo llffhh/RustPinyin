@@ -24,21 +24,24 @@ impl IClassFactory_Impl for ClassFactory_Impl {
         riid: *const GUID,
         ppvobject: *mut *mut c_void,
     ) -> Result<()> {
-        if ppvobject.is_null() || riid.is_null() {
-            return Err(Error::from(HRESULT(E_POINTER)));
-        }
-        // SAFETY: COM passes a valid out pointer; it is cleared before anything can fail.
-        unsafe { *ppvobject = null_mut() };
-        if punkouter.is_some() {
-            return Err(Error::from(CLASS_E_NOAGGREGATION));
-        }
-        let unk: IUnknown = TextService::new().into();
-        // SAFETY: `riid` is the id COM passed; `ppvobject` is the out pointer checked above.
-        unsafe { unk.query(riid, ppvobject) }.ok()
+        // C-68: a panic in the body becomes E_FAIL and never unwinds into COM.
+        crate::com_guard(|| {
+            if ppvobject.is_null() || riid.is_null() {
+                return Err(Error::from(HRESULT(E_POINTER)));
+            }
+            // SAFETY: COM passes a valid out pointer; it is cleared before anything can fail.
+            unsafe { *ppvobject = null_mut() };
+            if punkouter.is_some() {
+                return Err(Error::from(CLASS_E_NOAGGREGATION));
+            }
+            let unk: IUnknown = TextService::new().into();
+            // SAFETY: `riid` is the id COM passed; `ppvobject` is the out pointer checked above.
+            unsafe { unk.query(riid, ppvobject) }.ok()
+        })
     }
 
     fn LockServer(&self, _flock: BOOL) -> Result<()> {
-        Ok(())
+        crate::com_guard(|| Ok(()))
     }
 }
 

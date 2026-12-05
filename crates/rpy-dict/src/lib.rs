@@ -25,7 +25,10 @@ pub struct DictError {
     detail: String,
 }
 
+// Without the `store` feature the user-store variants are never built (the readers and compilers only use the data
+// variants), so they are allowed to be dead in that configuration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(feature = "store"), allow(dead_code))]
 pub(crate) enum DictErrorKind {
     DataIo,
     DataFormat,

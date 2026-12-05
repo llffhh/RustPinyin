@@ -15,35 +15,45 @@ use rpy_core::{
     Theme, ThemeSetting, host_policy, style,
 };
 use rpy_engine::{
-    CompositionView, Engine, Key, KeyEvent, KeyOutcome, LexiconSet, LexiconSource, Script,
-    ScriptConverter, Syllable,
+    CompositionView, Engine, InputMode, Key, KeyEvent, KeyOutcome, LexiconSet, LexiconSource,
+    Script, ScriptConverter, Syllable,
 };
-use windows::Win32::Foundation::{E_FAIL, LPARAM, WPARAM};
+use windows::Win32::Foundation::{E_FAIL, E_INVALIDARG, LPARAM, WPARAM};
+use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, GetKeyState, GetKeyboardLayout, GetKeyboardState, ToUnicodeEx, VK_LBUTTON,
     VK_LWIN, VK_MBUTTON, VK_RBUTTON, VK_RWIN, VK_SHIFT,
 };
 use windows::Win32::UI::TextServices::{
-    ITfComposition, ITfCompositionSink, ITfCompositionSink_Impl, ITfContext, ITfContextComposition,
-    ITfDocumentMgr, ITfKeyEventSink, ITfKeyEventSink_Impl, ITfKeystrokeMgr, ITfRange, ITfSource,
-    ITfTextInputProcessor, ITfTextInputProcessor_Impl, ITfTextInputProcessorEx,
-    ITfTextInputProcessorEx_Impl, ITfThreadMgr, ITfThreadMgrEventSink, ITfThreadMgrEventSink_Impl,
-    ITfThreadMgrEx, TF_MOD_CONTROL, TF_MOD_SHIFT, TF_PRESERVEDKEY, TF_SD_READONLY,
-    TF_TMAE_SECUREMODE,
+    CLSID_TF_CategoryMgr, GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION,
+    GUID_COMPARTMENT_KEYBOARD_OPENCLOSE, GUID_PROP_ATTRIBUTE, IEnumTfDisplayAttributeInfo,
+    ITfCandidateListUIElement, ITfCategoryMgr, ITfCompartmentEventSink,
+    ITfCompartmentEventSink_Impl, ITfComposition, ITfCompositionSink, ITfCompositionSink_Impl,
+    ITfContext, ITfContextComposition, ITfDisplayAttributeInfo, ITfDisplayAttributeProvider,
+    ITfDisplayAttributeProvider_Impl, ITfDocumentMgr, ITfKeyEventSink, ITfKeyEventSink_Impl,
+    ITfKeystrokeMgr, ITfRange, ITfSource, ITfTextInputProcessor, ITfTextInputProcessor_Impl,
+    ITfTextInputProcessorEx, ITfTextInputProcessorEx_Impl, ITfThreadMgr, ITfThreadMgrEventSink,
+    ITfThreadMgrEventSink_Impl, ITfThreadMgrEx, ITfUIElement, ITfUIElementMgr, TF_MOD_CONTROL,
+    TF_MOD_SHIFT, TF_PRESERVEDKEY, TF_SD_READONLY, TF_TMAE_SECUREMODE,
 };
-use windows::core::{BOOL, Error, HSTRING, Interface, Ref, Result, implement};
+use windows::core::{BOOL, Error, GUID, HSTRING, Interface, Ref, Result, implement};
 
 use crate::GUID_PRESERVED_KEY_SCRIPT;
+use crate::accent::accent_colour;
 use crate::broker_link::{BrokerLink, now_ms};
+use crate::compartment::{self, Compartments};
 use crate::data;
+use crate::display;
 use crate::edit::{
     self, insert_at_selection, owner_window, range_rect, select_end_of, selection, set_range_text,
 };
 use crate::host;
+use crate::input_scope;
 use crate::keymap::{self, Modifiers};
 use crate::layout::Model;
 use crate::register;
+use crate::ui_element::CandidateList;
 use crate::window::{CandidateWindow, Click};
 
 /// The Ctrl+Shift+F virtual key (C-60).
@@ -67,6 +77,14 @@ pub struct Session {
     thread_cookie: Option<(ITfSource, u32)>,
     preserved: bool,
     comp_sink: Option<ITfCompositionSink>,
+    /// C-64: the OPENCLOSE and INPUTMODE_CONVERSION compartments, advised in `activate`.
+    compartments: Option<Compartments>,
+    compartment_sink: Option<ITfCompartmentEventSink>,
+    /// C-67: the UI-element manager of the thread, and the candidate list announced to it.
+    ui_mgr: Option<ITfUIElementMgr>,
+    ui_list: Option<UiList>,
+    /// C-61: the TSF atom of the input display attribute, applied to the composition.
+    attr_atom: Option<u32>,
     composition: Option<ITfComposition>,
     /// The context of the composition on screen, kept so a click on the candidate window can write to it.
     ctx: Option<ITfContext>,
@@ -74,6 +92,8 @@ pub struct Session {
     config: Config,
     policy: HostPolicy,
     policy_stale: bool,
+    /// C-64: the OPENCLOSE compartment. A closed IME eats no keys.
+    ime_open: bool,
     identity: Option<ProcessIdentity>,
     secure: bool,
     system: Option<Arc<dyn LexiconSource>>,
@@ -97,6 +117,11 @@ impl Session {
             thread_cookie: None,
             preserved: false,
             comp_sink: None,
+            compartments: None,
+            compartment_sink: None,
+            ui_mgr: None,
+            ui_list: None,
+            attr_atom: None,
             composition: None,
             ctx: None,
             engine: None,
@@ -108,6 +133,7 @@ impl Session {
                 broker: BrokerAccess::None,
             },
             policy_stale: true,
+            ime_open: true,
             identity: None,
             secure: false,
             system: None,
@@ -123,8 +149,20 @@ impl Session {
     }
 }
 
+/// The candidate list announced to the UI-element manager (C-67).
+struct UiList {
+    id: u32,
+    model: Rc<RefCell<Model>>,
+    /// True when the host drew the list (pbShow was FALSE), so the TIP draws nothing (C-67, C-71).
+    host_draws: bool,
+}
+
 /// The COM object TSF creates for each activation.
-#[implement(ITfTextInputProcessorEx, ITfTextInputProcessor)]
+#[implement(
+    ITfTextInputProcessorEx,
+    ITfTextInputProcessor,
+    ITfDisplayAttributeProvider
+)]
 pub struct TextService {
     core: Rc<Core>,
 }
@@ -211,7 +249,7 @@ fn style_now(s: &Session) -> Style {
         ThemeSetting::System => system_theme(),
     };
     let script = s.engine.as_ref().map_or(Script::Simplified, |e| e.script());
-    style(theme, script, None, s.config.font_size_pt)
+    style(theme, script, accent_colour(), s.config.font_size_pt)
 }
 
 fn read_secure(tm: &ITfThreadMgr) -> bool {
@@ -290,6 +328,14 @@ fn activate(core: &Rc<Core>, ptim: &ITfThreadMgr, tid: u32) -> Result<()> {
     .into();
     // SAFETY: the interface id and the sink are valid for the call.
     let cookie = unsafe { source.AdviseSink(&ITfThreadMgrEventSink::IID, &thread_sink)? };
+    // C-64: the compartment sink. Advising writes the start state (open, Chinese), which is ignored here
+    // because the engine does not exist yet.
+    let compartment_sink: ITfCompartmentEventSink = CompartmentSink {
+        core: Rc::downgrade(core),
+    }
+    .into();
+    let compartments = compartment::advise(ptim, tid, &compartment_sink).ok();
+    let attr_atom = category_atom(&display::DISPLAY_ATTRIBUTE_INPUT);
 
     // C-60: Ctrl+Shift+F is preserved only when the hotkey is on and composition is allowed here.
     let mut preserved = false;
@@ -313,10 +359,17 @@ fn activate(core: &Rc<Core>, ptim: &ITfThreadMgr, tid: u32) -> Result<()> {
     s.thread_cookie = Some((source, cookie));
     s.preserved = preserved;
     s.comp_sink = Some(comp_sink);
+    s.compartments = compartments;
+    s.compartment_sink = Some(compartment_sink);
+    s.ui_mgr = ptim.cast::<ITfUIElementMgr>().ok();
+    s.attr_atom = attr_atom;
+    s.ime_open = true;
     s.engine = engine;
     s.config = settings.config;
     s.policy = policy;
-    s.policy_stale = false;
+    // The input scope needs the focused context, which activation does not have. The first key decision
+    // (test or down) reads it (INV-16), so a password field is seen before any key is eaten.
+    s.policy_stale = true;
     s.identity = identity;
     s.secure = secure;
     s.system = system.lexicon;
@@ -368,6 +421,7 @@ fn deactivate(core: &Rc<Core>) -> Result<()> {
         s.composition = None;
         s.ctx = None;
         s.window.hide();
+        end_list(&mut s);
         s.broker.disconnect();
         (
             s.key_sink.take(),
@@ -395,9 +449,15 @@ fn deactivate(core: &Rc<Core>) -> Result<()> {
         // SAFETY: undoes the advise made in activate.
         let _ = unsafe { source.UnadviseSink(cookie) };
     }
+    let compartments = core.state.borrow_mut().compartments.take();
+    if let Some(c) = compartments {
+        compartment::unadvise(c);
+    }
     let mut s = core.state.borrow_mut();
     s.thread_mgr = None;
     s.comp_sink = None;
+    s.compartment_sink = None;
+    s.ime_open = true;
     s.engine = None;
     s.user_layer = None;
     s.window = CandidateWindow::new();
@@ -406,22 +466,26 @@ fn deactivate(core: &Rc<Core>) -> Result<()> {
 
 // ----------------------------------------------------------------------------- host policy (C-58, INV-16)
 
-/// Re-derives the host policy (C-58, C-44) from the process, the thread manager and the focused context.
+/// Re-derives the host policy (C-58, C-44) from the process, the thread manager and the focused context. The
+/// input scope (INV-16) is read from the context first, before the session state is borrowed, because the read
+/// runs an edit session.
 fn refresh_policy(core: &Core, ctx: Option<&ITfContext>) {
     let read_only = ctx
         .and_then(|c| unsafe { c.GetStatus() }.ok())
         .is_some_and(|st| st.dwDynamicFlags & TF_SD_READONLY != 0);
+    let tid = core.state.borrow().tid;
+    let scopes = ctx
+        .map(|c| input_scope::read_scopes(c, tid))
+        .unwrap_or_default();
     let mut s = core.state.borrow_mut();
     let secure = s.thread_mgr.as_ref().map_or(s.secure, read_secure);
     s.secure = secure;
-    // Input scopes (Password, PIN) are not read in this build: the scope list stays empty. The Auditor must
-    // treat INV-16 as open until that read is added.
     let traits = host::host_traits(
         s.identity.as_ref().is_some_and(|i| i.app_container),
         s.identity.as_ref().map(|i| i.integrity_rid),
         secure,
         read_only,
-        Vec::new(),
+        scopes,
     );
     s.policy = host_policy(&traits, s.config.learning);
     s.policy_stale = false;
@@ -528,16 +592,26 @@ fn raw_event(vk: u16, down: bool, lparam: isize) -> RawKeyEvent {
     }
 }
 
-/// Whether the engine would take this key now (INV-02: no side effects).
-fn test_key(core: &Core, vk: u16, lparam: isize) -> bool {
+/// Whether the engine would take this key now (INV-02: no side effects, apart from the host policy refresh of
+/// a stale policy). A stale policy is refreshed from the context first (INV-16). If it cannot be refreshed the
+/// key is not eaten, so a password field can never lose its keys to the IME.
+fn test_key(core: &Core, ctx: Option<&ITfContext>, vk: u16, lparam: isize) -> bool {
     if core.poisoned.get() {
         return false;
     }
     let Some(key) = keymap::key_event(vk, current_mods(), printable(vk, lparam)) else {
         return false;
     };
+    if core.state.borrow().policy_stale
+        && let Some(c) = ctx
+    {
+        refresh_policy(core, Some(c));
+    }
     let s = core.state.borrow();
-    s.policy.composition && s.engine.as_ref().is_some_and(|e| e.would_handle(&key))
+    if s.policy_stale {
+        return false;
+    }
+    s.ime_open && s.policy.composition && s.engine.as_ref().is_some_and(|e| e.would_handle(&key))
 }
 
 /// Feeds the Shift detector (C-89). A detected tap goes to the engine as `ShiftTap`; Shift itself is never
@@ -549,7 +623,7 @@ fn feed_shift(core: &Rc<Core>, ctx: &ITfContext, raw: RawKeyEvent) {
     }
     let (out, view) = {
         let mut s = core.state.borrow_mut();
-        if !s.policy.composition {
+        if !s.policy.composition || !s.ime_open || s.policy_stale {
             return;
         }
         let learning = s.policy.learning;
@@ -571,6 +645,7 @@ fn feed_shift(core: &Rc<Core>, ctx: &ITfContext, raw: RawKeyEvent) {
         (out, view)
     };
     let _ = deliver(core, ctx, out.commit, view);
+    sync_mode_compartment(core);
 }
 
 /// Handles a key down. Returns true when the key is eaten.
@@ -598,7 +673,7 @@ fn key_down(core: &Rc<Core>, ctx: &ITfContext, vk: u16, lparam: isize) -> bool {
     }
     let decided = {
         let mut s = core.state.borrow_mut();
-        if !s.policy.composition {
+        if !s.policy.composition || !s.ime_open || s.policy_stale {
             return false;
         }
         let Some(e) = s.engine.as_mut() else {
@@ -682,6 +757,7 @@ fn deliver(
             let mut s = core.state.borrow_mut();
             s.composition = None;
             s.window.hide();
+            end_list(&mut s);
             if let Some(e) = s.engine.as_mut() {
                 e.reset();
             }
@@ -738,6 +814,7 @@ fn apply(core: &Rc<Core>, ctx: &ITfContext, ec: u32, frame: Frame) -> Result<()>
             }
         };
         set_range_text(&range, ec, &frame.inline)?;
+        set_input_attribute(core, ctx, ec, &range);
         select_end_of(ctx, ec, &range)?;
         show_window(core, ctx, ec, Some(&range), frame.model)
     } else {
@@ -764,7 +841,9 @@ fn show_window(
     model: Option<Model>,
 ) -> Result<()> {
     let Some(model) = model else {
-        core.state.borrow_mut().window.hide();
+        let mut s = core.state.borrow_mut();
+        s.window.hide();
+        end_list(&mut s);
         return Ok(());
     };
     // SAFETY: a query on the live context inside the session.
@@ -775,6 +854,10 @@ fn show_window(
     };
     let owner = owner_window(view.as_ref());
     let mut s = core.state.borrow_mut();
+    if publish_list(&mut s, &model) {
+        s.window.hide();
+        return Ok(());
+    }
     let style = style_now(&s);
     let Session {
         window, last_good, ..
@@ -794,10 +877,60 @@ fn show_window(
     Ok(())
 }
 
+/// C-67: announces the candidate list to the UI-element manager, or updates it when it is already announced.
+/// Returns true when the host draws the list itself (pbShow was FALSE), in which case the TIP draws nothing.
+fn publish_list(s: &mut Session, model: &Model) -> bool {
+    let Some(mgr) = s.ui_mgr.clone() else {
+        return false;
+    };
+    if let Some(list) = s.ui_list.as_mut() {
+        *list.model.borrow_mut() = model.clone();
+        // SAFETY: the element id was returned by BeginUIElement and is ended only in `end_list`.
+        let _ = unsafe { mgr.UpdateUIElement(list.id) };
+        return list.host_draws;
+    }
+    let shared = Rc::new(RefCell::new(model.clone()));
+    let element: ITfCandidateListUIElement = CandidateList {
+        model: shared.clone(),
+        shown: Cell::new(false),
+    }
+    .into();
+    let Ok(ui): Result<ITfUIElement> = element.cast() else {
+        return false;
+    };
+    let mut show = BOOL(1);
+    let mut id = 0u32;
+    // SAFETY: the element stays referenced by the manager until EndUIElement; the out pointers are locals.
+    if unsafe { mgr.BeginUIElement(&ui, &mut show, &mut id) }.is_err() {
+        return false;
+    }
+    let host_draws = !show.as_bool();
+    s.ui_list = Some(UiList {
+        id,
+        model: shared,
+        host_draws,
+    });
+    host_draws
+}
+
+/// C-67: the candidate list closes. Ends the announcement, if there is one.
+fn end_list(s: &mut Session) {
+    if let Some(list) = s.ui_list.take()
+        && let Some(mgr) = s.ui_mgr.clone()
+    {
+        // SAFETY: undoes the BeginUIElement made in `publish_list`.
+        let _ = unsafe { mgr.EndUIElement(list.id) };
+    }
+}
+
 /// The preserved Ctrl+Shift+F key (C-60): toggles the script in both modes and is not passed on.
 fn toggle_script(core: &Rc<Core>, ctx: &ITfContext) -> bool {
     let view = {
         let mut s = core.state.borrow_mut();
+        // INV-16: where composition is not allowed the key reaches the application (returns false).
+        if !s.policy.composition || !s.ime_open || s.policy_stale {
+            return false;
+        }
         let Some(e) = s.engine.as_mut() else {
             return false;
         };
@@ -831,6 +964,7 @@ fn focus_lost(core: &Core) {
     s.composition = None;
     s.ctx = None;
     s.window.hide();
+    end_list(&mut s);
     if let Some(e) = s.engine.as_mut() {
         e.reset();
     }
@@ -842,6 +976,7 @@ fn composition_terminated(core: &Core) {
     s.composition = None;
     s.ctx = None;
     s.window.hide();
+    end_list(&mut s);
     if let Some(e) = s.engine.as_mut() {
         e.reset();
     }
@@ -849,7 +984,7 @@ fn composition_terminated(core: &Core) {
 
 // ----------------------------------------------------------------------------- COM methods
 
-apartment_bound!(TextService, KeySink, ThreadSink, CompSink);
+apartment_bound!(TextService, KeySink, ThreadSink, CompSink, CompartmentSink);
 
 impl ITfTextInputProcessor_Impl for TextService_Impl {
     fn Activate(&self, ptim: Ref<ITfThreadMgr>, tid: u32) -> Result<()> {
@@ -895,16 +1030,19 @@ impl ITfKeyEventSink_Impl for KeySink_Impl {
         })
     }
 
-    fn OnTestKeyDown(&self, _pic: Ref<ITfContext>, wparam: WPARAM, lparam: LPARAM) -> Result<BOOL> {
+    fn OnTestKeyDown(&self, pic: Ref<ITfContext>, wparam: WPARAM, lparam: LPARAM) -> Result<BOOL> {
         let Some(core) = self.live() else {
             return Ok(BOOL(0));
         };
-        let eaten = guard(&core, || Ok(test_key(&core, wparam.0 as u16, lparam.0)));
+        let ctx = pic.ok().ok().cloned();
+        let eaten = guard(&core, || {
+            Ok(test_key(&core, ctx.as_ref(), wparam.0 as u16, lparam.0))
+        });
         Ok(BOOL::from(eaten.unwrap_or(false)))
     }
 
     fn OnTestKeyUp(&self, _pic: Ref<ITfContext>, _wparam: WPARAM, _lparam: LPARAM) -> Result<BOOL> {
-        Ok(BOOL(0))
+        crate::com_guard(|| Ok(BOOL(0)))
     }
 
     fn OnKeyDown(&self, pic: Ref<ITfContext>, wparam: WPARAM, lparam: LPARAM) -> Result<BOOL> {
@@ -959,11 +1097,11 @@ pub struct ThreadSink {
 
 impl ITfThreadMgrEventSink_Impl for ThreadSink_Impl {
     fn OnInitDocumentMgr(&self, _pdim: Ref<ITfDocumentMgr>) -> Result<()> {
-        Ok(())
+        crate::com_guard(|| Ok(()))
     }
 
     fn OnUninitDocumentMgr(&self, _pdim: Ref<ITfDocumentMgr>) -> Result<()> {
-        Ok(())
+        crate::com_guard(|| Ok(()))
     }
 
     fn OnSetFocus(
@@ -987,11 +1125,11 @@ impl ITfThreadMgrEventSink_Impl for ThreadSink_Impl {
     }
 
     fn OnPushContext(&self, _pic: Ref<ITfContext>) -> Result<()> {
-        Ok(())
+        crate::com_guard(|| Ok(()))
     }
 
     fn OnPopContext(&self, _pic: Ref<ITfContext>) -> Result<()> {
-        Ok(())
+        crate::com_guard(|| Ok(()))
     }
 }
 
@@ -1014,5 +1152,157 @@ impl ITfCompositionSink_Impl for CompSink_Impl {
             });
         }
         Ok(())
+    }
+}
+
+// ----------------------------------------------------------------------------- compartments (C-64)
+
+/// The compartment event sink (C-64). A change made by the system is applied to the engine.
+#[implement(ITfCompartmentEventSink)]
+pub struct CompartmentSink {
+    core: Weak<Core>,
+}
+
+impl ITfCompartmentEventSink_Impl for CompartmentSink_Impl {
+    fn OnChange(&self, rguid: *const GUID) -> Result<()> {
+        let Some(core) = self.core.upgrade() else {
+            return Ok(());
+        };
+        // SAFETY: TSF passes the GUID of the compartment that changed, or null.
+        let guid = unsafe { rguid.as_ref() }.copied();
+        let _ = guard(&core, || {
+            compartment_changed(&core, guid);
+            Ok(())
+        });
+        Ok(())
+    }
+}
+
+/// Applies a change of the OPENCLOSE or INPUTMODE_CONVERSION compartment (C-64). A read that fails changes nothing.
+fn compartment_changed(core: &Rc<Core>, guid: Option<GUID>) {
+    let (open_c, mode_c) = {
+        let s = core.state.borrow();
+        let Some(c) = s.compartments.as_ref() else {
+            return;
+        };
+        (c.open.clone(), c.mode.clone())
+    };
+    if guid == Some(GUID_COMPARTMENT_KEYBOARD_OPENCLOSE) {
+        if let Some(v) = compartment::read(&open_c) {
+            set_open(core, compartment::is_open(&v));
+        }
+    } else if guid == Some(GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION)
+        && let Some(v) = compartment::read(&mode_c)
+    {
+        set_chinese(core, compartment::is_chinese(&v));
+    }
+}
+
+/// C-64: a closed IME ends its composition (no learning, C-62) and eats no keys until it opens again.
+fn set_open(core: &Rc<Core>, open: bool) {
+    let mut s = core.state.borrow_mut();
+    if s.ime_open == open {
+        return;
+    }
+    s.ime_open = open;
+    drop(s);
+    if !open {
+        composition_terminated(core);
+    }
+}
+
+/// C-64 and C-17: the system changed the conversion mode. A composition in progress commits its inline text first
+/// (without learning), then the engine takes the new mode.
+fn set_chinese(core: &Rc<Core>, native: bool) {
+    let want = if native {
+        InputMode::Chinese
+    } else {
+        InputMode::English
+    };
+    let (ctx, out, view) = {
+        let mut s = core.state.borrow_mut();
+        let ctx = s.ctx.clone();
+        let Some(e) = s.engine.as_mut() else {
+            return;
+        };
+        if e.mode() == want {
+            return;
+        }
+        let out = if e.view().composing {
+            Some(e.handle_key(&KeyEvent {
+                key: Key::ShiftTap,
+                shift: false,
+                ctrl: false,
+                alt: false,
+            }))
+        } else {
+            None
+        };
+        e.set_mode(want);
+        let view = e.view();
+        (ctx, out, view)
+    };
+    if let (Some(ctx), Some(out)) = (ctx, out) {
+        let _ = deliver(core, &ctx, out.commit, view);
+    }
+}
+
+/// C-64: writes the conversion mode compartment after the engine's mode changed by a Shift tap, so the system and
+/// the TIP agree. Runs outside any borrow, because the write notifies the sink synchronously.
+fn sync_mode_compartment(core: &Rc<Core>) {
+    let (mode_c, tid, want) = {
+        let s = core.state.borrow();
+        let (Some(c), Some(e)) = (s.compartments.as_ref(), s.engine.as_ref()) else {
+            return;
+        };
+        (c.mode.clone(), s.tid, e.mode() == InputMode::Chinese)
+    };
+    let current = compartment::read(&mode_c).map(|v| compartment::is_chinese(&v));
+    if current != Some(want) {
+        let _ = compartment::write_mode(&mode_c, tid, want);
+    }
+}
+
+// ----------------------------------------------------------------------------- display attributes (C-61)
+
+/// The TSF atom for a GUID (ITfCategoryMgr::RegisterGUID), or None when the category manager is unavailable.
+fn category_atom(guid: &GUID) -> Option<u32> {
+    // SAFETY: creates the TSF category manager in-process; the class id is a static.
+    let mgr: ITfCategoryMgr =
+        unsafe { CoCreateInstance(&CLSID_TF_CategoryMgr, None, CLSCTX_INPROC_SERVER) }.ok()?;
+    // SAFETY: the GUID pointer is valid for the call.
+    unsafe { mgr.RegisterGUID(guid) }.ok()
+}
+
+/// C-61: the inline composition carries the input attribute (dotted underline). A host that refuses the property
+/// keeps the plain text; that does not fail the composition.
+fn set_input_attribute(core: &Core, ctx: &ITfContext, ec: u32, range: &ITfRange) {
+    let Some(atom) = core.state.borrow().attr_atom else {
+        return;
+    };
+    // SAFETY: the context is live inside the session `ec`.
+    let Ok(prop) = (unsafe { ctx.GetProperty(&GUID_PROP_ATTRIBUTE) }) else {
+        return;
+    };
+    let var = compartment::variant_i4(atom as i32);
+    // SAFETY: the range and the variant are valid for the session.
+    let _ = unsafe { prop.SetValue(ec, range, &var) };
+}
+
+impl ITfDisplayAttributeProvider_Impl for TextService_Impl {
+    fn EnumDisplayAttributeInfo(&self) -> Result<IEnumTfDisplayAttributeInfo> {
+        crate::com_guard(|| Ok(display::Enumerator::new().into()))
+    }
+
+    fn GetDisplayAttributeInfo(&self, guid: *const GUID) -> Result<ITfDisplayAttributeInfo> {
+        crate::com_guard(|| {
+            // SAFETY: TSF passes a valid GUID pointer, or null.
+            let wanted = unsafe { guid.as_ref() }.copied();
+            if wanted == Some(display::DISPLAY_ATTRIBUTE_INPUT) {
+                Ok(display::Info::new().into())
+            } else {
+                Err(Error::from(E_INVALIDARG))
+            }
+        })
     }
 }

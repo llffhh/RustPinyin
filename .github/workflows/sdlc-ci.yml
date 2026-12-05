@@ -2,9 +2,10 @@
 # Copied by /setup-sdlc to .github/workflows/sdlc-ci.yml.
 #
 # Language-agnostic security gates (secrets, dependency CVEs, SAST) run as-is.
-# The lint-test job is a placeholder: it FAILS until you replace the commands
-# marked SETUP with the ones for the stack pinned in design.md (Phase 1), including
-# the locked acceptance suite from Phase 1.5.
+# RustPinyin M1 (design.md B.1, B.7, B.9): lint-test runs on windows-2025 (fmt, clippy, unit tests, the locked
+# acceptance suite in debug and release); inv17-portability runs the portable crates on ubuntu-24.04 (INV-17).
+# The smoke E2E tests (tests/acceptance/smoke) run against staging in Phase 4, never here.
+# The Rust toolchain is the one pinned in rust-toolchain.toml; rustup installs it on first use.
 #
 # CI only blocks a merge when its jobs are required status checks:
 # Settings → Rules → Rulesets (or Branches) → on main, require a pull request
@@ -80,21 +81,47 @@ jobs:
 
   lint-test:
     name: lint-test
-    runs-on: ubuntu-latest
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Format and lint
+        run: |
+          cargo fmt --all --check
+          cargo clippy --workspace --all-targets -- -D warnings
+      - name: Unit tests
+        run: cargo test --workspace --exclude rpy-acceptance --exclude rpy-smoke
+      - name: Build release binaries
+        run: cargo build --release --workspace
+      - name: Build the system lexicon and converter from the vendored sources
+        run: |
+          mkdir -p target/rpy-data
+          cargo run --release -p rpy-dictc -- rime --dict data/sources/rime-luna-pinyin/luna_pinyin.dict.yaml --essay data/sources/rime-essay/essay.txt --out target/rpy-data/system.rpylex --source "rime-luna-pinyin@84685a7 + rime-essay@d95eeae"
+          cargo run --release -p rpy-dictc -- opencc --phrases data/sources/opencc/STPhrases.txt --chars data/sources/opencc/STCharacters.txt --out target/rpy-data/s2t.rpyconv --source "OpenCC@f850085"
+      - name: Acceptance tests (debug)
+        run: cargo test -p rpy-acceptance
+      - name: Acceptance tests (release, real data)
+        env:
+          RPY_SYSTEM_LEXICON: ${{ github.workspace }}/target/rpy-data/system.rpylex
+          RPY_S2T_CONVERTER: ${{ github.workspace }}/target/rpy-data/s2t.rpyconv
+        run: cargo test -p rpy-acceptance --release
+      - name: Smoke tests compile (not run; they run on staging in Phase 4)
+        run: cargo test -p rpy-smoke --no-run
+
+  inv17-portability:
+    name: inv17-portability
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # SETUP: add the toolchain step for the pinned stack here, pinned to a SHA
-      # (e.g. actions/setup-node, actions/setup-python, actions/setup-go), then install dependencies.
-      - name: Lint
-        # SETUP: replace with the linter (and type checker) for the stack, e.g. `npm run lint && npx tsc --noEmit`.
-        run: echo "::error::Lint command not configured in sdlc-ci.yml (see SETUP)" && exit 1
-      - name: Unit tests
-        # SETUP: replace with the test command, e.g. `npm test`, `pytest`, `go test ./...`.
-        run: echo "::error::Test command not configured in sdlc-ci.yml (see SETUP)" && exit 1
-      - name: Acceptance tests
-        # SETUP: replace with the command that runs the locked acceptance suite (tests/acceptance/),
-        # excluding tests/acceptance/smoke/ — the smoke E2E tests run against staging in Phase 4.
-        run: echo "::error::Acceptance test command not configured in sdlc-ci.yml (see SETUP)" && exit 1
+      # INV-17: the engine, the dictionary (all features) and the portable parts of core build and test on Linux.
+      - name: Portable crates build and test
+        run: |
+          cargo test -p rpy-engine -p rpy-dict --all-features -p rpy-core
+      - name: The engine has no Windows dependency
+        run: |
+          ! cargo tree -p rpy-engine -i windows --edges normal 2>/dev/null | grep -q "^windows"

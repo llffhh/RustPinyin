@@ -235,20 +235,13 @@ fn parse_essay(file: &str, text: &str) -> Result<HashMap<String, u32>, Failure> 
 /// Builds the system lexicon (C-28). Weights come from the essay, or from the dict when the essay has no
 /// entry. Essay-only words get their readings from the dict's single-syllable character readings; a word
 /// whose reading cannot be settled (unknown or ambiguous character) is dropped and counted.
-fn build_rime(
-    dict_path: &str,
-    essay_path: &str,
-    out: &Path,
-    source: &str,
-) -> Result<String, Failure> {
-    let dict_text = read_input(dict_path)?;
-    let essay_text = read_input(essay_path)?;
-    let (pairs, skipped_lines) = parse_rime_dict(dict_path, &dict_text)?;
-    let essay = parse_essay(essay_path, &essay_text)?;
-
+/// C-28: the system lexicon entries from the dict pairs and the essay counts, and the number of essay-only words
+/// whose reading could not be settled (dropped). Readings of essay-only words come from the dict's single-character
+/// entries; a character with more than one reading leaves the word unsettled.
+fn rime_entries(pairs: &[DictPair], essay: &HashMap<String, u32>) -> (Vec<LexEntry>, usize) {
     // Readings of single characters, from the dict.
     let mut char_readings: HashMap<char, BTreeSet<Syllable>> = HashMap::new();
-    for p in &pairs {
+    for p in pairs {
         let mut chars = p.text.chars();
         if let (Some(c), None, [s]) = (chars.next(), chars.next(), p.syllables.as_slice()) {
             char_readings.entry(c).or_default().insert(*s);
@@ -258,7 +251,7 @@ fn build_rime(
     // Dict pairs, deduplicated by (text, syllables), keeping the larger weight.
     let mut merged: BTreeMap<(String, Vec<Syllable>), u32> = BTreeMap::new();
     let mut dict_texts: HashSet<String> = HashSet::new();
-    for p in &pairs {
+    for p in pairs {
         dict_texts.insert(p.text.clone());
         let weight = essay.get(&p.text).copied().unwrap_or(p.weight);
         let slot = merged
@@ -304,6 +297,21 @@ fn build_rime(
             last_used: None,
         })
         .collect();
+    (entries, dropped)
+}
+
+fn build_rime(
+    dict_path: &str,
+    essay_path: &str,
+    out: &Path,
+    source: &str,
+) -> Result<String, Failure> {
+    let dict_text = read_input(dict_path)?;
+    let essay_text = read_input(essay_path)?;
+    let (pairs, skipped_lines) = parse_rime_dict(dict_path, &dict_text)?;
+    let essay = parse_essay(essay_path, &essay_text)?;
+
+    let (entries, dropped) = rime_entries(&pairs, &essay);
     let meta = LexiconMeta {
         kind: DataKind::SystemLexicon,
         id: "system".into(),
@@ -398,6 +406,10 @@ fn build_opencc(
         out.display()
     ))
 }
+
+#[cfg(test)]
+#[path = "derivation_tests.rs"]
+mod derivation;
 
 #[cfg(test)]
 mod tests {

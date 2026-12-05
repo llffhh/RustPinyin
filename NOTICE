@@ -1,0 +1,22 @@
+RustPinyin
+Copyright (c) 2026 RustPinyin contributors
+
+This product is dual-licensed under the MIT License and the Apache License 2.0 (MIT OR Apache-2.0).
+The texts are in LICENSE-MIT and LICENSE-APACHE.
+
+Bundled data (not linked into any program; a separate data file in the installation):
+
+1. System lexicon: system.rpylex, compiled from
+   - rime/rime-luna-pinyin (luna_pinyin.dict.yaml), commit 84685a7e7793e43278ca29368977b79d74d37a03
+   - rime/rime-essay (essay.txt), commit d95eeae056df429ecf993038c325a216f0b28c5b
+   Licence: GNU Lesser General Public License, version 3 (LGPL-3.0). Text: licenses/rime/LICENSE-LGPL-3.0.
+   The upstream source files and the exact commits are listed in data/sources/SOURCES.toml and are installed
+   with the product. The build tool rpy-dictc rebuilds the lexicon from them.
+
+2. Simplified-to-Traditional converter: s2t.rpyconv, compiled from OpenCC
+   - BYVoid/OpenCC (data/dictionary/STPhrases.txt and STCharacters.txt), commit f850085cf06f08a0a952336b60eccd9d182ab082
+   Licence: Apache License 2.0. Text: licenses/opencc/LICENSE-APACHE-2.0.
+   Upstream has no NOTICE file at this commit; this attribution is the NOTICE for it.
+
+The GNU General Public License, version 3, referenced by the LGPL-3.0 text, is in licenses/GPL-3.0.txt when the
+full text is available to the build (see licenses/GPL-3.0-MISSING.txt).

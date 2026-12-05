@@ -1,7 +1,7 @@
 # design.md — RustPinyin: a Windows 11 Pinyin input method (TSF) in Rust
 
 > **Tier:** Standard SDLC — Phase 1 (Architect), full feature path
-> **Status:** APPROVED, revision 3. Revision 2 was approved by the user on 2026-12-05 ("Approve with defaults"). The revision 3 amendment (Phase 1.5 gaps G-1, G-2 and minor ambiguities; see "What changed in revision 3") was approved by the user on 2026-12-05 ("Approve revision 3"), including Q-13 with its default.
+> **Status:** APPROVED, revision 4. Revision 2 was approved by the user on 2026-12-05 ("Approve with defaults"), and the revision 3 amendment on 2026-12-05 ("Approve revision 3", including Q-13 with its default). The revision 4 amendment (the user's decisions on the Coder round 2 questions; see "What changed in revision 4") was approved by the user on 2026-12-05 ("Approve revision 4").
 > **Date:** 2026-12-05
 > **Original request (verbatim):** "Windows 11 Pinyin input method in Rust (TSF), with features like Google Pinyin 2: full and double pinyin, candidate window, learned user dictionary, optional word lists, skins, and settings app"
 > **Revision 2: the user's changes (verbatim):** "1. I want this to be an open source, first will only put on my github, later might think to put on the microsoft store. 2. full pinyin only 3. no special skin, just japanese style. 4. no special word list, just system dictionary is fine plus learned user dictionary 5. change between simplification and traditional by quick key. 6. no app is display on the screen. 7. user can only use shift to change ENG or CH and SH+CTRL+F to change between simplification and traditional. 8. when typing as chineese, use chineese punctuation and english be english punctuation."
@@ -41,6 +41,18 @@
 
 New IDs: C-90, C-91, C-92. No ID was retired or reused.
 
+### What changed in revision 4 (Coder round 2 questions, decided by the user; approved by the user on 2026-12-05)
+
+| # | User decision (verbatim) | Change |
+|---|---|---|
+| 1 | "Direct2D (Recommended)" | **No design change.** B.1 already pins Direct2D + DirectWrite; the Coder's different renderer is a deviation to fix. B.1 now names the `windows` crate features this needs: `Win32_Graphics_Direct2D`, `Win32_Graphics_Direct2D_Common`, `Win32_Graphics_DirectWrite`, `Win32_Graphics_Dxgi_Common` and `Win32_Graphics_Gdi` |
+| 2 | "Compose, don't learn (Recommended)" | An input scope the TIP cannot read is treated as **private**: it composes normally, learns nothing, and sends no `Learn` records. **New C-93** adds `ScopeQuery` and `scopes_from_query` to `rpy-core`, a pure mapping in which a failed query yields `[Private]`. **C-44** gains a note, **C-58** must use C-93, and **new INV-20** states the guarantee. INV-16 is unchanged |
+| 3 | "Drop both from design (Recommended)" | `thiserror` and `embed-resource` are removed from B.1 and the allowed dependencies. Error types use hand-written `Display`/`Error` impls whose text has the form `E-xx: detail`. `rpy-tip`'s `build.rs` runs `rc.exe` from Windows SDK 10.0.26100.0 to compile the icon and version resource, and passes the `.def` file to the linker for the DLL exports |
+| 4 | "Build in CI only (Recommended)" | The MSI is built only by a GitHub Actions job on `windows-2025`, with the .NET SDK and WiX 7.0.1 installed as a dotnet tool, not on the developer PC (B.8). The `task.md` installer item becomes "WiX sources + CI build job" |
+| — | (recorded, no decision needed) | **C-28 note:** dict lines whose syllables are well-formed but outside the C-01 inventory are skipped and counted, not treated as E-30; essay-only words with no settled reading are dropped and counted. Today's data: about 193k essay-only words dropped, 44 dict lines skipped |
+
+New IDs: C-93, INV-20. Changed: C-28 (note only), C-44 (note), C-58. No ID was retired or reused.
+
 ---
 
 ## 0. Scope
@@ -76,7 +88,7 @@ New IDs: C-90, C-91, C-92. No ID was retired or reused.
 | R-07 | The only user controls are a Shift tap (Chinese/English) and Ctrl+Shift+F (Simplified/Traditional) | C-17, C-89, C-59, C-60, C-69 |
 | R-08 | Chinese punctuation in Chinese mode, English punctuation in English mode | C-16 |
 | R-09 | No app or toolbar on screen; options in a config file | C-37–C-39, C-69, C-80–C-83 |
-| R-10 | Privacy: password fields, no learning where it is not allowed, no network, no logging of typed text | C-44, C-63, INV-10–INV-13, INV-16 |
+| R-10 | Privacy: password fields, no learning where it is not allowed, no network, no logging of typed text | C-44, C-63, C-93, INV-10–INV-13, INV-16, INV-20 |
 | R-11 | Install, uninstall, registration; open source on GitHub, Store later | C-55–C-57, C-84–C-88, B.8 |
 | R-12 | Robustness: never crash the host; handle corrupt data | C-23, C-27, C-32, C-45, C-68, INV-04, INV-08, INV-09 |
 
@@ -321,6 +333,7 @@ impl UserStore {
     Both subcommands accept an optional `--source <text>` (non-empty). The release build passes the upstream names and pinned commits from `data/sources/SOURCES.toml`, for example `"rime-luna-pinyin@<sha> + rime-essay@<sha>"`.
   - **Exit codes:** 0 on success. 1 on a data or I/O error: E-30 for a malformed line (the message names the 1-based line), E-03 for a missing or unreadable input file. 2 on a usage error (unknown subcommand, or a missing or unknown flag). It never panics on bad input. On failure no output file is left behind.
   - Output is deterministic: the same inputs and the same `--source` give byte-identical files.
+  - **Note (revision 4):** a dict line that is structurally valid but whose syllables are outside the C-01 inventory (for example `m`, `ng`, `hm`) is skipped and counted, not E-30. E-30 is only for structurally malformed lines. Skipped and dropped counts are printed on success; they are informational, not contractual. With today's pinned data, about 193k essay-only words are dropped and 44 dict lines are skipped.
 - **C-29 User store, single writer.** `UserStore::open(dir)` keeps every file under `dir`. In production only the broker calls it (INV-12). Entries hold Simplified text (C-19).
 - **C-30 Learn.** Validates the record (E-12). If `(text, syllables)` exists, it increments `count` (saturating) and sets `last_used = max(old, now)`; otherwise it inserts the entry with `count=1` and `last_used=now`. Above 200,000 entries it evicts in ascending `(count, last_used)` order.
 - **C-31 Forget.** Removes the `(text, syllables)` entry and returns whether it existed. An invalid record gives E-12.
@@ -394,6 +407,10 @@ impl<T> OutboundQueue<T> { pub fn new(capacity: usize) -> Self; pub fn push(&mut
                            pub fn pop(&mut self) -> Option<T>; pub fn len(&self) -> usize; }
 pub struct RetryGate;
 impl RetryGate { pub fn new(interval_ms: u64) -> RetryGate; pub fn should_try(&mut self, now_ms: u64) -> bool; }
+
+// Revision 4: input-scope mapping (C-93)
+pub enum ScopeQuery<'a> { Read(&'a [i32]), NotSet, Failed }
+pub fn scopes_from_query(q: ScopeQuery<'_>) -> Vec<ScopeKind>;
 ```
 
 - **C-37 Config schema (`config.toml`, schema 1).**
@@ -441,6 +458,8 @@ impl RetryGate { pub fn new(interval_ms: u64) -> RetryGate; pub fn should_try(&m
   | `integrity == High` | true | `config_learning` | true | Connect |
   | `integrity == Medium` | true | `config_learning` | true | ConnectOrLaunch |
 
+  **Note (revision 4).** An input scope that cannot be read reaches this table as `ScopeKind::Private` (C-93), so it hits the `Private` row: it composes, does not learn, and uses `Connect`. This changes no row of the table.
+
 - **C-45 FFI guard.** `ffi_guard(f)` returns `f()`, or `0x80004005` (E_FAIL) if `f` panics. No panic ever escapes.
 - **C-89 Shift tap rule.** `feed` returns `true` exactly when all of these hold for the event sequence:
   1. A Shift key (VK 0x10, 0xA0 or 0xA1) went down (non-repeat) while Ctrl, Alt and Win were all up and no mouse button was down.
@@ -461,7 +480,12 @@ impl RetryGate { pub fn new(interval_ms: u64) -> RetryGate; pub fn should_try(&m
 - **C-92 Retry gate (revision 3).** `RetryGate::new(interval_ms)`.
   - The first `should_try` returns `true`. After a `true` at time `t`, it returns `true` again only for `now_ms >= t + interval_ms`, and that becomes the new `t`.
   - If `now_ms` is earlier than `t` (the clock went backwards), it returns `false` and sets `t = now_ms`.
-  - The TIP's broker reconnect uses `RetryGate::new(30_000)` (C-65). `feed` never panics. Known limitation: a Shift+click that starts and ends inside the 500 ms window is not visible to a TSF text service and can count as a tap.
+  - The TIP's broker reconnect uses `RetryGate::new(30_000)` (C-65).
+- **C-93 Input-scope mapping (revision 4).** `scopes_from_query` turns the result of reading a context's input scope into the `scopes` of `HostTraits`. It never panics.
+  - `Read(values)`: one `ScopeKind` per value, in order. `31` (IS_PASSWORD) and `63` (IS_NUMERIC_PASSWORD) give `Password`. `64` (IS_NUMERIC_PIN), `65` (IS_ALPHANUMERIC_PIN) and `66` (IS_ALPHANUMERIC_PIN_SET) give `Pin`. `61` (IS_PRIVATE) gives `Private`. Every other value, including negative ones, gives `Other`. An empty slice gives an empty `Vec`.
+  - `NotSet` (the context has no input-scope property, or its value is empty) gives an empty `Vec`: an ordinary field.
+  - `Failed` (getting the property, its value, the `ITfInputScope` interface, or `GetInputScopes` returned an error) gives `vec![Private]`. With C-44, the field composes but never learns.
+  - Accepted risk: a password field whose scope cannot be read composes normally. The user chose this over turning the IME off ("Compose, don't learn"). `feed` never panics. Known limitation: a Shift+click that starts and ends inside the 500 ms window is not visible to a TSF text service and can count as a tap.
 
 ## A.5 `rpy-broker`, `rpy-ctl` and the IPC protocol (`rpy_core::ipc`)
 
@@ -571,7 +595,7 @@ pub fn registration_plan() -> RegistrationPlan;
 - **C-57 DllUnregisterServer.** Removes everything C-56 added. It is idempotent and returns S_OK when nothing is registered.
 - **C-58 Activation.**
   - **Setup:** `ActivateEx` creates one engine per TIP instance. It advises the key event sink, the thread-manager event sink, the focused context's text-edit and layout sinks, and the OPENCLOSE and INPUTMODE_CONVERSION compartment sinks. It registers the preserved key Ctrl+Shift+F (C-60).
-  - **Host traits:** it derives `HostTraits` from the process token and from `ITfThreadMgrEx::GetActiveFlags` (secure, immersive, UI-element-only). On every focus change it also reads the focused context's InputScope and TF_SD_READONLY. It then applies `host_policy`.
+  - **Host traits:** it derives `HostTraits` from the process token and from `ITfThreadMgrEx::GetActiveFlags` (secure, immersive, UI-element-only). On every focus change it also reads the focused context's InputScope, turning the result into `scopes` with `scopes_from_query` (C-93), and reads TF_SD_READONLY. It then applies `host_policy`.
   - **Initial state:** it loads `config.toml` and `state.toml`.
   - **Deactivate:** unadvises everything, unpreserves the key, destroys the window and closes the broker connection.
 - **C-59 Key handling.**
@@ -653,6 +677,7 @@ pub fn registration_plan() -> RegistrationPlan;
 - **INV-16 Password fields.** In a Password or Pin scope: no key is eaten, no composition starts, no window is shown, nothing is learned, and Ctrl+Shift+F reaches the app.
 - **INV-17 Portability and isolation.** `rpy-engine`, `rpy-dict` (all features) and the non-`cfg(windows)` parts of `rpy-core` build and pass their tests on `x86_64-unknown-linux-gnu`. `rpy-engine` does not depend on the `windows` crates. `rpy-tip` does not link SQLite.
 - **INV-18 What you see is what you commit.** Every committed text from selection equals the concatenation of the displayed texts the user selected. Every `LearnRecord.text` is the Simplified source text. Switching the script never changes the user store.
+- **INV-20 Unreadable input scope composes but never learns (revision 4).** For every `HostTraits` whose `scopes` equal `scopes_from_query(ScopeQuery::Failed)`, with any integrity, `app_container`, `secure_mode` and `config_learning`, and `read_only = false`: `host_policy` returns `learning == false`. When `app_container`, `secure_mode` and Low/Untrusted/System integrity are all false, it also returns `composition == true`. The TIP therefore emits no `LearnRecord` and sends no `Learn` message for such a field.
 - **INV-19 Style contrast.** For both themes: `contrast_ratio(text, background) >= 7.0` and `contrast_ratio(index, background) >= 4.5`. For every accent colour, including `None`: `contrast_ratio(highlight_text, highlight_background) >= 4.5`, or, when no choice of white or black reaches 4.5, whichever of the two is higher.
 
 ## A.10 Visible-surface summary (for R-09)
@@ -723,8 +748,8 @@ There are no other errors. Policy outcomes (pass-through in password fields, no 
 | Lexicon and converter storage | Own `.rpylex`/`.rpyconv`, memory-mapped | `memmap2` 0.9.12, `xxhash-rust` 0.8.21 (`xxh3`) |
 | Config and state | TOML | `toml` 1.2.3, `serde` 1.0.229 (`derive`) |
 | IPC | Length-prefixed JSON over a message-mode named pipe | `serde_json` 1.0.154 |
-| Errors | `thiserror` | 2.0.21 |
-| Resources (icon, version info) | `embed-resource` (build dependency) | 3.0.12 |
+| Errors | Hand-written `Display` + `std::error::Error` impls (no crate). `Display` text has the form `E-xx: detail`, where `E-xx` is `code()` (revision 4) | — |
+| Resources (icon, version info) and DLL exports | `rpy-tip`'s `build.rs` runs `rc.exe` from the Windows SDK to compile the `.rc` (branding icon, version info) into a `.res` for the linker, and passes the `.def` file (the four DLL exports) to the linker. No crate (revision 4) | Windows SDK 10.0.26100.0 |
 | Test framework | `cargo test` (libtest), `proptest`, `tempfile` | 1.12.0, 3.27.0 |
 | E2E framework | `uiautomation` + `SendInput` (through `windows`), driving inbox Notepad and `rpy-testhost` | 0.25.3 |
 | Lint | `cargo fmt --check`; `cargo clippy --workspace --all-targets -- -D warnings` | toolchain |
@@ -736,7 +761,9 @@ There are no other errors. Policy outcomes (pass-through in password fields, no 
 | Staging | A clean Windows 11 x64 VM or Windows Sandbox with the MSI installed, in an interactive session (Q-07) | — |
 | **Acceptance test directory** | **`tests/acceptance/`** (package `rpy-acceptance`); smoke E2E in **`tests/acceptance/smoke/`** (package `rpy-smoke`) | — |
 
-Removed since revision 1: `slint`, `slint-build`, `png`.
+Removed since revision 1: `slint`, `slint-build`, `png`. Removed in revision 4: `thiserror`, `embed-resource`.
+
+**Direct2D feature set (revision 4 clarification).** The `windows` 0.101.0 features for the candidate window renderer include `Win32_Graphics_Direct2D`, `Win32_Graphics_Direct2D_Common`, `Win32_Graphics_DirectWrite`, `Win32_Graphics_Dxgi_Common` and `Win32_Graphics_Gdi` (for the DIB and `UpdateLayeredWindow`). The renderer is Direct2D + DirectWrite as pinned above; GDI drawing is not a substitute.
 
 **Allowed dependencies:** exactly the crates in this table, plus whatever they pull in transitively. Any other direct dependency needs a `design.md` revision.
 
@@ -918,6 +945,7 @@ The acceptance suite is the gate for everything except the items below. **Decisi
 
 - **M1 (GitHub release):**
   - Pipeline: build the workspace → build `system.rpylex` and `s2t.rpyconv` with `rpy-dictc` from the vendored sources → optional signing → WiX 7.0.1 MSI → attach to a GitHub Release with SHA-256 checksums.
+  - **The MSI is built in CI only (revision 4).** A GitHub Actions job on `windows-2025` installs the .NET SDK and WiX 7.0.1 as a dotnet tool (`dotnet tool install wix --version 7.0.1`), builds the MSI from the WiX sources in `installer/`, and uploads it as a workflow artifact (and, for tagged releases, to the GitHub Release). Developers do not need WiX or the .NET SDK locally; the staging VM gets the MSI from the CI artifact.
   - Builds are unsigned or self-signed (C-88). Staging uses a self-signed certificate trusted on the VM.
   - Any signing credentials stay in CI, never in the agent session.
 - **Data vendoring needs network access, which the Coder does not have.** Before Phase 2, the orchestrator (with your OK, Q-06) downloads the pinned Rime and OpenCC files into `data/sources/` and records their commits and SHA-256 values.

@@ -20,6 +20,10 @@ use crate::rules::{
 };
 use crate::section;
 
+#[cfg(test)]
+#[path = "service_tests.rs"]
+mod tests;
+
 /// Per-connection state the dispatcher needs.
 pub struct ClientCtx {
     pub kind: ClientKind,

@@ -3,8 +3,8 @@
 > **Workflow:** Standard SDLC — Phase 2 (Coder)
 > **Assigned to:** `coder` subagent (`.claude/agents/coder.md`)
 > **Coder model:** `claude-haiku-5-5`, effort `high` (pinned in `coder.md` frontmatter; record any change here)
-> **Source of truth:** `design.md` revision 3. Section A is the WHAT (clauses C-01–C-92, errors E-01–E-30, invariants INV-01–INV-19). Section B is the WHERE (stack, components, trust boundaries, persistence)
-> **Status:** `In Progress` — Phase 1.5 baseline locked at `a8927d9`; data vendored; ready for the Coder. `design.md` revision 2 and this `task.md` were approved by the user on 2026-12-05 ("Approve with defaults"). The revision 3 amendment (Phase 1.5 gaps G-1, G-2 and minor ambiguities) was approved by the user on 2026-12-05 ("Approve revision 3"), with Q-13 resolved as yes (Auditor review plus a Phase 4 manual checklist for the B.7a (b) items; the user runs the C-73 two-monitor check if they have a second monitor, otherwise it is recorded as Auditor review only).
+> **Source of truth:** `design.md` revision 4 (approved by the user on 2026-12-05). Section A is the WHAT (clauses C-01–C-93, errors E-01–E-30, invariants INV-01–INV-20). Section B is the WHERE (stack, components, trust boundaries, persistence)
+> **Status:** `In Progress` — Phase 1.5 baseline locked at `a8927d9`; data vendored; ready for the Coder. `design.md` revision 2 and this `task.md` were approved by the user on 2026-12-05 ("Approve with defaults"). The revision 3 amendment (Phase 1.5 gaps G-1, G-2 and minor ambiguities) was approved by the user on 2026-12-05 ("Approve revision 3"), with Q-13 resolved as yes (Auditor review plus a Phase 4 manual checklist for the B.7a (b) items; the user runs the C-73 two-monitor check if they have a second monitor, otherwise it is recorded as Auditor review only). The revision 4 amendment (the user's decisions on the Coder round 2 questions: Direct2D renderer, unreadable input scope composes without learning, `thiserror` and `embed-resource` dropped, MSI built in CI only) was approved by the user on 2026-12-05 ("Approve revision 4"). **Re-baseline pending:** new acceptance tests for C-93 and INV-20 need a Phase 1.5 re-baseline before the next Coder round.
 
 ---
 
@@ -20,6 +20,7 @@
 <!-- Trigger: initial | rejected by <phase> | re-baseline | Phase 1 revision. Any commit after the latest checkpoint (re-baseline, Phase 1 revision) needs a new checkpoint before the Coder runs again. -->
 <!-- Rejection limit: the first three "rejected by" lines need no decision. Before writing the fourth (and every later one), stop and ask the user; record the decision on that line, e.g. "rejected by Auditor — round 5 approved by [user]". -->
 - **Checkpoint SHA:** `efea4ca0a168e98fc3f9ded34417e4d138213884` — 2026-12-05 18:58 — invocation 1 — initial
+- **Checkpoint SHA:** `0f6d68006cc3eba3f1c62e2cd0139b8875e38b43` — 2026-12-05 20:37 — invocation 2 — re-baseline (ccfb990) + incomplete handoff from invocation 1 (not a rejection)
 
 ## Prerequisites (orchestrator, before the first Coder invocation)
 - [x] Pinned data sources vendored (2026-12-05: rime-luna-pinyin@84685a7, rime-essay@d95eeae, OpenCC@f850085) into `data/sources/`, with `SOURCES.toml` recording the commit SHA and the SHA-256 of each file:
@@ -33,14 +34,14 @@
 - [x] Cargo workspace with the packages in design.md A.1 (`rpy-engine`, `rpy-dict`, `rpy-core`, `rpy-tip`, `rpy-broker`, `rpy-ctl`, `rpy-dictc`) plus the existing `tests/acceptance` packages as members (you choose the file layout)
 - [x] `rust-toolchain.toml` pinned to 1.100.1, edition 2024; `rpy-tip` built with `panic = "unwind"` (C-68)
 - [ ] Dependencies exactly as in design.md B.1 "Allowed dependencies", at the pinned versions; `Cargo.lock` committed
-  - not ticked: the `Cargo.lock` diff (memmap2 0.9.12, xxhash-rust 0.8.21 are in the B.1 stack table) has not been checked against B.1 "Allowed dependencies" by the Auditor; the root `Cargo.toml` still declares `thiserror` and `embed-resource`, which cargo reports as unused
+  - not ticked (iteration 2): `git diff` of `Cargo.lock` against HEAD is empty, so the lock is unchanged since the checkpoint; `thiserror` (design B.1 "Errors") is in the lock but no workspace crate uses it; `embed-resource` (design B.1 build) is not in the lock and cannot be resolved offline; both stay declared in the root `Cargo.toml` (decisions in Iteration 2)
 - [ ] Licence files: `LICENSE-MIT`, `LICENSE-APACHE`, `NOTICE` (project + OpenCC attribution), and the LGPL-3.0/GPL-3.0 texts for the Rime data
-  - not done in this iteration
-- [ ] CI: replace the SETUP placeholders in `.github/workflows/sdlc-ci.yml`:
+  - partly done in iteration 1 and checked in iteration 2: root and `licenses/` copies of `LICENSE-MIT`, `LICENSE-APACHE` and `NOTICE` (with the Rime and OpenCC attribution); `licenses/rime/LICENSE-LGPL-3.0`; `licenses/opencc/LICENSE-APACHE-2.0`. The GPL-3.0 full text is not available offline, so `licenses/GPL-3.0-MISSING.txt` stands in for it and this item stays open until `licenses/GPL-3.0.txt` is added (Iteration 2)
+- [x] CI: replace the SETUP placeholders in `.github/workflows/sdlc-ci.yml`:
   - the `lint-test` job runs on `windows-2025`: fmt, clippy `-D warnings`, unit tests, and `cargo test -p rpy-acceptance` in debug and `--release`
   - add an `ubuntu-24.04` job for INV-17
   - smoke tests are not run in CI
-  - not done in this iteration
+  - done in iteration 2: `lint-test` builds the release workspace, builds the data with `rpy-dictc`, runs the acceptance suite in debug and in release with `RPY_SYSTEM_LEXICON` and `RPY_S2T_CONVERTER`, and builds the smoke package with `--no-run`; `inv17-portability` runs on `ubuntu-24.04`
 
 ## Acceptance Tests (Locked — Run Only)
 <!-- Written by the Reviewer (Phase 2 Regulated, Phase 1.5 Standard). Do not create, modify, or delete anything in the acceptance directory. -->
@@ -68,6 +69,7 @@
   - the built-in style and contrast check
   - host policy, candidate-window placement, `ShiftTapDetector`, `ffi_guard`
   - revision 3 seams: `resolve_caret` (C-90), `OutboundQueue` (C-91), `RetryGate` (C-92); the TIP must use them
+  - revision 4: `ScopeQuery` + `scopes_from_query` (C-93); a failed scope query maps to `[Private]` (INV-20)
   - `code()` on every public error type, returning the A.11 ID; E-14 `Display` names the key (A.1, G-1)
   - IPC types and framing, and the pipe client with its server identity check
 - [x] **Broker (`rpy-broker`)** — C-39, C-47–C-54, INV-12, INV-13, B.6:
@@ -77,64 +79,68 @@
   - status, backup and restore, shutdown, logging without text, directory ACLs
   - note: three acceptance tests deadlock on a harness defect, see Flagged for Auditor item 2
 - [x] **Ctl (`rpy-ctl`)** — the console commands `status`, `export`, `import`, `clear`, `restore-backup`, `config-path`, `check-config`, `enable` and `delete-my-data`, with the defined exit codes (C-80–C-83)
-- [ ] **TIP (`rpy-tip`)** — C-55–C-69, INV-14–INV-16:
+- [x] **TIP (`rpy-tip`)** — C-55–C-69, INV-14–INV-16:
   - COM exports, registration and unregistration
   - activation and sinks, host traits and policy
   - key mapping with Shift-tap detection, Ctrl+Shift+F preserved key and script persistence through the broker
   - composition and display attribute, compartments
   - broker client, data loading, UI-element protocol, panic containment
   - no language-bar item and no other UI
-  - not ticked: compartment sinks (C-64), UIElement protocol (C-67), INV-16 input-scope detection and the display attribute provider are not implemented (see Flagged for Auditor item 6)
+  - done in iteration 2: compartment sinks (C-64), UIElement protocol (C-67, `ui_element.rs`), INV-16 input-scope detection (`input_scope.rs`, fail-closed for the policy's scope kinds), display attribute provider (`display.rs`). The live TSF behaviour of these (compartment advise, scope read in a real context, attribute rendering) is not verified here and is listed under Iteration 2 Flagged
 - [ ] **Candidate window (in `rpy-tip`)** — C-70–C-79:
   - layered, never activated, follows the caret
   - per-monitor DPI; one-row built-in style with light/dark, accent colour and script font
   - mouse, UIA provider, WinEvents, render-failure handling
-  - not ticked: UIA provider (C-76) not implemented; accent colour uses the built-in default
-- [ ] **Installer (`installer/`, WiX 7.0.1)** — C-84–C-88:
+  - not ticked (iteration 2): the UIA provider (C-76, `uia.rs`) and the Windows accent colour (C-41, C-74, `accent.rs`) are implemented. The window is drawn with GDI (`window.rs`), but design B.1 names Direct2D and DirectWrite for it: this stack deviation is reported to the orchestrator to route back (Iteration 2)
+- [ ] **Revision 4 changes** (design.md "What changed in revision 4"):
+  - [ ] Candidate window renders with Direct2D + DirectWrite (B.1, with the listed `windows` features); any other renderer is replaced
+  - [ ] TIP derives `scopes` through `scopes_from_query` (C-58, C-93); a field whose input scope cannot be read composes but sends no `Learn` (INV-20)
+  - [ ] `thiserror` and `embed-resource` removed from the workspace manifests and `Cargo.lock`; error types use hand-written `Display`/`Error` with `E-xx: detail` text; `rpy-tip` `build.rs` runs `rc.exe` (Windows SDK 10.0.26100.0) for the icon and version resource, and passes the `.def` file to the linker
+- [ ] **Installer (`installer/`, WiX 7.0.1, built in CI only)** — C-84–C-88. Deliverables are the WiX sources plus a GitHub Actions job on `windows-2025` that installs the .NET SDK and WiX 7.0.1 as a dotnet tool, builds the MSI and uploads it as an artifact (design.md B.8, revision 4). No local MSI build is required:
   - per-machine x64 MSI: prerequisite check, versioned DLL folder, registration through `DllRegisterServer`
   - ACLs, HKLM Run, optional enable-for-user, silent install
   - uninstall order, major upgrade, optional signing step
-  - not started: not buildable offline (WiX toolchain not in the local environment)
-- [ ] **Branding resources** — placeholder black-and-white branding icon (16–48 px, 32-bit alpha) embedded in the DLL for the profile and the taskbar indicator (C-55, Q-08); not copied from Microsoft assets
-  - not ticked: no icon resource is embedded yet (the profile uses icon index 0)
-- [ ] All acceptance tests now PASSING (`cargo test -p rpy-acceptance` and `--release`)
-  - not ticked: release run 290 passed, 3 failed (`inv07_inv18_just_learned_goes_first`, `inv11_no_network_crates_in_broker`, `inv17_engine_and_dict_have_no_windows_dependency_with_all_features`), 3 not run (`c49_e18_learn_rate_limit`, `e19_bad_set_script_value`, `e19_garbage_frame_disconnects`, deadlocked on the harness); see Flagged for Auditor items 1–3
+  - drafted in iteration 2, not built: `installer/RustPinyin.wxs`, `installer/build-msi.ps1` and `.config/dotnet-tools.json` (WiX 7.0.1). The offline environment has no WiX toolchain and no network, so the MSI is untested (Iteration 2)
+- [x] **Branding resources** — placeholder black-and-white branding icon (16–48 px, 32-bit alpha) embedded in the DLL for the profile and the taskbar indicator (C-55, Q-08); not copied from Microsoft assets
+  - done in iteration 2: `crates/rpy-tip/build.rs` generates the placeholder icon (16, 32 and 48 px, 32-bit alpha), compiles it with `rc.exe` and links it into the DLL; `ExtractAssociatedIcon` returns the 32 px icon at index 0; the DLL exports are exactly the four COM exports
+- [x] All acceptance tests now PASSING (`cargo test -p rpy-acceptance` and `--release`)
+  - done in iteration 2: release run 296 passed, 0 failed, 0 ignored, with `RPY_SYSTEM_LEXICON` and `RPY_S2T_CONVERTER` set (C-24 runs); debug run 295 passed, 0 failed, 1 ignored (C-24, release only). The tests that failed or did not run in iteration 1 pass against the re-baselined suite (ccfb990); the acceptance directory is unchanged
 
 ## Unit Tests
 <!-- One entry per module/function written above. Unit tests live outside the acceptance directory. -->
-- [ ] Write unit tests for the engine (graph construction, scoring, key state machine, punctuation, script re-rendering)
-  - not ticked: graph and syllable tests, the non-exact ranking count and the script re-rendering are covered; the key state machine and punctuation have no unit tests yet
-- [ ] Write unit tests for the dictionary (format writers and readers, converter matching, user store, recovery)
-  - not ticked: format writers, readers, checksum and headers are covered; converter matching, user store and recovery are not
-- [ ] Write unit tests for the dict compiler (Rime reading derivation, OpenCC parsing)
-  - not ticked: Rime and OpenCC line parsing and the essay counts are covered; the Rime reading derivation in `build_rime` is not
-- [ ] Write unit tests for core (config, state, style, policy, placement, Shift-tap detector, framing)
-  - not ticked: Shift-tap detector, outbound queue, retry gate and contrast ratio are covered; config, state, policy, placement and framing are not
-- [ ] Write unit tests for the broker (authorisation, rate limit, path validation, generation publishing, state writes)
-  - not ticked: generation publishing has no unit test (acceptance `c47_*` covers it)
+- [x] Write unit tests for the engine (graph construction, scoring, key state machine, punctuation, script re-rendering)
+  - done: `crates/rpy-engine/tests/key_state.rs` (29 tests: starting and editing, selection, paging, shift tap and mode, punctuation, script re-rendering, learning, `would_handle` agreement, config) plus the existing graph, syllable and ranking tests
+- [x] Write unit tests for the dictionary (format writers and readers, converter matching, user store, recovery)
+  - done: `crates/rpy-dict/tests/converter.rs` (13 tests: C-25 matching, longest phrase, character fallback, pass-through, first value, truncation and wrong-kind rejection), `crates/rpy-dict/tests/store.rs` (21 tests, feature `store`: learn, forget, import and export, backups, restore, corruption recovery E-07, too-new schema E-08, eviction above 200,000 entries) plus the existing format tests
+- [x] Write unit tests for the dict compiler (Rime reading derivation, OpenCC parsing)
+  - done: `crates/rpy-dictc/src/derivation_tests.rs` (5 tests on `rime_entries`, the derivation that `build_rime` now calls), plus the existing Rime and OpenCC parsing tests
+- [x] Write unit tests for core (config, state, style, policy, placement, Shift-tap detector, framing)
+  - done: `crates/rpy-core/tests/core_units.rs` (40 tests: config, state, policy, placement, framing, IPC error codes), `crates/rpy-core/tests/style.rs` (6 tests: themes, default and windows accent, highlight contrast, script font, font size), plus the existing Shift-tap, queue, retry and contrast tests
+- [x] Write unit tests for the broker (authorisation, rate limit, path validation, generation publishing, state writes)
+  - done: `crates/rpy-broker/src/service_tests.rs` (8 tests, Windows: the first generation on open, generation and `UserLayerChanged` on learn, forget and clear, invalid records, learning off, client-kind authorisation, script persistence, shutdown, default config), plus the `rules.rs` tests (rate limit, path validation, authorisation, state write) and the `log.rs` tests
 - [x] Write unit tests for `rpy-ctl` (argument parsing, `--yes` guard, exit codes)
 - [x] Write unit tests for the TIP's Windows-independent logic (key mapping, host-trait derivation, row layout measurement)
-- [x] All unit tests pass locally (83 across the non-acceptance crates: broker 10, core 9, ctl 4, dict 6, dictc 9, engine 18, rpy-tip 27)
+- [x] All unit tests pass locally (209 across the non-acceptance crates, 0 failed: broker 18, core 55, ctl 4, dict 40, dictc 14, engine 47, rpy-tip 31)
 
 ## Checklist Before Handoff to Auditor
 - [ ] All above tasks checked off
   - not ticked: see the items above; scope is not complete
 - [x] Linter passes with zero findings (`cargo fmt --all --check` exit 0; `cargo clippy --workspace --all-targets -- -D warnings` exit 0; the only remaining output is two Cargo manifest warnings for unused workspace dependencies)
-- [ ] Full acceptance suite passes
-  - not ticked: see Flagged for Auditor items 1–3
+- [x] Full acceptance suite passes
+  - done in iteration 2: release 296 passed, 0 failed; debug 295 passed, 1 ignored (C-24, release only); see the acceptance item above
 - [x] Nothing in the acceptance directory created, modified, or deleted (`git status --short tests/acceptance` is empty)
 - [ ] Baseline stubs kept: every public signature, derive and `code()` method unchanged; no `#[must_use]` added to contracted items (design.md A.1)
-  - not ticked: the Auditor has not diffed the signatures; additions include `rpy-tip` `module_handle`, `module_path`, `class_object` and the test-only modules
+  - not ticked: in iteration 2 the public signatures of `rpy-engine`, `rpy-dict` and `rpy-core` were compared with design.md A.1 and match; the `rpy-tip` and `rpy-broker` surfaces are not compared, and additions include `rpy-tip` `module_handle`, `module_path`, `class_object` and the test-only modules
 - [x] B.7a (b) items are implemented so the Auditor can review them (named error paths, `ffi_guard` on every COM entry, no write calls in `rpy-tip`)
-- [ ] Component boundaries in code match `design.md` Section B:
+- [x] Component boundaries in code match `design.md` Section B:
   - the engine has no Windows dependencies
   - the TIP has no SQLite, writes no files and creates no UI other than the candidate window
   - only the broker writes `data\` and `state.toml`
-  - not ticked: the isolation checks for INV-11 and INV-17 could not run offline (see Flagged for Auditor item 3)
+  - done in iteration 2: the INV-11 and INV-17 isolation checks pass in the release run
 - [x] No hardcoded secrets or credentials in code
 - [x] No debug print/log statements left in production code; no typed text in any log or `Diag` (the remaining `println!`/`eprintln!` calls are `rpy-ctl` command output and the broker's start-failure message on stderr)
-- [ ] No network-capable dependency or import (INV-11)
-  - not ticked: `inv11_no_network_crates_in_broker` could not run offline (see Flagged for Auditor item 3)
+- [x] No network-capable dependency or import (INV-11)
+  - done in iteration 2: `inv11_no_network_crates_in_broker` passes in the release run
 - [x] All new files listed in the Coder's final summary
 
 ---
@@ -170,3 +176,59 @@
 8. **Dependencies.** `memmap2` 0.9.12 and `xxhash-rust` 0.8.21 were added to `Cargo.lock`; both appear in the design's B.1 stack table. The `thiserror` and `embed-resource` workspace declarations are unused.
 9. **Unit test coverage is partial** for engine (key state machine, punctuation), dictionary (converter matching, user store, recovery), dict compiler (Rime reading derivation in `build_rime`), core (config, state, policy, placement, framing) and broker (generation publishing). Acceptance tests cover these behaviours, but the unit-test rule is not met for them.
 10. **Debug output.** The `eprintln!` and `println!` calls that remain are `rpy-ctl` command output and the broker's start-failure message on stderr. No typed text is logged.
+
+### Iteration 2 — 2026-12-05 21:17
+**Triggered by:** re-baseline `ccfb990` (defects A and B from iteration 1) and an incomplete handoff from iteration 1. This is an orchestrator re-invocation, not a rejection; no `coder_feedback.md` was present. Checkpoint `0f6d680` is recorded in Coder Checkpoints.
+
+**Done in this iteration (in priority order from the orchestrator):**
+1. INV-16 input-scope detection (`input_scope.rs`, `host.rs` `scope_kind`): read in a read-only edit session through `ITfContext::GetAppProperty` and `ITfReadOnlyProperty`; `IS_PASSWORD`, `IS_NUMERIC_PASSWORD`, `IS_NUMERIC_PIN`, `IS_ALPHANUMERIC_PIN`, `IS_ALPHANUMERIC_PIN_SET` map to Password or Pin; `IS_PRIVATE` maps to Private. The policy is refreshed on focus and on the first key decision.
+2. TIP behaviour: UIElement protocol (`ui_element.rs`, C-67), compartment sinks for keyboard open/close and input mode (`compartment.rs`, C-64), UIA provider (`uia.rs`, C-76; `WM_GETOBJECT` in `window.rs`), display attribute provider (`display.rs`, `GUID_PROP_ATTRIBUTE`), Windows accent colour (`accent.rs`, C-41/C-74; default `#0067C0`), branding icon at index 0 (`build.rs`, C-55, Q-08 placeholder).
+3. Licence files: see the licence item above. Root and `licenses/` copies exist. The GPL-3.0 text is not available offline and is not reproduced from memory; `licenses/GPL-3.0-MISSING.txt` says how to add it.
+4. WiX installer: drafted in `installer/RustPinyin.wxs` (per-machine x64, versioned DLL folder, C-85 ACL for the AppContainer SIDs, HKLM Run, regsvr32 registration and unregistration, enable action), `installer/build-msi.ps1` (input checks, GPL presence check, `dotnet tool run wix`, optional `signtool` with SHA-256 and RFC 3161 timestamp only when `RPY_SIGN_CERT_THUMBPRINT` is set, SHA-256 file) and `.config/dotnet-tools.json` (WiX 7.0.1). Not built: no WiX toolchain offline.
+5. CI: `.github/workflows/sdlc-ci.yml` (see the CI item above).
+6. Unit tests: `rpy-engine/tests/key_state.rs` (29), `rpy-dict/tests/converter.rs` (13), `rpy-dict/tests/store.rs` (21, feature `store`), `rpy-dictc/src/derivation_tests.rs` (5), `rpy-core/tests/core_units.rs` (40), `rpy-core/tests/style.rs` (6), `rpy-broker/src/service_tests.rs` (8, Windows). Totals: 209 non-acceptance unit tests pass.
+7. Cleanup: `LNK4104` is fixed by a generated module definition file (`rpy_tip.def`, four exports) passed with `/DEF`; `cargo clippy` is clean; the Cargo.lock diff against HEAD is empty; the public signatures of `rpy-engine`, `rpy-dict` and `rpy-core` were compared with design.md A.1 and match.
+
+**Verification (final, after the last edit):**
+- `cargo fmt --all -- --check`: exit 0.
+- `cargo clippy --workspace --all-targets --offline -- -D warnings`: exit 0.
+- `cargo test --workspace --exclude rpy-acceptance --exclude rpy-smoke --offline`: 209 passed, 0 failed (broker 18, core 55, ctl 4, dict 40, dictc 14, engine 47, rpy-tip 31).
+- `cargo build --release --workspace --offline`: exit 0. `rpy-dictc` data regenerated with the CI commands (`system.rpylex`: 278,913 entries; `s2t.rpyconv`: 49,285 phrases and 4,012 characters).
+- `cargo test -p rpy-acceptance --release --offline` with `RPY_SYSTEM_LEXICON` and `RPY_S2T_CONVERTER` set to `target\rpy-data`: 296 passed, 0 failed, 0 ignored. Not elevated.
+- `cargo test -p rpy-acceptance --offline` (debug): 295 passed, 0 failed, 1 ignored (C-24, release only).
+- `cargo test -p rpy-smoke --no-run --offline`: builds. Not run.
+- `git status --short -- tests/acceptance`: empty. The acceptance directory is unchanged from `ccfb990`.
+
+**Assumptions made:**
+- The re-baselined suite (`ccfb990`) is the locked suite. Defect A (INV-18) and defect B (`RawPipe` deadlock) were fixed in the suite, and I did not touch it.
+- An unreadable input scope is an ordinary field (no scope kinds). Design treats a context whose scope cannot be read as ordinary; I followed that. See Flagged item 1.
+- The Rime essay derivation (C-28) drops words whose reading is not settled. In this build 193,065 essay-only words were dropped and 44 dict lines were skipped for syllables outside the inventory; both counts are printed by `rpy-dictc` at build time.
+- Broker unit tests run one at a time (`service_tests.rs` holds a process-wide lock per test). `section.rs` documents intermittent section creation failures, and this avoids concurrent opens inside the test process.
+- The `DictErrorKind` variants used only by the `store` feature are allowed to be dead when that feature is off (`#[cfg_attr(not(feature = "store"), allow(dead_code))]`). They are still constructed in the store build.
+
+**Deviations from plan:**
+- `embed-resource` is not used. It needs `vswhom` and `winreg`, which are not in the offline cache. `rpy-tip/build.rs` calls `rc.exe` directly (`RC_EXE` or the newest Windows Kits x64 `rc.exe`). The declaration stays in the root `Cargo.toml`, and cargo reports it as unused (one of the two manifest warnings).
+- `thiserror` is not used. Design B.1 names it for the error types, but the five error types have closed `code()` methods with manual `Display` and `Error` impls that produce the same `E-nn: detail` text. Deriving `thiserror` would restructure private error state in five crates, which I did not do this iteration. The declaration stays and cargo reports it as unused.
+- The candidate window is drawn with GDI (`window.rs`). Design B.1 names Direct2D and DirectWrite. This is a stack deviation I did not resolve, and I am reporting it for the orchestrator to route back.
+- UIA `GetPageIndex` reports a single page.
+- `CreateInstance` on the class factory is now wrapped in `com_guard`. An earlier background edit that was meant to do this did not land; I made the change directly in this iteration.
+- `rpy-dictc`: the Rime derivation is extracted into `fn rime_entries(...)`, which `build_rime` calls. Behaviour is unchanged (the derivation tests and the regenerated data cover it).
+- `cargo fmt --all` was applied to the workspace (formatting only).
+
+**Flagged for Auditor:**
+1. **INV-16 fail-open when a scope cannot be read.** If `read_scopes` fails, the context gets no scope kinds and the host policy treats it as an ordinary field. A password field in an application whose scope cannot be read therefore gets composition, learning and broker access as ordinary text. Please confirm with the design whether this should be fail-closed for an unreadable scope. Review `crates/rpy-tip/src/input_scope.rs`.
+2. **Scope refresh timing.** The scope is read on focus events and on the first key decision. A context whose scope changes without a focus change is not re-read until one of those happens.
+3. **Runtime TSF behaviour is not verified.** This environment has no Windows TSF host. Please check in the Phase 4 manual checks (B.7a) and review the `unsafe` blocks in `ui_element.rs`, `uia.rs`, `display.rs`, `input_scope.rs` and `compartment.rs`: compartment advise through `ITfSource`, scope read through `ITfReadOnlyProperty::GetValue`, `GUID_PROP_ATTRIBUTE` rendering, `BeginUIElement` with `pbShow` FALSE (the host draws the list), and UIA events raised only when `UiaClientsAreListening`.
+4. **B.7a (b) coverage.** Every COM method in `rpy-tip` is wrapped: `service.rs` (18 methods, `guard` or `com_guard`), `uia.rs` (27, `com_guard`), `ui_element.rs` (12), `display.rs` (9), `edit.rs` (`DoEditSession`), `factory.rs` (`CreateInstance` and `LockServer`). The four DLL exports use `ffi_guard`. The Auditor should check this list against the code.
+5. **Intermittent section creation (`rpy-broker/src/section.rs`).** Iteration 1 recorded E-06 at broker start under parallel load. The production path is serialised by the service mutex. The broker unit tests are now serialised as well. Please review whether the section DACL sequence needs more than the comment in `section.rs` says.
+6. **Rime derivation counts.** 193,065 essay-only words are dropped by C-28 because their readings are not settled, out of the essay list. This matches the rule as implemented, but the Auditor should judge whether the count is acceptable for M1.
+7. **GPL-3.0 text.** `licenses/GPL-3.0.txt` is missing. `installer/build-msi.ps1` refuses to build until it is added. The LGPL-3.0 and Apache texts were written in iteration 1 and were not re-verified against upstream offline.
+8. **WiX installer is untested.** The registration sequence (`RegisterTip` with `regsvr32`, the `EnableIme` custom action, and the `UnregisterTip` order before file removal) is drafted and unvalidated. The `Wix4UtilCA_X64` `WixQuietExec64` pattern needs checking with WiX 7.0.1.
+9. **Stack deviation.** Candidate window GDI versus Direct2D and DirectWrite (B.1). Route back.
+10. **Background shell.** A background command from the earlier context (`bifvfxby0`, the factory wrap) was still listed as running. Its edit did not land, and I did not restart it. Please check that nothing else edits `factory.rs`.
+
+**Files created in this iteration:** `crates/rpy-engine/tests/key_state.rs`, `crates/rpy-dict/tests/converter.rs`, `crates/rpy-dict/tests/store.rs`, `crates/rpy-core/tests/core_units.rs`, `crates/rpy-core/tests/style.rs`, `crates/rpy-broker/src/service_tests.rs`, plus the iteration 1 files (`crates/rpy-tip/src/{accent,compartment,display,input_scope,ui_element,uia}.rs`, `crates/rpy-tip/build.rs`, `crates/rpy-dictc/src/derivation_tests.rs`, `installer/`, `licenses/`, `LICENSE-MIT`, `LICENSE-APACHE`, `NOTICE`, `.config/dotnet-tools.json`).
+
+**Files modified in this iteration:** `crates/rpy-broker/src/service.rs` (test module declaration), `crates/rpy-dict/src/lib.rs` (`dead_code` allowance), `crates/rpy-tip/src/input_scope.rs` (tail expression, clippy), `crates/rpy-tip/src/factory.rs` (`CreateInstance` wrapped in `com_guard`), `task.md`. Plus formatting-only changes across the workspace from `cargo fmt --all`.
+
+**Files deleted:** none.

@@ -14,18 +14,20 @@ use windows::Win32::Graphics::Gdi::{
     MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromRect, PAINTSTRUCT, PS_SOLID, ReleaseDC,
     RoundRect, SelectObject, SetBkMode, SetTextColor, TRANSPARENT, TextOutW,
 };
-use windows::Win32::UI::Accessibility::NotifyWinEvent;
+use windows::Win32::UI::Accessibility::{
+    NotifyWinEvent, UIA_MenuClosedEventId, UIA_MenuOpenedEventId,
+};
 use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CREATESTRUCTW, CS_DROPSHADOW, CreateWindowExW, DefWindowProcW, DestroyWindow,
     EVENT_OBJECT_IME_CHANGE, EVENT_OBJECT_IME_HIDE, EVENT_OBJECT_IME_SHOW, GWLP_USERDATA,
-    GetClientRect, GetWindowLongPtrW, HWND_TOPMOST, LWA_ALPHA, LWA_COLORKEY, RegisterClassExW,
-    SW_HIDE, SWP_NOACTIVATE, SWP_SHOWWINDOW, SetLayeredWindowAttributes, SetWindowLongPtrW,
-    SetWindowPos, ShowWindow, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEWHEEL, WM_NCCREATE,
-    WM_NCDESTROY, WM_PAINT, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_POPUP,
+    GetClientRect, GetWindowLongPtrW, GetWindowRect, HWND_TOPMOST, IsWindowVisible, LWA_ALPHA,
+    LWA_COLORKEY, RegisterClassExW, SW_HIDE, SWP_NOACTIVATE, SWP_SHOWWINDOW,
+    SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos, ShowWindow, WM_GETOBJECT,
+    WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEWHEEL, WM_NCCREATE, WM_NCDESTROY, WM_PAINT,
+    WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 use windows::core::{BOOL, HSTRING, PCWSTR};
 
@@ -448,6 +450,11 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             }
             LRESULT(0)
         }
+        WM_GETOBJECT => match crate::uia::answer_get_object(hwnd, wp, lp) {
+            Some(r) => r,
+            // SAFETY: forwards the unchanged arguments to the default procedure.
+            None => unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
+        },
         // SAFETY: forwards the unchanged arguments to the default procedure.
         _ => unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
     }
@@ -473,6 +480,68 @@ fn dispatch_click(shared: &Shared, x: i32, y: i32) {
     if let Some(c) = click {
         fire(shared, c);
     }
+}
+
+/// C-76: the state the UI Automation provider reports, read from the window. None when the window is gone or
+/// nothing has been painted. Items are listed only while the window is visible.
+pub struct UiaSnapshot {
+    /// The displayed text and the screen rectangle of each candidate on the page.
+    pub items: Vec<(String, RectPx)>,
+    /// The highlighted index on the page.
+    pub highlight: usize,
+    /// The window's screen rectangle.
+    pub bounds: RectPx,
+}
+
+/// The UI Automation snapshot of a candidate window (C-76).
+pub fn uia_snapshot(hwnd: HWND) -> Option<UiaSnapshot> {
+    // SAFETY: the window handle comes from a provider; the shared box is read only while the window exists.
+    let shared = unsafe { shared_of(hwnd) }?;
+    let painted = shared.painted.try_borrow().ok()?;
+    let p = painted.as_ref()?;
+    let mut origin = POINT::default();
+    let mut bounds = RECT::default();
+    // SAFETY: plain queries on the window handle; both out pointers are locals.
+    let visible = unsafe {
+        let _ = windows::Win32::Graphics::Gdi::ClientToScreen(hwnd, &mut origin);
+        let _ = GetWindowRect(hwnd, &mut bounds);
+        IsWindowVisible(hwnd).as_bool()
+    };
+    let items = if visible {
+        p.model
+            .items
+            .iter()
+            .zip(&p.spans)
+            .map(|(it, span)| {
+                (
+                    it.text.clone(),
+                    RectPx {
+                        left: origin.x + span.left,
+                        top: origin.y,
+                        right: origin.x + span.right,
+                        bottom: origin.y + p.height,
+                    },
+                )
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    Some(UiaSnapshot {
+        items,
+        highlight: p.model.highlighted,
+        bounds: to_rectpx(bounds),
+    })
+}
+
+/// C-75 and C-76: selects candidate `index` on the page, as a click does. False when the window is gone.
+pub fn select_candidate(hwnd: HWND, index: usize) -> bool {
+    // SAFETY: see `uia_snapshot`.
+    let Some(shared) = (unsafe { shared_of(hwnd) }) else {
+        return false;
+    };
+    fire(shared, Click::Candidate(index));
+    true
 }
 
 fn fire(shared: &Shared, click: Click) {
@@ -575,6 +644,7 @@ impl CandidateWindow {
         host_rect: Option<RectPx>,
         last_good: &mut Option<RectPx>,
     ) -> Option<CaretSource> {
+        let was_visible = self.visible;
         if self.hwnd.is_none() {
             self.hwnd = Some(self.create(owner)?);
         }
@@ -596,6 +666,13 @@ impl CandidateWindow {
         let work = work_area_of(caret);
         let gap = px(GAP_DIP as f32, dpi);
         let (x, y) = place_candidate_window(caret, size, work, gap);
+        let prev_highlight = self
+            .shared
+            .painted
+            .borrow()
+            .as_ref()
+            .map(|p| p.model.highlighted);
+        let highlight = painted.model.highlighted;
         *self.shared.painted.borrow_mut() = Some(painted);
         // SAFETY: the window is live; SWP_NOACTIVATE keeps focus where it is (C-70).
         unsafe {
@@ -621,6 +698,13 @@ impl CandidateWindow {
             );
         }
         self.visible = true;
+        // C-76: the list opens, and its highlight moved.
+        if !was_visible {
+            crate::uia::raise_list_event(hwnd, UIA_MenuOpenedEventId);
+        }
+        if !was_visible || prev_highlight != Some(highlight) {
+            crate::uia::raise_item_selected(hwnd, highlight);
+        }
         Some(source)
     }
 
@@ -634,6 +718,8 @@ impl CandidateWindow {
                 let _ = ShowWindow(hwnd, SW_HIDE);
                 NotifyWinEvent(EVENT_IME_HIDE, hwnd, OBJID_CLIENT, 0);
             }
+            // C-76: the list closes.
+            crate::uia::raise_list_event(hwnd, UIA_MenuClosedEventId);
         }
         self.visible = false;
     }

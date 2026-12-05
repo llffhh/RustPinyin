@@ -27,12 +27,14 @@ apartment_bound!(EditSession);
 
 impl ITfEditSession_Impl for EditSession_Impl {
     fn DoEditSession(&self, ec: u32) -> Result<()> {
-        // A session runs once; a second call finds nothing to do.
-        let f = self.f.borrow_mut().take();
-        match f {
-            Some(f) => f(ec),
-            None => Ok(()),
-        }
+        crate::com_guard(|| {
+            // A session runs once; a second call finds nothing to do.
+            let f = self.f.borrow_mut().take();
+            match f {
+                Some(f) => f(ec),
+                None => Ok(()),
+            }
+        })
     }
 }
 

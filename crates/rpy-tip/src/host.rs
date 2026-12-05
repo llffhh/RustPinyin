@@ -18,6 +18,21 @@ pub fn integrity_of(rid: u32) -> Integrity {
     }
 }
 
+/// INV-16 and C-44: maps one `InputScope` value (the `IS_*` enumeration in `InputScope.h`) to the scope kinds
+/// the host policy distinguishes. Only password, PIN and private scopes matter here; every other scope is
+/// `None`, which means an ordinary text field.
+pub fn scope_kind(input_scope: u32) -> Option<ScopeKind> {
+    match input_scope {
+        // IS_PASSWORD, IS_NUMERIC_PASSWORD
+        31 | 63 => Some(ScopeKind::Password),
+        // IS_NUMERIC_PIN, IS_ALPHANUMERIC_PIN, IS_ALPHANUMERIC_PIN_SET
+        64..=66 => Some(ScopeKind::Pin),
+        // IS_PRIVATE
+        61 => Some(ScopeKind::Private),
+        _ => None,
+    }
+}
+
 /// Combines the facts read from the host into `HostTraits`. A host whose token cannot be read is treated
 /// as the most restrictive case (Untrusted), so no learning or broker access follows from an unknown host.
 pub fn host_traits(
@@ -50,6 +65,21 @@ mod tests {
         assert_eq!(integrity_of(0x2FFF), Integrity::Medium);
         assert_eq!(integrity_of(0x3000), Integrity::High);
         assert_eq!(integrity_of(0x4000), Integrity::System);
+    }
+
+    #[test]
+    fn input_scopes_map_to_password_pin_and_private() {
+        assert_eq!(scope_kind(31), Some(ScopeKind::Password));
+        assert_eq!(scope_kind(63), Some(ScopeKind::Password));
+        assert_eq!(scope_kind(64), Some(ScopeKind::Pin));
+        assert_eq!(scope_kind(65), Some(ScopeKind::Pin));
+        assert_eq!(scope_kind(66), Some(ScopeKind::Pin));
+        assert_eq!(scope_kind(61), Some(ScopeKind::Private));
+        // IS_DEFAULT, IS_URL, IS_NUMBER and IS_ALPHANUMERIC_HALFWIDTH are ordinary fields.
+        assert_eq!(scope_kind(0), None);
+        assert_eq!(scope_kind(1), None);
+        assert_eq!(scope_kind(40), None);
+        assert_eq!(scope_kind(u32::MAX), None);
     }
 
     #[test]
