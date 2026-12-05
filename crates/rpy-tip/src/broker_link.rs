@@ -5,7 +5,7 @@
 use std::path::Path;
 use std::process::Command;
 use std::sync::{Arc, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use rpy_core::ipc::{Client, ClientKind, Request, Response, default_pipe_name};
 use rpy_core::{BrokerAccess, OutboundQueue, RetryGate};
@@ -18,11 +18,15 @@ use windows::core::HSTRING;
 
 use crate::data;
 
-/// The connect and request timeouts, and the time budget per flush, keep IPC within the 50 ms UI bound (C-65).
+/// The longest single connect and the longest single request (B.7a). Each one also gets at most the time left in
+/// the key press (see `IpcBudget`).
 const CONNECT_MS: u32 = 20;
 const REQUEST_MS: u32 = 20;
-/// One key press may add a connect (20 ms) and a flush (20 ms) at most, so the total stays at or below 50 ms.
-const FLUSH_BUDGET: Duration = Duration::from_millis(20);
+/// C-65: the IPC time one key press may spend on the UI thread, in total. It is below the 50 ms bound, so the
+/// budget keeps the whole key press within it.
+pub const KEY_PRESS_BUDGET_MS: u64 = 45;
+/// A request is not started with less than this left in the key press: it could not complete in that time.
+const MIN_REQUEST_MS: u32 = 5;
 /// C-91: the outbound queue holds 256 messages; the oldest are dropped first.
 pub const QUEUE_CAPACITY: usize = 256;
 /// C-92: at most one connection attempt every 30 s after a failure.
@@ -34,6 +38,41 @@ const MAX_LAYER_BYTES: u64 = 512 * 1024 * 1024;
 pub fn now_ms() -> u64 {
     static START: OnceLock<Instant> = OnceLock::new();
     START.get_or_init(Instant::now).elapsed().as_millis() as u64
+}
+
+/// The IPC time left in one key press (C-65). It is created where the key handling starts, and every IPC call of
+/// that key press takes its timeout from it, so the connect, the user-layer request and the flushes together never
+/// exceed `KEY_PRESS_BUDGET_MS`. A request gets `min(its maximum, time left)`, and none starts when less than
+/// `MIN_REQUEST_MS` is left.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IpcBudget {
+    deadline_ms: u64,
+}
+
+impl IpcBudget {
+    /// The budget of a key press that starts now.
+    pub fn start() -> IpcBudget {
+        IpcBudget::starting_at(now_ms())
+    }
+
+    /// The budget of a key press that starts at `now` (milliseconds, as `now_ms` counts them).
+    pub fn starting_at(now: u64) -> IpcBudget {
+        IpcBudget {
+            deadline_ms: now + KEY_PRESS_BUDGET_MS,
+        }
+    }
+
+    /// The timeout for the next request at `now`: the smaller of `max_ms` and the time left. None when too little is
+    /// left to start a request, so the request is not started.
+    pub fn request_timeout(&self, now: u64, max_ms: u32) -> Option<u32> {
+        let left = self.deadline_ms.saturating_sub(now);
+        if left < u64::from(MIN_REQUEST_MS) {
+            return None;
+        }
+        // `left` never exceeds the budget, which fits in a u32.
+        let left = u32::try_from(left).unwrap_or(u32::MAX);
+        Some(max_ms.min(left))
+    }
 }
 
 /// The TIP's connection to the broker, with its outbound queue and the cached user layer.
@@ -66,19 +105,30 @@ impl BrokerLink {
 
     /// Connects under the policy (C-65). `Connect` never launches the broker. `ConnectOrLaunch` starts
     /// `broker_exe` when connecting fails, and the next attempt, at the next composition start after the retry
-    /// interval, connects to it. `None` never touches the pipe. Returns true when connected.
-    pub fn ensure(&mut self, access: BrokerAccess, broker_exe: Option<&Path>) -> bool {
+    /// interval, connects to it. `None` never touches the pipe. The connect takes at most the time left in the
+    /// key press. Returns true when connected.
+    pub fn ensure(
+        &mut self,
+        access: BrokerAccess,
+        broker_exe: Option<&Path>,
+        budget: IpcBudget,
+    ) -> bool {
         if access == BrokerAccess::None {
             return false;
         }
         if self.client.is_some() {
             return true;
         }
-        if !self.gate.should_try(now_ms()) {
+        let now = now_ms();
+        // The budget is checked first: `should_try` uses up the retry slot when it answers true.
+        let Some(timeout) = budget.request_timeout(now, CONNECT_MS) else {
+            return false;
+        };
+        if !self.gate.should_try(now) {
             return false;
         }
         let pipe = default_pipe_name();
-        match Client::connect(&pipe, ClientKind::Tip, CONNECT_MS) {
+        match Client::connect(&pipe, ClientKind::Tip, timeout) {
             Ok((client, generation)) => {
                 self.client = Some(client);
                 self.generation = Some(generation);
@@ -102,18 +152,21 @@ impl BrokerLink {
         let _ = self.queue.push(req);
     }
 
-    /// Sends queued messages while the time budget lasts. A failed send drops the connection and the queue:
-    /// the TIP then runs without learning until the next successful connect (C-65).
-    pub fn flush(&mut self) {
-        let start = Instant::now();
-        while self.client.is_some() && start.elapsed() < FLUSH_BUDGET {
+    /// Sends queued messages while the key press has time left. Each send takes at most the time left. A failed
+    /// send drops the connection and the queue: the TIP then runs without learning until the next successful
+    /// connect (C-65).
+    pub fn flush(&mut self, budget: IpcBudget) {
+        while self.client.is_some() {
+            let Some(timeout) = budget.request_timeout(now_ms(), REQUEST_MS) else {
+                break;
+            };
             let Some(req) = self.queue.pop() else {
                 break;
             };
             let Some(client) = self.client.as_mut() else {
                 break;
             };
-            if client.request(&req, REQUEST_MS).is_err() {
+            if client.request(&req, timeout).is_err() {
                 self.disconnect();
             }
         }
@@ -132,16 +185,20 @@ impl BrokerLink {
     }
 
     /// The current user layer, fetched again when the broker says it changed. None when there is no
-    /// connection or the section cannot be read (the TIP then runs without the user layer).
-    pub fn user_layer(&mut self) -> Option<Arc<dyn LexiconSource>> {
+    /// connection or the section cannot be read (the TIP then runs without the user layer). When the key press
+    /// has no time left for the request, the cached layer is returned and the fetch is left for the next key.
+    pub fn user_layer(&mut self, budget: IpcBudget) -> Option<Arc<dyn LexiconSource>> {
         self.client.as_ref()?;
         if !self.layer_stale {
             return self.layer.clone();
         }
+        let Some(timeout) = budget.request_timeout(now_ms(), REQUEST_MS) else {
+            return self.layer.clone();
+        };
         let reply = self
             .client
             .as_mut()?
-            .request(&Request::GetUserLayer, REQUEST_MS);
+            .request(&Request::GetUserLayer, timeout);
         match reply {
             Ok(Response::UserLayer {
                 generation,
@@ -207,4 +264,88 @@ fn read_section(name: &str, size: u64) -> Result<Vec<u8>, &'static str> {
         let _ = CloseHandle(handle);
     }
     Ok(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_request_gets_its_maximum_when_there_is_room() {
+        let b = IpcBudget::starting_at(1000);
+        assert_eq!(b.request_timeout(1000, CONNECT_MS), Some(20));
+        assert_eq!(b.request_timeout(1000, REQUEST_MS), Some(20));
+    }
+
+    #[test]
+    fn a_request_gets_the_time_left_when_that_is_less() {
+        let b = IpcBudget::starting_at(1000);
+        // 45 ms in total; 30 ms have gone, so 15 are left.
+        assert_eq!(b.request_timeout(1030, REQUEST_MS), Some(15));
+        assert_eq!(b.request_timeout(1040, REQUEST_MS), Some(5));
+    }
+
+    #[test]
+    fn no_request_starts_with_less_than_the_minimum_left() {
+        let b = IpcBudget::starting_at(1000);
+        assert_eq!(b.request_timeout(1041, REQUEST_MS), None);
+        assert_eq!(b.request_timeout(1045, REQUEST_MS), None);
+        assert_eq!(
+            b.request_timeout(2000, REQUEST_MS),
+            None,
+            "past the deadline"
+        );
+    }
+
+    #[test]
+    fn connect_layer_and_flushes_never_exceed_the_key_press_budget() {
+        // Every request takes its whole timeout, the worst case. The sequence is one connect, one user-layer
+        // request, then as many flushes as fit. The total stays within the budget, and the later requests get
+        // only what is left.
+        let start = 5_000;
+        let b = IpcBudget::starting_at(start);
+        let mut now = start;
+        let mut timeouts = Vec::new();
+        let mut plan = vec![CONNECT_MS, REQUEST_MS];
+        plan.extend(std::iter::repeat_n(REQUEST_MS, 10));
+        for max in plan {
+            if let Some(t) = b.request_timeout(now, max) {
+                timeouts.push(t);
+                now += u64::from(t);
+            }
+        }
+        assert_eq!(timeouts, vec![20, 20, 5]);
+        assert!(
+            now <= start + KEY_PRESS_BUDGET_MS,
+            "spent {} ms",
+            now - start
+        );
+        assert!(
+            now - start < 50,
+            "the key press stays below the C-65 bound of 50 ms"
+        );
+    }
+
+    #[test]
+    fn the_key_press_budget_is_below_the_c65_bound() {
+        const { assert!(KEY_PRESS_BUDGET_MS < 50) };
+    }
+
+    #[test]
+    fn a_fresh_budget_starts_with_the_full_key_press_allowance() {
+        let b = IpcBudget::start();
+        let now = now_ms();
+        let t = b.request_timeout(now, REQUEST_MS).expect("a request fits");
+        assert!(t >= MIN_REQUEST_MS);
+        assert!(u64::from(t) <= KEY_PRESS_BUDGET_MS);
+    }
+
+    #[test]
+    fn a_budget_without_a_connection_does_nothing() {
+        let mut link = BrokerLink::new();
+        let b = IpcBudget::starting_at(now_ms());
+        link.flush(b);
+        assert!(link.user_layer(b).is_none());
+        assert!(!link.ensure(BrokerAccess::None, None, b));
+    }
 }

@@ -282,7 +282,29 @@ fn signed_high(v: isize) -> i32 {
     ((v >> 16) & 0xFFFF) as i16 as i32
 }
 
+/// C-68: runs `f` under `catch_unwind`. A panic gives `on_panic` instead. An unwind out of an `extern "system"`
+/// procedure aborts the host process, so nothing may unwind across the window procedure.
+fn contain<T>(f: impl FnOnce() -> T, on_panic: impl FnOnce() -> T) -> T {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
+        Ok(v) => v,
+        Err(_) => on_panic(),
+    }
+}
+
 unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    contain(
+        // SAFETY: the arguments are the ones the system passed to this procedure.
+        || unsafe { handle_message(hwnd, msg, wp, lp) },
+        // SAFETY: forwards the unchanged arguments to the default procedure.
+        || unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
+    )
+}
+
+/// One window message. `wnd_proc` runs it under `contain`.
+///
+/// # Safety
+/// `hwnd`, `wp` and `lp` must be the arguments the system passed to the window procedure.
+unsafe fn handle_message(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
         WM_NCCREATE => {
             // SAFETY: for WM_NCCREATE, lParam points to the CREATESTRUCTW that CreateWindowExW built, and its
@@ -744,5 +766,36 @@ mod tests {
         );
         assert_eq!(p.widths, vec![(7, 30), (9, 11)]);
         assert!(p.arrows.is_empty());
+    }
+
+    #[test]
+    fn contain_returns_the_value_when_nothing_panics() {
+        assert_eq!(contain(|| 5, || 7), 5);
+    }
+
+    #[test]
+    fn contain_gives_the_fallback_when_the_body_panics() {
+        // C-68: a panic never unwinds out of the window procedure; the default result is returned instead.
+        assert_eq!(contain(|| -> i32 { panic!("boom") }, || 7), 7);
+    }
+
+    #[test]
+    fn a_panicking_click_handler_does_not_unwind_through_the_window_procedure() {
+        // The wheel and the click paths reach the handler through `fire`, inside `contain`, as `wnd_proc` does.
+        let shared = Shared {
+            painted: RefCell::new(None),
+            on_click: RefCell::new(Some(Box::new(|_| panic!("handler fails")))),
+        };
+        let result = contain(
+            || {
+                fire(&shared, Click::Next);
+                1
+            },
+            || 0,
+        );
+        assert_eq!(
+            result, 0,
+            "the panic is contained and the fallback returned"
+        );
     }
 }

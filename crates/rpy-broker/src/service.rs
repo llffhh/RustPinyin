@@ -15,7 +15,7 @@ use rpy_engine::Script;
 
 use crate::log::Log;
 use crate::rules::{
-    LearnRateLimiter, kind_allows, record_from_wire, script_from_wire, script_name,
+    LearnRateLimiter, kind_allows, loggable_code, record_from_wire, script_from_wire, script_name,
     valid_local_path, write_state_atomic,
 };
 use crate::section;
@@ -244,8 +244,11 @@ impl Service {
                 }
             }
             Request::Diag { code, count } => {
-                self.log
-                    .event("diag", &format!("code={code} count={count}"));
+                // INV-13: the client's text never reaches the log. Only an A.11 ID is written, otherwise `invalid`.
+                self.log.event(
+                    "diag",
+                    &format!("code={} count={count}", loggable_code(&code)),
+                );
                 reply(Response::Ok)
             }
         }
@@ -452,16 +455,32 @@ fn read_state(shared_dir: &Path) -> Script {
     }
 }
 
+/// How many names `create_layer` tries before it gives up with E-06 (C-47).
+const LAYER_NAME_ATTEMPTS: u32 = 3;
+
+/// Creates the section for `generation` and returns its name and handle. A name already in use is never mapped:
+/// the next name is tried, up to `LAYER_NAME_ATTEMPTS` times (C-47).
+fn create_layer(
+    bytes: &[u8],
+    owner_sid: &str,
+    generation: u64,
+) -> Result<(String, isize), &'static str> {
+    for _ in 0..LAYER_NAME_ATTEMPTS {
+        let name = section::name_for(std::process::id(), generation);
+        match section::create(&name, bytes, owner_sid) {
+            Ok(handle) => return Ok((name, handle)),
+            Err(section::CreateError::NameInUse) => continue,
+            Err(e) => return Err(e.code()),
+        }
+    }
+    Err("E-06")
+}
+
 /// Compiles the store into a fresh section and announces it (C-47). The old section is closed.
 fn publish(inner: &mut Inner, log: &Log) -> Result<(), &'static str> {
     let bytes = inner.store.compile_layer().map_err(|e| e.code())?;
     let next = inner.generation + 1;
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let name = section::name_for(std::process::id(), next, nanos);
-    let handle = section::create(&name, &bytes, &inner.owner_sid)?;
+    let (name, handle) = create_layer(&bytes, &inner.owner_sid, next)?;
     if let Some(old) = inner.layer.take() {
         section::close(old.handle);
     }

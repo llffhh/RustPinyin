@@ -264,3 +264,49 @@ fn ensure_default_config_writes_a_parseable_template_and_never_overwrites() {
         "schema = 1\n"
     );
 }
+
+/// Reads the broker log of a scratch service (`data\logs\broker.log`).
+fn broker_log(s: &Scratch) -> String {
+    std::fs::read_to_string(s.dir.join("data").join("logs").join("broker.log")).unwrap_or_default()
+}
+
+#[test]
+fn a_diag_code_with_free_text_and_a_newline_is_logged_as_invalid() {
+    // INV-13: a hostile client's text, and a newline that would forge a second log line, never reach the log.
+    let s = Scratch::new("diag-canary");
+    let service = open(&s);
+    let before = broker_log(&s).lines().count();
+    let mut c = ctx(ClientKind::Tip);
+    let canary = "CANARY-7f3a91";
+    let code = format!("E-25 {canary}\nforged 1700000000 layer_published generation=99");
+    let reply = answer(&service, &mut c, Request::Diag { code, count: 2 });
+    assert_eq!(reply, Response::Ok);
+    let text = broker_log(&s);
+    assert!(!text.contains(canary), "the canary must not be logged");
+    assert!(!text.contains("forged"), "a forged line must not be logged");
+    let new_lines: Vec<&str> = text.lines().skip(before).collect();
+    assert_eq!(new_lines.len(), 1, "exactly one new line: {new_lines:?}");
+    assert_eq!(new_lines[0].split_whitespace().nth(1), Some("diag"));
+    assert!(
+        new_lines[0].ends_with("code=invalid count=2"),
+        "{}",
+        new_lines[0]
+    );
+}
+
+#[test]
+fn a_diag_with_an_a11_id_is_logged_with_the_id() {
+    let s = Scratch::new("diag-a11");
+    let service = open(&s);
+    let mut c = ctx(ClientKind::Tip);
+    let reply = answer(
+        &service,
+        &mut c,
+        Request::Diag {
+            code: "E-25".to_string(),
+            count: 1,
+        },
+    );
+    assert_eq!(reply, Response::Ok);
+    assert!(broker_log(&s).contains("diag code=E-25 count=1"));
+}

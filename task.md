@@ -23,6 +23,7 @@
 - **Checkpoint SHA:** `efea4ca0a168e98fc3f9ded34417e4d138213884` — 2026-12-05 18:58 — invocation 1 — initial
 - **Checkpoint SHA:** `0f6d68006cc3eba3f1c62e2cd0139b8875e38b43` — 2026-12-05 20:37 — invocation 2 — re-baseline (ccfb990) + incomplete handoff from invocation 1 (not a rejection)
 - **Checkpoint SHA:** `b8e5b03417d38fb1fdf60314c24222646446c032` — 2026-12-06 00:04 — invocation 3 — Phase 1 revision 4 + re-baseline (cbf1144); Direct2D deviation fix (not a rejection)
+- **Checkpoint SHA:** `455051835e94125cddbe1bc559d5bfb36a7cf420` — 2026-12-06 00:37 — invocation 4 — rejected by Auditor (rejection 1 of 3)
 
 ## Prerequisites (orchestrator, before the first Coder invocation)
 - [x] Pinned data sources vendored (2026-12-05: rime-luna-pinyin@84685a7, rime-essay@d95eeae, OpenCC@f850085) into `data/sources/`, with `SOURCES.toml` recording the commit SHA and the SHA-256 of each file:
@@ -308,3 +309,74 @@
 **Files modified:** `Cargo.toml` (root, `thiserror` and `embed-resource` removed), `crates/rpy-core/src/lib.rs` (`scopes_from_query`), `crates/rpy-tip/Cargo.toml` (features), `crates/rpy-tip/build.rs` (SDK pin, VERSIONINFO, tests), `crates/rpy-tip/src/{host.rs,input_scope.rs,lib.rs,window.rs}`, `installer/build-msi.ps1`, `NOTICE`, `licenses/NOTICE`, `.github/workflows/sdlc-ci.yml`, `task.md`.
 
 **Files deleted:** none by this invocation. The orchestrator removed `licenses/GPL-3.0-MISSING.txt` before it started, and I did not touch it.
+
+### Iteration 4 — 2026-12-06 00:58
+**Triggered by:** `coder_feedback.md` from the Auditor (rejection 1 of 3; checkpoint `4550518`, recorded in Coder Checkpoints). Every blocking item (1 to 8) is resolved. The Recommended items are handled as listed below. The Auditor's file and its "Before handoff" list were followed.
+
+**Resolution of each feedback item:**
+1. **C-93 `NotSet` for an unsupported property (blocking, fixed).** `crates/rpy-tip/src/input_scope.rs`: a pure helper `classify_property` maps the `GetAppProperty` result. `Ok` continues the read. `Err` with a success code (`Error::empty()` for a null object, or S_FALSE) is `NotSet`. `Err` with a failing code is `Failed`. `value_is_empty` treats VT_NULL like VT_EMPTY (`NotSet`). `Failed` stays for a failed `GetValue`, the `ITfInputScope` cast and `GetInputScopes`. The module doc says that S_FALSE means NotSet. Unit tests (`input_scope.rs`, 9): `Error::empty()` → NotSet, `Error::from(S_FALSE)` → NotSet, `E_FAIL` → Failed, `E_INVALIDARG` → Failed, `Ok` → continue, VT_EMPTY and VT_NULL are empty and VT_UNKNOWN is not.
+2. **Refused scope-read session latched `Failed` (fixed).** `read_scopes` returns `Option<Vec<ScopeKind>>`. `None` means `edit::run` returned an error, so the host refused the session. `map_read(ran, outcome)` is the pure mapping. In `service.rs`, `scope_decision` maps `None` to `ScopeDecision::KeepStale`. `refresh_policy` then sets `policy_stale = true` and returns, keeping the previous policy. The next key re-reads, and a stale policy eats no key (`test_key`, `key_down`). A session that ran but whose read failed is still `Failed` (`Private`). Tests: `input_scope.rs` (`refused_session_gives_no_scopes`, `failed_read_is_private`, `session_without_outcome_is_failed`, `not_set_is_an_ordinary_field`, `password_value_is_password`); `service.rs` (`a_refused_scope_read_keeps_the_policy_stale`, `a_read_that_ran_applies_its_scopes`).
+3. **Section-name collision (blocking, fixed).** `crates/rpy-broker/src/section.rs`:
+   - `name_for(pid, generation)` uses a process-wide `AtomicU64` sequence, with the `Local\rpy-layer-` prefix kept. The nanosecond clock is gone.
+   - `create` returns `Result<isize, CreateError>`. `CreateError::{NameInUse, Failed}`, both with `code()` = E-06.
+   - Collision is detected in two ways. (a) `GetLastError() == ERROR_ALREADY_EXISTS` after `CreateFileMappingW`: the handle is closed and nothing is written. (b) `CreateFileMappingW` fails with `ERROR_ACCESS_DENIED`. This is the case the new unit test showed: when the name exists and the existing object's DACL does not allow the full open, the call fails before the `ERROR_ALREADY_EXISTS` path. This is also a collision, so it maps to `NameInUse`.
+   - `service.rs` `create_layer` retries with a new name up to `LAYER_NAME_ATTEMPTS` = 3 times, then returns E-06. `publish` calls it.
+   - The read-only DACL is now passed in `SECURITY_ATTRIBUTES` at creation. `SetKernelObjectSecurity` is removed. It is not kept, because the post-write restriction was only a workaround for the collision and no run needed it (see Verification).
+   - Recommended: the size is split into high and low DWORDs with `u32::try_from`, so no `as` truncation remains. The SDDL gains the `OW` ACE `(A;;0x0004;;;OW)`.
+   - Unit tests (`section.rs`, 4): names are unique in the process, a second create of the same name returns `NameInUse`, a colliding create leaves the first section's bytes intact (read back), and the error code is E-06.
+4. **Unguarded `wnd_proc` and click handler (blocking, fixed).** `crates/rpy-tip/src/window.rs`: `contain(f, on_panic)` runs `catch_unwind`. `wnd_proc` runs the old body, now `handle_message`, inside `contain`, with `DefWindowProcW` as the fallback. `crates/rpy-tip/src/service.rs`: `on_click` runs `click` under `guard`, so a panic poisons the instance (E-24). The closure in `activate` calls `on_click`. The UIA `Select` path reaches the same closure through `fire`. Tests: `window.rs` (`contain_returns_the_value_when_nothing_panics`, `contain_gives_the_fallback_when_the_body_panics`, `a_panicking_click_handler_does_not_unwind_through_the_window_procedure`, which drives `fire` inside `contain`); `service.rs` (`a_panic_on_the_click_path_poisons_the_instance_and_is_contained`, `a_normal_click_path_result_is_passed_through_and_does_not_poison`).
+5. **C-65 IPC budget (blocking, fixed).** `crates/rpy-tip/src/broker_link.rs`:
+   - `IpcBudget` (pure arithmetic over `now_ms`): `start`, `starting_at`, and `request_timeout(now, max)`, which returns `min(max, left)` and `None` when less than `MIN_REQUEST_MS` (5) is left. `KEY_PRESS_BUDGET_MS` = 45.
+   - One budget is created per key press at `key_down`, `key_up` and `click`. The script-toggle and compartment-sink entry points create their own. The budget is passed to `ensure`, `user_layer`, both `flush` calls and `deliver`. `FLUSH_BUDGET` is removed.
+   - `ensure` checks the budget before `RetryGate::should_try`, because `should_try` uses up the retry slot when it answers true.
+   - When no time is left, `user_layer` returns the cached layer and stays stale, so the next key fetches it. `prepare_broker` therefore does not drop the user layer.
+   - Tests (`broker_link.rs`, 7): the full maximum is given when there is room, the time left is given when that is less, no request starts below the minimum, `connect + layer + flushes` never exceed the budget (timeouts `[20, 20, 5]` in the worst-case sequence), the budget is below 50 ms, a fresh budget, and a budget without a connection does nothing.
+6. **`PIPE_REJECT_REMOTE_CLIENTS` (fixed).** `crates/rpy-broker/src/server.rs` `create_instance`: the flag is in `dwPipeMode`, so it applies to the first instance and every later one (both go through `create_instance`). No unit test: it is a pipe-mode flag, covered by the broker acceptance runs (see the flagged list).
+7. **`SECURITY_IDENTIFICATION` on the client open (fixed).** `crates/rpy-core/src/ipc.rs` `connect_windows`: `.security_qos_flags(windows::Win32::Storage::FileSystem::SECURITY_IDENTIFICATION.0)` through `std::os::windows::fs::OpenOptionsExt`. No unit test (see the flagged list).
+8. **`Diag.code` sanitised (fixed).** `crates/rpy-broker/src/rules.rs` `loggable_code`: only `E-` plus exactly two digits in E-01..E-30 is logged, anything else as `invalid`. `service.rs` `Request::Diag` logs `code={loggable_code} count=...`. The reply stays `Response::Ok`. Tests: `rules.rs` (`a11_ids_are_logged_as_they_are`, `ids_outside_the_taxonomy_are_logged_as_invalid` with 14 bad cases, `free_text_with_a_newline_is_never_passed_through`); `service_tests.rs` (`a_diag_code_with_free_text_and_a_newline_is_logged_as_invalid`: the canary and `forged` are absent and exactly one new line is added with `code=invalid count=2`; `a_diag_with_an_a11_id_is_logged_with_the_id`).
+
+**Recommended items:**
+- `crates/rpy-ctl/src/main.rs`: `LoadLibraryW("input.dll")` is now `LoadLibraryExW(..., None, LOAD_LIBRARY_SEARCH_SYSTEM32)`. Done.
+- `section.rs` size truncation: done (see item 3).
+- `section.rs` SDDL `OW` ACE: done (see item 3).
+- `window.rs` `show` DPI context: **not done**. Running the geometry and present calls in the per-monitor-v2 thread context needs a DPI-unaware host on a scaled monitor to verify. This environment has none. It stays a Phase 4 manual check, as the Auditor allowed.
+
+**Verification (final, after the last edit):**
+- `cargo fmt --all --check`: exit 0.
+- `cargo clippy --workspace --all-targets --offline -- -D warnings`: exit 0, no warnings.
+- `cargo check --locked --offline --workspace`: exit 0.
+- Unit tests, `cargo test --workspace --exclude rpy-acceptance --exclude rpy-smoke --offline`: 260 passed, 0 failed (rpy-broker 27, rpy-core 64, rpy-ctl 4, rpy-dict 40, rpy-dictc 14, rpy-engine 47, rpy-tip 64).
+- Acceptance, debug, not elevated, default parallelism, five runs in a row: 305 passed, 0 failed, 1 ignored (C-24, release only) in each run.
+- Broker binary, `cargo test -p rpy-acceptance --offline --test broker`, debug, ten runs in a row: 32 passed, 0 failed in every run.
+- Broker binary, `--release` with `RPY_SYSTEM_LEXICON` and `RPY_S2T_CONVERTER` set, ten runs in a row: 32 passed, 0 failed in every run.
+- Acceptance, release, real data, full suite: 306 passed, 0 failed, 0 ignored.
+- `cargo test -p rpy-smoke --no-run --offline`: builds. The smoke suite was not run.
+- `git status --short tests/acceptance`: empty. `git diff cbf1144 -- tests/acceptance`: empty.
+- Not run elevated.
+
+**Assumptions made:**
+- `CreateFileMappingW` failing with `ERROR_ACCESS_DENIED` is a name collision, not a permissions defect. The name is always generated by the broker, so the only way to reach this error is a name already taken by another object.
+- A session that the host accepts but whose `DoEditSession` panics (caught by `com_guard`, which returns E_FAIL) reaches `read_scopes` as an `Err`. It is treated as refused: the policy stays stale, and the next key tries again.
+- `IpcBudget` relies on the B.7a premise that `Client::connect` and `Client::request` do not block beyond their timeouts.
+
+**Deviations from plan:**
+- `section::create` returns `CreateError`, and `section::name_for` takes `(pid, generation)`. Both are internal to `rpy-broker`, and the public surface is unchanged.
+- `SetKernelObjectSecurity` is removed (item 3). The acceptance runs show no ACCESS_DENIED failure without it.
+- `read_scopes` returns `Option<Vec<ScopeKind>>` (item 2). It is internal to `rpy-tip`.
+- The budget is also created at the script-toggle and compartment-sink entry points (item 5). Each is its own key press.
+
+**Flagged for Auditor:**
+1. **Items 6 and 7 have no unit test.** Both are a flag on a Win32 open or pipe mode, and neither is observable from Rust without a live pipe. Please check them by reading `server.rs` `create_instance` and `ipc.rs` `connect_windows`.
+2. **Item 7 relies on std's `security_qos_flags` behaviour.** I expect std to set `SECURITY_SQOS_PRESENT` itself when the flags are non-zero. I could not confirm this here, because `rust-src` is not installed in the toolchain. Please confirm it against the std source for 1.100.1 (`sys/fs/windows.rs`). If std does not set it, the flag has no effect.
+3. **Item 4: the click path is tested through `guard`, not through `on_click` itself.** `on_click` needs a live session and context to reach a panic. Its panic path is the same `guard` code that the tests cover.
+4. **Item 4: the `wnd_proc` fallback does not poison the instance.** `window.rs` has no access to `Core`. A panic in a paint or UIA message is contained and the default procedure runs, but the instance is not reset. The click path, the one the Auditor named, does poison.
+5. **Item 5: two blocking points remain outside the budget.** `poll_notification` calls `read_frame(None)`, which returns at once with fewer than 4 bytes but then reads the rest of a frame untimed. This is safe only while the broker writes whole frames in one `WriteFile`. `ConnectOrLaunch` spawns the broker process on the UI thread. That is a process launch, not IPC, so it is outside C-65, and it was not changed here.
+6. **Item 3: the read-only DACL is set at creation, with no restrict step after it.** Both collision paths (`ERROR_ALREADY_EXISTS` and `ERROR_ACCESS_DENIED`) are covered by the unit tests. The broker acceptance binary passed 20 of 20 runs (10 debug, 10 release with real data) with the new code. Please check the security reasoning in the `section.rs` comments.
+7. **Recommended DPI item not done** (see the recommended list). Phase 4 manual check.
+8. **No new dependency was added.** The C-93 underspecification from iteration 3 (Flagged item 1) is unchanged, and the Coder did not decide it.
+
+**Files created:** none.
+
+**Files modified:** `crates/rpy-tip/src/input_scope.rs`, `crates/rpy-tip/src/service.rs`, `crates/rpy-tip/src/window.rs`, `crates/rpy-tip/src/broker_link.rs`, `crates/rpy-broker/src/section.rs`, `crates/rpy-broker/src/service.rs`, `crates/rpy-broker/src/service_tests.rs`, `crates/rpy-broker/src/rules.rs`, `crates/rpy-broker/src/server.rs`, `crates/rpy-core/src/ipc.rs`, `crates/rpy-ctl/src/main.rs`, `task.md`. Formatting changes from `cargo fmt --all` are inside these files only.
+
+**Files deleted:** `coder_feedback.md` (the Auditor's rejection file, deleted once its blocking items 1 to 8 were resolved, as the Coder rules require. The Recommended DPI item is recorded above as not done).

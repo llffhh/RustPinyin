@@ -338,6 +338,7 @@ fn connect_windows(
     kind: ClientKind,
     timeout_ms: u32,
 ) -> Result<(Client, u64), IpcError> {
+    use std::os::windows::fs::OpenOptionsExt;
     use std::os::windows::io::AsRawHandle;
 
     use windows::Win32::Foundation::HANDLE;
@@ -347,9 +348,13 @@ fn connect_windows(
     let path = pipe_path(pipe_name);
     let deadline = Instant::now() + Duration::from_millis(u64::from(timeout_ms));
     let file = loop {
+        // TB-2 and C-50: SECURITY_IDENTIFICATION lets the server identify this client but not impersonate it. The
+        // server identity check runs only after the open, so a squatting server must not get an impersonation
+        // token from it. The real broker never impersonates, so this changes nothing for it.
         match std::fs::OpenOptions::new()
             .read(true)
             .write(true)
+            .security_qos_flags(windows::Win32::Storage::FileSystem::SECURITY_IDENTIFICATION.0)
             .open(&path)
         {
             Ok(f) => break f,

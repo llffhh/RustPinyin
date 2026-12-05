@@ -30,6 +30,24 @@ pub fn kind_allows(kind: ClientKind, req: &Request) -> bool {
     }
 }
 
+/// INV-13 and TB-2/TB-3: the code of a `Diag` that may be logged. Only an A.11 error ID is written: `E-` followed
+/// by exactly two digits in E-01..E-30. Any other text (a client's free text, a newline that would forge a log
+/// line) is logged as `invalid`. The reply to the client does not change.
+pub fn loggable_code(code: &str) -> &str {
+    if is_a11_id(code) { code } else { "invalid" }
+}
+
+/// True when `code` is an A.11 error ID: `E-` and exactly two digits, in E-01..E-30.
+fn is_a11_id(code: &str) -> bool {
+    let Some(digits) = code.strip_prefix("E-") else {
+        return false;
+    };
+    if digits.len() != 2 || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    matches!(digits.parse::<u32>(), Ok(n) if (1..=30).contains(&n))
+}
+
 /// C-49 / E-22: an export or import path must be an absolute local file path. No `\\?\` or `\\.\` prefix,
 /// no UNC path, no `:` after the drive letter (so no alternate data stream), and no relative path.
 pub fn valid_local_path(p: &str) -> bool {
@@ -252,5 +270,39 @@ mod tests {
             .collect();
         names.sort();
         assert_eq!(names, ["state.toml"]);
+    }
+
+    #[test]
+    fn a11_ids_are_logged_as_they_are() {
+        assert_eq!(loggable_code("E-01"), "E-01");
+        assert_eq!(loggable_code("E-25"), "E-25");
+        assert_eq!(loggable_code("E-30"), "E-30");
+    }
+
+    #[test]
+    fn ids_outside_the_taxonomy_are_logged_as_invalid() {
+        for bad in [
+            "E-00",
+            "E-31",
+            "E-99",
+            "E-1",
+            "E-001",
+            "E-",
+            "e-25",
+            "E25",
+            "",
+            "E-2a",
+            " E-25",
+            "E-25\n",
+            "E-25 forged",
+            "E-+5",
+        ] {
+            assert_eq!(loggable_code(bad), "invalid", "code {bad:?}");
+        }
+    }
+
+    #[test]
+    fn free_text_with_a_newline_is_never_passed_through() {
+        assert_eq!(loggable_code("canary\nE-25"), "invalid");
     }
 }

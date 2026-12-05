@@ -326,7 +326,9 @@ fn enable_profile() -> bool {
     use std::os::windows::ffi::OsStrExt;
 
     use windows::Win32::Foundation::{FreeLibrary, HMODULE};
-    use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+    use windows::Win32::System::LibraryLoader::{
+        GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
+    };
     use windows::core::{HSTRING, PCSTR};
 
     type InstallLayoutOrTip = unsafe extern "system" fn(*const u16, u32) -> i32;
@@ -343,7 +345,12 @@ fn enable_profile() -> bool {
     // SAFETY: loads a system DLL by name, calls one exported function with a NUL-terminated wide string, and
     // frees the module handle.
     unsafe {
-        let module: HMODULE = match LoadLibraryW(&HSTRING::from("input.dll")) {
+        // CWE-427: the DLL is loaded from System32 only, never from the search order's application directories.
+        let module: HMODULE = match LoadLibraryExW(
+            &HSTRING::from("input.dll"),
+            None,
+            LOAD_LIBRARY_SEARCH_SYSTEM32,
+        ) {
             Ok(m) => m,
             Err(_) => return false,
         };

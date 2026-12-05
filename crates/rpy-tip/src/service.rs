@@ -41,7 +41,7 @@ use windows::core::{BOOL, Error, GUID, HSTRING, Interface, Ref, Result, implemen
 
 use crate::GUID_PRESERVED_KEY_SCRIPT;
 use crate::accent::accent_colour;
-use crate::broker_link::{BrokerLink, now_ms};
+use crate::broker_link::{BrokerLink, IpcBudget, now_ms};
 use crate::compartment::{self, Compartments};
 use crate::data;
 use crate::display;
@@ -383,10 +383,20 @@ fn activate(core: &Rc<Core>, ptim: &ITfThreadMgr, tid: u32) -> Result<()> {
     let weak = Rc::downgrade(core);
     s.window.set_click_handler(Box::new(move |c| {
         if let Some(core) = weak.upgrade() {
-            click(&core, c);
+            on_click(&core, c);
         }
     }));
     Ok(())
+}
+
+/// The candidate window's click handler (C-68, C-75). The body runs under `guard`, like every other entry point:
+/// a panic poisons the instance (E-24), so the next key passes through. This covers the mouse, the wheel and the
+/// UIA `Select` (`select_candidate`), which reach the handler without a COM guard of their own.
+fn on_click(core: &Rc<Core>, c: Click) {
+    let _ = guard(core, || {
+        click(core, c);
+        Ok(())
+    });
 }
 
 /// A click or wheel tick on the candidate window (C-75): selects a candidate or pages.
@@ -394,6 +404,7 @@ fn click(core: &Rc<Core>, c: Click) {
     if core.poisoned.get() {
         return;
     }
+    let budget = IpcBudget::start();
     let (ctx, out, view) = {
         let mut s = core.state.borrow_mut();
         let Some(ctx) = s.ctx.clone() else {
@@ -412,7 +423,7 @@ fn click(core: &Rc<Core>, c: Click) {
         queue_learning(&mut s, &out, learning);
         (ctx, out, view)
     };
-    let _ = deliver(core, &ctx, out.commit, view);
+    let _ = deliver(core, &ctx, out.commit, view, budget);
 }
 
 fn deactivate(core: &Rc<Core>) -> Result<()> {
@@ -466,17 +477,42 @@ fn deactivate(core: &Rc<Core>) -> Result<()> {
 
 // ----------------------------------------------------------------------------- host policy (C-58, INV-16)
 
+/// What one input-scope read does to the host policy (C-93, E-26).
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ScopeDecision {
+    /// The read ran: the policy is derived from these scope kinds, and it is fresh.
+    Apply(Vec<rpy_core::ScopeKind>),
+    /// The host refused the read session: the previous policy stays, and stays stale. The next key reads again,
+    /// and no key is eaten meanwhile, so a password field never loses its keys.
+    KeepStale,
+}
+
+fn scope_decision(read: Option<Vec<rpy_core::ScopeKind>>) -> ScopeDecision {
+    match read {
+        Some(scopes) => ScopeDecision::Apply(scopes),
+        None => ScopeDecision::KeepStale,
+    }
+}
+
 /// Re-derives the host policy (C-58, C-44) from the process, the thread manager and the focused context. The
 /// input scope (INV-16) is read from the context first, before the session state is borrowed, because the read
-/// runs an edit session.
+/// runs an edit session. When the host refuses that session (E-26), the previous policy is kept and stays stale:
+/// no key is eaten until a later read succeeds, and the next key tries again (C-93).
 fn refresh_policy(core: &Core, ctx: Option<&ITfContext>) {
     let read_only = ctx
         .and_then(|c| unsafe { c.GetStatus() }.ok())
         .is_some_and(|st| st.dwDynamicFlags & TF_SD_READONLY != 0);
     let tid = core.state.borrow().tid;
-    let scopes = ctx
-        .map(|c| input_scope::read_scopes(c, tid))
-        .unwrap_or_default();
+    let scopes = match ctx {
+        Some(c) => match scope_decision(input_scope::read_scopes(c, tid)) {
+            ScopeDecision::Apply(scopes) => scopes,
+            ScopeDecision::KeepStale => {
+                core.state.borrow_mut().policy_stale = true;
+                return;
+            }
+        },
+        None => Vec::new(),
+    };
     let mut s = core.state.borrow_mut();
     let secure = s.thread_mgr.as_ref().map_or(s.secure, read_secure);
     s.secure = secure;
@@ -498,15 +534,15 @@ fn refresh_policy(core: &Core, ctx: Option<&ITfContext>) {
 // ----------------------------------------------------------------------------- broker (C-65)
 
 /// Connects under the policy when a composition starts, sends the pending diagnostics, and refreshes the user
-/// layer when the broker changed it (C-47).
-fn prepare_broker(core: &Core) {
+/// layer when the broker changed it (C-47). Every IPC call takes its time from the key press's `budget` (C-65).
+fn prepare_broker(core: &Core, budget: IpcBudget) {
     let mut guard_state = core.state.borrow_mut();
     let s = &mut *guard_state;
     if s.policy.broker == BrokerAccess::None {
         return;
     }
     let exe = s.broker_exe.clone();
-    if !s.broker.ensure(s.policy.broker, exe.as_deref()) {
+    if !s.broker.ensure(s.policy.broker, exe.as_deref(), budget) {
         return;
     }
     s.broker.poll();
@@ -517,7 +553,7 @@ fn prepare_broker(core: &Core) {
         });
     }
     if s.policy.user_layer {
-        let layer = s.broker.user_layer();
+        let layer = s.broker.user_layer(budget);
         let same = match (&layer, &s.user_layer) {
             (Some(a), Some(b)) => Arc::ptr_eq(a, b),
             (None, None) => true,
@@ -534,7 +570,7 @@ fn prepare_broker(core: &Core) {
             }
         }
     }
-    s.broker.flush();
+    s.broker.flush(budget);
 }
 
 // ----------------------------------------------------------------------------- key handling (C-59)
@@ -616,7 +652,7 @@ fn test_key(core: &Core, ctx: Option<&ITfContext>, vk: u16, lparam: isize) -> bo
 
 /// Feeds the Shift detector (C-89). A detected tap goes to the engine as `ShiftTap`; Shift itself is never
 /// eaten (C-59).
-fn feed_shift(core: &Rc<Core>, ctx: &ITfContext, raw: RawKeyEvent) {
+fn feed_shift(core: &Rc<Core>, ctx: &ITfContext, raw: RawKeyEvent, budget: IpcBudget) {
     let tap = core.state.borrow_mut().shift.feed(&raw);
     if !tap {
         return;
@@ -644,17 +680,18 @@ fn feed_shift(core: &Rc<Core>, ctx: &ITfContext, raw: RawKeyEvent) {
         queue_learning(&mut s, &out, learning);
         (out, view)
     };
-    let _ = deliver(core, ctx, out.commit, view);
+    let _ = deliver(core, ctx, out.commit, view, budget);
     sync_mode_compartment(core);
 }
 
-/// Handles a key down. Returns true when the key is eaten.
+/// Handles a key down. Returns true when the key is eaten. The key press's IPC budget starts here (C-65).
 fn key_down(core: &Rc<Core>, ctx: &ITfContext, vk: u16, lparam: isize) -> bool {
     if core.poisoned.get() {
         return false;
     }
+    let budget = IpcBudget::start();
     let raw = raw_event(vk, true, lparam);
-    feed_shift(core, ctx, raw);
+    feed_shift(core, ctx, raw, budget);
     let Some(key) = keymap::key_event(vk, current_mods(), printable(vk, lparam)) else {
         return false;
     };
@@ -669,7 +706,7 @@ fn key_down(core: &Rc<Core>, ctx: &ITfContext, vk: u16, lparam: isize) -> bool {
         if stale {
             refresh_policy(core, Some(ctx));
         }
-        prepare_broker(core);
+        prepare_broker(core, budget);
     }
     let decided = {
         let mut s = core.state.borrow_mut();
@@ -690,7 +727,7 @@ fn key_down(core: &Rc<Core>, ctx: &ITfContext, vk: u16, lparam: isize) -> bool {
     };
     let (out, view) = decided;
     let handled = out.handled;
-    match deliver(core, ctx, out.commit, view) {
+    match deliver(core, ctx, out.commit, view, budget) {
         Ok(()) => handled,
         Err(()) => false,
     }
@@ -701,7 +738,8 @@ fn key_up(core: &Rc<Core>, ctx: &ITfContext, vk: u16, lparam: isize) {
     if core.poisoned.get() {
         return;
     }
-    feed_shift(core, ctx, raw_event(vk, false, lparam));
+    let budget = IpcBudget::start();
+    feed_shift(core, ctx, raw_event(vk, false, lparam), budget);
 }
 
 /// Queues the learn and forget records of an outcome when the host policy allows learning (C-63).
@@ -729,12 +767,13 @@ fn wire(l: &rpy_engine::LearnRecord) -> LearnRecordWire {
 }
 
 /// Applies an outcome to the document. On a refused session (E-26) the engine resets and the key is passed
-/// through (C-61).
+/// through (C-61). The learn records are flushed within the key press's `budget` (C-65).
 fn deliver(
     core: &Rc<Core>,
     ctx: &ITfContext,
     commit: Option<String>,
     view: CompositionView,
+    budget: IpcBudget,
 ) -> std::result::Result<(), ()> {
     let tid = core.state.borrow().tid;
     let frame = Frame {
@@ -749,7 +788,7 @@ fn deliver(
     let result = edit::run(ctx, tid, false, move |ec| apply(&core2, &ctx2, ec, frame));
     match result {
         Ok(()) => {
-            core.state.borrow_mut().broker.flush();
+            core.state.borrow_mut().broker.flush(budget);
             Ok(())
         }
         Err(_) => {
@@ -953,7 +992,7 @@ fn toggle_script(core: &Rc<Core>, ctx: &ITfContext) -> bool {
         view
     };
     if view.composing {
-        let _ = deliver(core, ctx, None, view);
+        let _ = deliver(core, ctx, None, view, IpcBudget::start());
     }
     true
 }
@@ -1243,7 +1282,7 @@ fn set_chinese(core: &Rc<Core>, native: bool) {
         (ctx, out, view)
     };
     if let (Some(ctx), Some(out)) = (ctx, out) {
-        let _ = deliver(core, &ctx, out.commit, view);
+        let _ = deliver(core, &ctx, out.commit, view, IpcBudget::start());
     }
 }
 
@@ -1304,5 +1343,59 @@ impl ITfDisplayAttributeProvider_Impl for TextService_Impl {
                 Err(Error::from(E_INVALIDARG))
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn core() -> Core {
+        Core {
+            poisoned: Cell::new(false),
+            state: RefCell::new(Session::new()),
+        }
+    }
+
+    #[test]
+    fn a_panic_on_the_click_path_poisons_the_instance_and_is_contained() {
+        // The click handler runs its body through `guard` (C-68): a panic returns E_FAIL instead of unwinding,
+        // poisons the instance (E-24), and leaves the state free to borrow.
+        let core = core();
+        let result = guard(&core, || -> Result<()> { panic!("click handler fails") });
+        assert!(result.is_err());
+        assert!(core.poisoned.get());
+        assert!(core.state.try_borrow_mut().is_ok());
+    }
+
+    #[test]
+    fn a_normal_click_path_result_is_passed_through_and_does_not_poison() {
+        let core = core();
+        assert!(guard(&core, || Ok(3)).is_ok_and(|v| v == 3));
+        assert!(!core.poisoned.get());
+    }
+
+    #[test]
+    fn a_refused_scope_read_keeps_the_policy_stale() {
+        // C-93 and E-26: the previous policy stays and stays stale, so no key is eaten until a read succeeds.
+        assert_eq!(scope_decision(None), ScopeDecision::KeepStale);
+    }
+
+    #[test]
+    fn a_read_that_ran_applies_its_scopes() {
+        use rpy_core::{ScopeKind, ScopeQuery, scopes_from_query};
+        // A failed read that ran is Private; an absent property is an ordinary field (no scopes).
+        assert_eq!(
+            scope_decision(Some(scopes_from_query(ScopeQuery::Failed))),
+            ScopeDecision::Apply(vec![ScopeKind::Private])
+        );
+        assert_eq!(
+            scope_decision(Some(scopes_from_query(ScopeQuery::NotSet))),
+            ScopeDecision::Apply(Vec::new())
+        );
+        assert_eq!(
+            scope_decision(Some(scopes_from_query(ScopeQuery::Read(&[31])))),
+            ScopeDecision::Apply(vec![ScopeKind::Password])
+        );
     }
 }
