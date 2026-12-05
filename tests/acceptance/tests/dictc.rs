@@ -1,7 +1,8 @@
 //! Acceptance tests: the `rpy-dictc` build tool.
 //! Covers C-28 (output, metadata, `--source`, exit codes 0/1/2, no output left on failure,
-//! determinism), E-03 (missing input file), E-30. Portable; runs the `rpy-dictc` binary from
-//! `RPY_BIN_DIR` (default `target/release`; build it first with `cargo build --release --workspace`).
+//! determinism, revision 4: off-inventory syllables skipped), E-03 (missing input file), E-30.
+//! Portable; runs the `rpy-dictc` binary from `RPY_BIN_DIR` (default `target/release`; build it
+//! first with `cargo build --release --workspace`).
 
 use std::path::Path;
 use std::process::{Command, Output};
@@ -183,6 +184,38 @@ fn c28_rime_output_is_deterministic() {
         std::fs::read(&d).unwrap(),
         "C-28: same inputs and same --source give byte-identical output"
     );
+}
+
+#[test]
+fn c28_rime_skips_syllables_outside_the_inventory() {
+    // Revision 4 note: a structurally valid line whose syllables are outside the C-01 inventory
+    // (m, ng, hm, hng) is skipped and counted, not E-30. The printed counts are not contractual.
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("system.rpylex");
+    let o = run(&rime_args("rime_luna_pinyin_offinventory.dict.yaml", &out));
+    assert_exit(&o, 0, "C-28: off-inventory syllables are skipped, the build succeeds");
+    let l = must(CompiledLexicon::open(&out), "C-28: output opens as a lexicon");
+    assert_eq!(
+        l.len(),
+        9,
+        "C-28: the same 9 entries as the base excerpt; the 5 off-inventory lines are skipped"
+    );
+    assert!(
+        lookup_weight(&l, "你好", "ni hao").is_some(),
+        "C-28: valid lines are kept"
+    );
+    assert!(lookup_weight(&l, "头发", "tou fa").is_some());
+    let mut all = Vec::new();
+    for p in ["hao", "ni", "fa", "zhan", "tou", "ni hao", "fa zhan", "tou fa"] {
+        let pat: Vec<_> = syls(p).into_iter().map(|s| SyllablePattern::AnyOf(vec![s])).collect();
+        l.lookup(&pat, &mut all);
+    }
+    for word in ["呣", "嗯", "噷", "哼", "嗯好"] {
+        assert!(
+            !all.iter().any(|e| e.text == word),
+            "C-28: {word} (off-inventory reading) is not in the lexicon"
+        );
+    }
 }
 
 // ----------------------------------------------------------------------------- C-28 opencc

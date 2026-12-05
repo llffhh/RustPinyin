@@ -534,6 +534,22 @@ pub enum ScopeKind {
     Other,
 }
 
+/// Result of reading a context's input scope (C-93, revision 4).
+/// STUB added by the Phase 1.5 Reviewer for the revision 4 re-baseline; the Coder implements
+/// `scopes_from_query` and must keep this public surface.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ScopeQuery<'a> {
+    Read(&'a [i32]),
+    NotSet,
+    Failed,
+}
+
+/// C-93: maps an input-scope query result to `HostTraits::scopes`. Never panics.
+#[allow(unused_variables)]
+pub fn scopes_from_query(q: ScopeQuery<'_>) -> Vec<ScopeKind> {
+    todo!()
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct HostTraits {
     pub app_container: bool,
