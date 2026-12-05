@@ -1,0 +1,35 @@
+# Fixture system lexicon for the portable engine tests (design.md B.7).
+# Format: text<TAB>pinyin (space-separated, toneless)<TAB>weight
+你好	ni hao	1000
+你	ni	900
+尼	ni	300
+泥	ni	200
+好	hao	800
+号	hao	400
+北京	bei jing	700
+背景	bei jing	600
+北	bei	500
+京	jing	300
+是	shi	1000
+时	shi	900
+事	shi	800
+十	shi	700
+市	shi	600
+使	shi	500
+式	shi	400
+师	shi	300
+诗	shi	200
+石	shi	100
+世	shi	90
+室	shi	80
+世界	shi jie	850
+界	jie	300
+发展	fa zhan	800
+发	fa	700
+头发	tou fa	600
+头	tou	500
+展	zhan	400
+中国	zhong guo	900
+中	zhong	800
+国	guo	700
+啊	a	500

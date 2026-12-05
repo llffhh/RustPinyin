@@ -1,0 +1,43 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/rpy-engine",
+    "crates/rpy-dict",
+    "crates/rpy-core",
+    "crates/rpy-broker",
+    "crates/rpy-tip",
+    "crates/rpy-ctl",
+    "crates/rpy-dictc",
+    "tests/acceptance",
+    "tests/acceptance/smoke",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+# Pinned versions from design.md B.1. Any other direct dependency needs a design.md revision.
+[workspace.dependencies]
+rpy-engine = { path = "crates/rpy-engine" }
+rpy-dict = { path = "crates/rpy-dict" }
+rpy-core = { path = "crates/rpy-core" }
+rpy-broker = { path = "crates/rpy-broker" }
+rpy-tip = { path = "crates/rpy-tip" }
+windows = "=0.101.0"
+windows-core = "=0.101.0"
+rusqlite = { version = "=0.43.0", features = ["bundled"] }
+memmap2 = "=0.9.12"
+xxhash-rust = { version = "=0.8.21", features = ["xxh3"] }
+toml = "=1.2.3"
+serde = { version = "=1.0.229", features = ["derive"] }
+serde_json = "=1.0.154"
+thiserror = "=2.0.21"
+embed-resource = "=3.0.12"
+proptest = "=1.12.0"
+tempfile = "=3.27.0"
+uiautomation = "=0.25.3"
+
+[profile.release]
+panic = "unwind"

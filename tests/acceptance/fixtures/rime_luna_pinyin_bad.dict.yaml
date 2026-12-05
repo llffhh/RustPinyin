@@ -1,0 +1,12 @@
+# Rime dictionary excerpt with a malformed line (line 11) for the E-30 test.
+---
+name: luna_pinyin
+version: "0.0.0-test"
+sort: by_weight
+...
+
+你	ni
+好	hao
+发	fa
+坏行没有读音
+展	zhan

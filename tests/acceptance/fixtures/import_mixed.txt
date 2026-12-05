@@ -1,0 +1,6 @@
+# rustpinyin-userdict v1
+你好	ni hao	3	1700000000
+	ni	1	1
+坏	xx	1	1
+好	hao	notanumber	1
+号	hao	2	1700000200

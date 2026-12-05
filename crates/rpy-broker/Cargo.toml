@@ -1,0 +1,16 @@
+[package]
+name = "rpy-broker"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "rpy_broker"
+
+[[bin]]
+name = "rpy-broker"
+path = "src/main.rs"
+
+[dependencies]
+rpy-core.workspace = true

@@ -1,0 +1,7 @@
+/target/
+**/*.rs.bk
+.claude/settings.local.json
+# Large upstream data is vendored by the orchestrator (design.md B.8), compiled outputs are build products
+*.rpylex
+*.rpyconv
+*.proptest-regressions

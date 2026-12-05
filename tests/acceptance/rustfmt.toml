@@ -1,0 +1,4 @@
+# Formatting for the locked acceptance and smoke suites (Phase 1.5).
+# Kept inside the locked directory so a later root rustfmt.toml cannot reformat these files.
+edition = "2024"
+max_width = 120

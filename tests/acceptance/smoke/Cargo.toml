@@ -1,0 +1,44 @@
+# LOCKED smoke E2E suite (design.md B.7, Standard Phase 1.5). Phase 4 only, on the staging VM:
+#   cargo test -p rpy-smoke -- --ignored --test-threads=1
+# Every test is #[ignore] and names its journey (J-xx) and the clauses it exercises.
+[package]
+name = "rpy-smoke"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+autobins = false
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "rpy-testhost"
+path = "src/bin/rpy-testhost.rs"
+
+[target.'cfg(windows)'.dependencies]
+rpy-core.workspace = true
+rpy-tip.workspace = true
+uiautomation.workspace = true
+windows-core.workspace = true
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Security_Isolation",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_Kernel",
+    "Win32_UI_Accessibility",
+    "Win32_UI_HiDpi",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_TextServices",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_System_Ole",
+    "Win32_System_Variant",
+] }

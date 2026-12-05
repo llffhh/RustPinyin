@@ -1,0 +1,823 @@
+//! Smoke E2E tests (design.md B.7, Standard Phase 1.5). Locked with the acceptance suite.
+//!
+//! Phase 4 only, on the staging VM (interactive session, MSI installed):
+//!   cargo test -p rpy-smoke -- --ignored --test-threads=1
+//! Tests run in name order; `j09_uninstall` must be last (it removes the product).
+//! One test per primary user journey J-01..J-09, plus tests for clauses that are only
+//! observable on an installed system. Every test names its journey or clause IDs.
+#![cfg(windows)]
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use rpy_smoke::*;
+
+const TESTHOST: &str = env!("CARGO_BIN_EXE_rpy-testhost");
+
+fn notepad_ready() -> (Win, uiautomation::UIElement) {
+    select_ime();
+    let np = launch_notepad();
+    let doc = notepad_document(np);
+    focus(&doc);
+    (np, doc)
+}
+
+fn wait_text_ends_with(doc: &uiautomation::UIElement, suffix: &str) -> bool {
+    wait_until(5 * SEC, || text_of(doc).ends_with(suffix))
+}
+
+fn status_line(w: Win) -> String {
+    by_automation_id(w, "103").get_name().unwrap_or_default()
+}
+
+fn field(status: &str, key: &str) -> Option<i64> {
+    status
+        .split_whitespace()
+        .find_map(|t| t.strip_prefix(&format!("{key}=")).and_then(|v| v.parse().ok()))
+}
+
+fn bracket<'a>(status: &'a str, key: &str) -> &'a str {
+    let start = status.find(&format!("{key}[")).map(|i| i + key.len() + 1).unwrap_or(0);
+    let end = status[start..].find(']').map(|i| start + i).unwrap_or(status.len());
+    &status[start..end]
+}
+
+/// Most frequent colour on a grid over the rectangle: the background of a flat window.
+fn dominant_colour(r: (i32, i32, i32, i32)) -> (u8, u8, u8) {
+    let mut counts = std::collections::HashMap::new();
+    let (l, t, rr, b) = r;
+    for y in (t + 2..b - 2).step_by(2) {
+        for x in (l + 2..rr - 2).step_by(3) {
+            *counts.entry(pixel(x, y)).or_insert(0) += 1;
+        }
+    }
+    counts
+        .into_iter()
+        .max_by_key(|(_, n)| *n)
+        .map(|(c, _)| c)
+        .unwrap_or((0, 0, 0))
+}
+
+struct RestoreFile {
+    from: PathBuf,
+    to: PathBuf,
+}
+
+impl Drop for RestoreFile {
+    fn drop(&mut self) {
+        let _ = std::fs::rename(&self.from, &self.to);
+    }
+}
+
+fn product_codes() -> Vec<String> {
+    let o = powershell(
+        "Get-ChildItem HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall | \
+         Where-Object { (Get-ItemProperty $_.PSPath).DisplayName -eq 'RustPinyin' } | ForEach-Object { $_.PSChildName }",
+    );
+    String::from_utf8_lossy(&o.stdout)
+        .lines()
+        .map(|l| l.trim().to_string())
+        .filter(|l| l.starts_with('{'))
+        .collect()
+}
+
+fn tip_dll_dirs() -> Vec<PathBuf> {
+    std::fs::read_dir(install_dir().join("bin"))
+        .map(|rd| {
+            rd.flatten()
+                .map(|e| e.path())
+                .filter(|p| p.join("rpy_tip.dll").is_file())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn clsid_key() -> String {
+    format!(
+        r"HKLM\SOFTWARE\Classes\CLSID\{}\InprocServer32",
+        braced(&CLSID_TEXT_SERVICE)
+    )
+}
+
+// ============================================================================= Journeys
+
+/// J-01 Full pinyin, no extra UI. Clauses: C-07, C-10, C-13, C-52, C-58, C-59, C-61, C-69, C-71.
+#[test]
+#[ignore = "smoke E2E: staging VM only"]
+fn j01_full_pinyin_no_extra_ui() {
+    let (_np, doc) = notepad_ready();
+    type_keys("nihao");
+    assert!(
+        wait_candidate_window(3 * SEC).is_some(),
+        "C-71: the candidate window shows while composing"
+    );
+    space();
+    assert!(
+        wait_text_ends_with(&doc, "你好"),
+        "J-01: Notepad contains 你好, got {:?}",
+        text_of(&doc)
+    );
+    assert!(
+        candidate_window_hidden_within(2 * SEC),
+        "J-01/C-71: the candidate window is hidden after the commit"
+    );
+    let brokers = pids_of("rpy-broker.exe");
+    assert!(
+        !brokers.is_empty(),
+        "C-65: a Medium host launches or reaches the broker"
+    );
+    for pid in brokers {
+        let visible = top_level_windows()
+            .into_iter()
+            .filter(|w| w.pid() == pid && w.visible())
+            .count();
+        assert_eq!(
+            visible, 0,
+            "J-01/C-52: no visible top-level window belongs to rpy-broker.exe"
+        );
+    }
+}
+
+/// J-02 Candidate window and paging. Clauses: C-12, C-13, C-70, C-72, C-74, C-76.
+#[test]
+#[ignore = "smoke E2E: staging VM only"]
+fn j02_candidate_window_and_paging() {
+    use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromPoint};
+    let (np, doc) = notepad_ready();
+    type_keys("shi");
+    let list = wait_candidate_window(3 * SEC).expect("J-02: IME_Candidate_Window appears");
+    assert_eq!(
+        list.get_automation_id().unwrap(),
+        "IME_Candidate_Window",
+        "C-76: AutomationId"
+    );
+    let items = candidate_items(&list);
+    assert_eq!(
+        items.len(),
+        5,
+        "C-76: one ListItem per candidate on the page (page_size 5)"
+    );
+    let tops: Vec<i32> = items.iter().map(|i| rect_of(i).1).collect();
+    assert!(
+        tops.iter().all(|t| (t - tops[0]).abs() <= 3),
+        "J-02/C-74: one row high: {tops:?}"
+    );
+    assert!(
+        is_selected(&items[0]) && items[1..].iter().all(|i| !is_selected(i)),
+        "C-76: only the highlighted item IsSelected"
+    );
+    let (l, t, r, b) = rect_of(&list);
+    let (dl, dt, dr, db) = rect_of(&doc);
+    let mon = |x: i32, y: i32| unsafe {
+        MonitorFromPoint(windows::Win32::Foundation::POINT { x, y }, MONITOR_DEFAULTTONEAREST).0 as isize
+    };
+    assert_eq!(
+        mon((l + r) / 2, (t + b) / 2),
+        mon((dl + dr) / 2, (dt + db) / 2),
+        "J-02/C-72: on the caret's monitor"
+    );
+    assert_eq!(foreground(), np, "C-70: the candidate window never takes activation");
+    tap(vk_for('='));
+    pause(400);
+    let list = wait_candidate_window(2 * SEC).expect("still shown after paging");
+    let page2 = candidate_names(&list);
+    assert!(
+        page2.len() >= 3,
+        "fixture: page 2 of shi has at least 3 items: {page2:?}"
+    );
+    tap(vk_for('3'));
+    assert!(
+        wait_text_ends_with(&doc, &page2[2]),
+        "J-02: committed text equals item 3 on page 2 ({:?})",
+        page2[2]
+    );
+}
+
+/// J-03 Learning. Clauses: C-14, C-15, C-22, INV-07.
+#[test]
+#[ignore = "smoke E2E: staging VM only"]
+fn j03_learning() {
+    let (_np, doc) = notepad_ready();
+    type_keys("shi");
+    let list = wait_candidate_window(3 * SEC).expect("candidate window");
+    let names = candidate_names(&list);
+    let x = names[3].clone();
+    tap(vk_for('4'));
+    assert!(wait_text_ends_with(&doc, &x), "J-03: candidate 4 committed");
+    type_keys("shi");
+    let list = wait_candidate_window(3 * SEC).expect("candidate window");
+    assert_eq!(
+        candidate_names(&list)[0],
+        x,
+        "J-03/INV-07: the learned word is candidate 1"
+    );
+    space();
+    assert!(wait_text_ends_with(&doc, &format!("{x}{x}")), "J-03: Space commits X");
+}
+
+/// J-04 Shift tap and punctuation follow the mode. Clauses: C-16, C-17, C-59, C-89.
+#[test]
+#[ignore = "smoke E2E: staging VM only"]
+fn j04_shift_tap_and_punctuation() {
+    let (_np, doc) = notepad_ready();
+    type_keys("ni");
+    shift_tap();
+    assert!(
+        wait_text_ends_with(&doc, "ni"),
+        "J-04/C-17: ni is committed by the Shift tap"
+    );
+    type_keys("ok,");
+    assert!(
+        wait_text_ends_with(&doc, "niok,"),
+        "J-04/C-16: English mode gives ASCII text and comma, got {:?}",
+        text_of(&doc)
+    );
+    shift_tap();
+    type_keys(",");
+    assert!(
+        wait_text_ends_with(&doc, "niok,，"),
+        "J-04/C-16: Chinese mode gives ，, got {:?}",
+        text_of(&doc)
+    );
+}
+
+/// J-05 Ctrl+Shift+F. Clauses: C-18, C-19, C-40, C-54, C-60.
+#[test]
+#[ignore = "smoke E2E: staging VM only"]
+fn j05_ctrl_shift_f() {
+    let (_np, doc) = notepad_ready();
+    ctrl_shift_f();
+    type_keys("fazhan");
+    space();
+    assert!(
+        wait_text_ends_with(&doc, "發展"),
+        "J-05: Traditional 發展, got {:?}",
+        text_of(&doc)
+    );
+    assert!(
+        !text_of(&doc).contains('F') && !text_of(&doc).contains('f'),
+        "C-60: Ctrl+Shift+F does not reach the app"
+    );
+    let (_np2, doc2) = notepad_ready();
+    type_keys("fazhan");
+    space();
+    assert!(
+        wait_text_ends_with(&doc2, "發展"),
+        "J-05/C-40: the script persisted across processes"
+    );
+    ctrl_shift_f();
+    type_keys("fazhan");
+    space();
+    assert!(
+        wait_text_ends_with(&doc2, "發展发展"),
+        "J-05: back to Simplified 发展, got {:?}",
+        text_of(&doc2)
+    );
+}
+
+/// J-06 Config pickup. Clauses: C-37, C-38, C-79.
+#[test]
+#[ignore = "smoke E2E: staging VM only"]
+fn j06_config_pickup() {
+    let old = write_config("schema = 1\n[candidates]\npage_size = 7\n");
+    let result = std::panic::catch_unwind(|| {
+        pause(1500);
+        let (_np, _doc) = notepad_ready();
+        type_keys("shi");
+        let list = wait_candidate_window(3 * SEC).expect("candidate window");
+        assert_eq!(candidate_items(&list).len(), 7, "J-06/C-38: page_size = 7 is picked up");
+        escape();
+        std::fs::write(config_path(), "[candidates\n").unwrap();
+        pause(1500);
+        type_keys("shi");
+        let list = wait_candidate_window(3 * SEC).expect("candidate window");
+        assert_eq!(
+            candidate_items(&list).len(),
+            7,
+            "C-38: an invalid config keeps the last valid one"
+        );
+        escape();
+    });
+    restore_config(old);
+    if let Err(e) = result {
+        std::panic::resume_unwind(e);
+    }
+}
+
+/// J-07 Password field. Clauses: C-44, C-59, INV-16.
+#[test]
+#[ignore = "smoke E2E: staging VM only"]
+fn j07_password_field() {
+    select_ime();
+    let host = launch_testhost(TESTHOST, None, "rpy-testhost");
+    let pw = by_automation_id(host, "102");
+    focus(&pw);
+    type_keys("nihao");
+    pause(800);
+    assert!(
+        candidate_window().is_none(),
+        "J-07/INV-16: no candidate window in a password field"
+    );
+    assert_eq!(text_of(&pw), "nihao", "J-07/INV-16: the box receives the raw keys");
+}
+
+/// J-08 Sandboxed host. Clauses: C-44, C-65, C-66, INV-14, D-02.
+#[test]
+#[ignore = "smoke E2E: staging VM only"]
+fn j08_sandboxed_host() {
+    select_ime();
+    let before = broker_entries();
+    let host = launch_testhost(TESTHOST, Some("--appcontainer"), "rpy-testhost (AppContainer)");
+    let edit = by_automation_id(host, "101");
+    focus(&edit);
+    type_keys("nihao");
+    space();
+    assert!(
+        wait_until(5 * SEC, || text_of(&edit) == "你好"),
+        "J-08: 你好 in the AppContainer host, got {:?}",
+        text_of(&edit)
+    );
+    pause(1500);
+    assert_eq!(
+        broker_entries(),
+        before,
+        "J-08/C-44: nothing is learned from a sandboxed host"
+    );
+}
+
+/// J-09 Uninstall. Clauses: C-57, C-86. Runs last.
+#[test]
+#[ignore = "smoke E2E: staging VM only"]
+fn j09_uninstall() {
+    let had_user_data = local_app_data().exists();
+    let codes = product_codes();
+    assert!(!codes.is_empty(), "RustPinyin is installed");
+    for code in &codes {
+        let s = Command::new("msiexec")
+            .args(["/x", code, "/qn", "/norestart"])
+            .status()
+            .expect("msiexec /x");
+        assert!(
+            matches!(s.code(), Some(0) | Some(3010)),
+            "C-86: silent uninstall succeeds ({s:?})"
+        );
+    }
+    let tips = powershell("(Get-WinUserLanguageList).InputMethodTips -join ';'");
+    let clsid = braced(&CLSID_TEXT_SERVICE);
+    assert!(
+        !String::from_utf8_lossy(&tips.stdout)
+            .to_ascii_uppercase()
+            .contains(&clsid),
+        "J-09: the 0804 profile is no longer listed"
+    );
+    assert!(
+        !reg_key_exists(&format!(r"HKLM\SOFTWARE\Microsoft\CTF\TIP\{clsid}")),
+        "C-57: TSF registration removed"
+    );
+    assert!(
+        !reg_key_exists(&format!(r"HKLM\SOFTWARE\Classes\CLSID\{clsid}")),
+        "C-57: COM registration removed"
+    );
+    assert!(
+        reg_query(
+            r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run",
+            "RustPinyinBroker"
+        )
+        .is_none(),
+        "C-86: Run value removed"
+    );
+    kill_all("notepad.exe");
+    let _ = Command::new("notepad.exe").spawn();
+    pause(3000);
+    for pid in pids_of("notepad.exe") {
+        assert!(
+            !modules_of(pid).iter().any(|m| m == "rpy_tip.dll"),
+            "J-09: a new Notepad does not load rpy_tip.dll"
+        );
+    }
+    if had_user_data {
+        assert!(local_app_data().exists(), "C-86: per-user data is kept");
+    }
+}
+
+// ============================================================================= Installed-system clauses
+
+/// C-41, C-42: the window follows the Windows app mode (dark #2B2B2B, light #FFFFFF).
+#[test]
+#[ignore = "smoke E2E: staging VM only"]
+fn c41_c42_theme_follows_app_mode() {
+    let key = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
+    let original = reg_query(key, "AppsUseLightTheme");
+    let set = |v: u32| {
+        let _ = Command::new("reg")
+            .args([
+                "add",
+                key,
+                "/v",
+                "AppsUseLightTheme",
+                "/t",
+                "REG_DWORD",
+                "/d",
+                &v.to_string(),
+                "/f",
+            ])
+            .output();
+        pause(1500);
+    };
+    let result = std::panic::catch_unwind(|| {
+        set(0);
+        let (_np, _doc) = notepad_ready();
+        type_keys("shi");
+        let list = wait_candidate_window(3 * SEC).expect("candidate window");
+        let c = dominant_colour(rect_of(&list));
+        assert!(
+            near(c, (0x2B, 0x2B, 0x2B), 12),
+            "C-41/C-42: dark background #2B2B2B, got {c:?}"
+        );
+        escape();
+        set(1);
+        type_keys("shi");
+        let list = wait_candidate_window(3 * SEC).expect("candidate window");
+        let c = dominant_colour(rect_of(&list));
+        assert!(
+            near(c, (0xFF, 0xFF, 0xFF), 12),
+            "C-41/C-42: light background #FFFFFF, got {c:?}"
+        );
+        escape();
+    });
+    let restore = original
+        .as_deref()
+        .and_then(|v| u32::from_str_radix(v.trim_start_matches("0x"), 16).ok())
+        .unwrap_or(1);
+    set(restore);
+    if let Err(e) = result {
+        std::panic::resume_unwind(e);
+    }
+}
+
+/// C-56, C-84, C-85, E-28: installed layout, registration, ACLs and launch conditions.
+#[test]
+#[ignore = "smoke E2E: staging VM only"]
+fn c56_c84_c85_e28_install_layout() {
+    let dir = install_dir();
+    let dlls = tip_dll_dirs();
+    assert_eq!(dlls.len(), 1, "C-84: bin\\<version>\\rpy_tip.dll");
+    for f in [
+        "rpy-broker.exe",
+        "rpy-ctl.exe",
+        r"data\system.rpylex",
+        r"data\s2t.rpyconv",
+    ] {
+        assert!(dir.join(f).is_file(), "C-84: {f} installed");
+    }
+    let licenses: Vec<String> = std::fs::read_dir(dir.join("licenses"))
+        .expect("C-84: licenses\\")
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().to_ascii_lowercase())
+        .collect();
+    assert!(
+        licenses.iter().any(|n| n.contains("lgpl")),
+        "C-84: the Rime LGPL-3.0 text: {licenses:?}"
+    );
+    assert!(
+        licenses.iter().any(|n| n.contains("notice")),
+        "C-84: NOTICE files: {licenses:?}"
+    );
+    let server = reg_default(&clsid_key()).expect("C-56: InprocServer32");
+    assert_eq!(
+        Path::new(&server).to_string_lossy().to_ascii_lowercase(),
+        dlls[0].join("rpy_tip.dll").to_string_lossy().to_ascii_lowercase(),
+        "C-56/C-84: InprocServer32 is the installed DLL"
+    );
+    assert_eq!(
+        reg_query(&clsid_key(), "ThreadingModel").as_deref(),
+        Some("Apartment"),
+        "C-56"
+    );
+    let run = reg_query(
+        r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run",
+        "RustPinyinBroker",
+    )
+    .expect("C-84: HKLM Run RustPinyinBroker");
+    assert!(
+        run.to_ascii_lowercase().contains("rpy-broker.exe"),
+        "C-84: Run value starts the broker"
+    );
+    let acl = Command::new("icacls").arg(&dir).output().expect("icacls");
+    let acl = String::from_utf8_lossy(&acl.stdout).to_ascii_uppercase();
+    assert!(
+        acl.contains("ALL APPLICATION PACKAGES:(OI)(CI)(RX)")
+            || acl.contains("ALL APPLICATION PACKAGES:(I)(OI)(CI)(RX)"),
+        "C-85: S-1-15-2-1 Read & Execute, inherited"
+    );
+    assert!(
+        acl.contains("ALL RESTRICTED APPLICATION PACKAGES:(OI)(CI)(RX)")
+            || acl.contains("ALL RESTRICTED APPLICATION PACKAGES:(I)(OI)(CI)(RX)"),
+        "C-85: S-1-15-2-2 Read & Execute, inherited"
+    );
+    for line in acl.lines() {
+        let writes = line.contains("(F)") || line.contains("(M)") || line.contains("(W)");
+        if writes {
+            assert!(
+                line.contains("ADMINISTRATORS")
+                    || line.contains("SYSTEM")
+                    || line.contains("TRUSTEDINSTALLER")
+                    || line.contains("CREATOR OWNER"),
+                "C-85: only Administrators, SYSTEM and TrustedInstaller can write: {line}"
+            );
+        }
+    }
+    let start_menu =
+        PathBuf::from(std::env::var("ProgramData").unwrap()).join(r"Microsoft\Windows\Start Menu\Programs\RustPinyin");
+    assert!(!start_menu.exists(), "C-84: no Start-menu entries");
+    let path = std::env::var("PATH").unwrap_or_default().to_ascii_lowercase();
+    assert!(
+        !path.contains(&dir.to_string_lossy().to_ascii_lowercase()),
+        "C-84: no PATH change"
+    );
+    // E-28: the MSI refuses builds below 22000 and non-x64 systems (LaunchCondition table).
+    let msi = env_path("RPY_SMOKE_MSI");
+    let q = powershell(&format!(
+        "$i = New-Object -ComObject WindowsInstaller.Installer; $d = $i.GetType().InvokeMember('OpenDatabase','InvokeMethod',$null,$i,@('{}',0)); \
+         $v = $d.GetType().InvokeMember('OpenView','InvokeMethod',$null,$d,@('SELECT Condition FROM LaunchCondition')); \
+         $v.GetType().InvokeMember('Execute','InvokeMethod',$null,$v,$null); \
+         while ($r = $v.GetType().InvokeMember('Fetch','InvokeMethod',$null,$v,$null)) {{ $r.GetType().InvokeMember('StringData','GetProperty',$null,$r,1) }}",
+        msi.display()
+    ));
+    let conds = String::from_utf8_lossy(&q.stdout).to_string();
+    assert!(
+        conds.contains("22000"),
+        "E-28/C-84: launch condition on build 22000: {conds:?}"
+    );
+    assert!(
+        conds.contains("VersionNT64") || conds.to_ascii_lowercase().contains("x64"),
+        "E-28/C-84: x64-only launch condition: {conds:?}"
+    );
+}
+
+/// C-62: focus moving to another context resets the engine; the inline text stays; the window hides.
+#[test]
+#[ignore = "smoke E2E: staging VM only"]
+fn c62_focus_loss_resets_composition() {
+    let (np, doc) = notepad_ready();
+    type_keys("nihao");
+    assert!(wait_candidate_window(3 * SEC).is_some());
+    let host = launch_testhost(TESTHOST, None, "rpy-testhost");
+    focus(&by_automation_id(host, "101"));
+    assert!(
+        candidate_window_hidden_within(2 * SEC),
+        "C-62/C-71: the candidate window hides on focus change"
+    );
+    assert!(
+        text_of(&doc).contains("nihao"),
+        "C-62: whatever inline text is in the document stays"
+    );
+    let _ = np;
+}
+
+/// C-66: with the system lexicon unavailable, composition still works (user layer + literal fallback).
+#[test]
+#[ignore = "smoke E2E: staging VM only (needs administrator rights to rename the data file)"]
+fn c66_lexicon_failure_fallback() {
+    let lex = install_dir().join(r"data\system.rpylex");
+    let moved = install_dir().join(r"data\system.rpylex.smoke-bak");
+    std::fs::rename(&lex, &moved).expect("C-66: rename system.rpylex (run elevated)");
+    let _restore = RestoreFile { from: moved, to: lex };
+    let (_np, doc) = notepad_ready();
+    type_keys("zhongguo");
+    assert!(
+        wait_candidate_window(3 * SEC).is_some(),
+        "C-66: composition still works without the system lexicon"
+    );
+    enter();
+    assert!(wait_text_ends_with(&doc, "zhongguo"), "C-66/C-13: literal fallback");
+}
+
+/// C-67: a UI-less host (pbShow = FALSE) gets the candidate list through the UI-element protocol
+/// and the TIP draws nothing itself.
+#[test]
+#[ignore = "smoke E2E: staging VM only"]
+fn c67_ui_element_protocol() {
+    select_ime();
+    let host = launch_testhost(TESTHOST, Some("--uiless"), "rpy-testhost (UI-less)");
+    let edit = by_automation_id(host, "101");
+    focus(&edit);
+    type_keys("nihao");
+    pause(1000);
+    assert!(
+        candidate_window().is_none(),
+        "C-67/C-71: no candidate window when the host answers pbShow = FALSE"
+    );
+    let st = status_line(host);
+    assert!(
+        field(&st, "uibegin").unwrap_or(0) >= 1,
+        "C-67: BeginUIElement called: {st}"
+    );
+    assert!(
+        field(&st, "uicount").unwrap_or(0) > 0,
+        "C-67: the element is kept updated with the candidates: {st}"
+    );
+    escape();
+    pause(500);
+    assert_eq!(
+        field(&status_line(host), "uicount"),
+        Some(0),
+        "C-67: EndUIElement when the list closes"
+    );
+}
+
+/// C-70, C-75, C-77: window type, mouse selection without activation, WinEvents.
+#[test]
+#[ignore = "smoke E2E: staging VM only"]
+fn c70_c75_c77_window_behaviour() {
+    let (np, doc) = notepad_ready();
+    let events = ImeEvents::start();
+    type_keys("shi");
+    let list = wait_candidate_window(3 * SEC).expect("candidate window");
+    let hwnd = Win(isize::from(list.get_native_window_handle().expect("native handle")));
+    let ex = hwnd.ex_style();
+    for (flag, name) in [
+        (0x0008_0000u32, "WS_EX_LAYERED"),
+        (0x0000_0080, "WS_EX_TOOLWINDOW"),
+        (0x0800_0000, "WS_EX_NOACTIVATE"),
+        (0x0000_0008, "WS_EX_TOPMOST"),
+    ] {
+        assert!(ex & flag != 0, "C-70: {name}");
+    }
+    assert!(
+        ex & 0x0004_0000 == 0,
+        "C-70: not WS_EX_APPWINDOW (never in the taskbar)"
+    );
+    let (wl, wt, wr, wb) = hwnd.rect();
+    let (ul, ut, ur, ub) = rect_of(&list);
+    assert!(
+        (wl - ul).abs() <= 1 && (wt - ut).abs() <= 1 && (wr - ur).abs() <= 1 && (wb - ub).abs() <= 1,
+        "C-76: BoundingRectangle equals the window rect"
+    );
+    let items = candidate_items(&list);
+    let second = items[1].get_name().unwrap();
+    let (l, t, r, b) = rect_of(&items[1]);
+    click_at((l + r) / 2, (t + b) / 2);
+    assert!(
+        wait_text_ends_with(&doc, &second),
+        "C-75: clicking a candidate selects it"
+    );
+    assert_eq!(
+        foreground(),
+        np,
+        "C-70: the click does not activate the candidate window"
+    );
+    assert!(candidate_window_hidden_within(2 * SEC));
+    pause(500);
+    let (show, hide, change) = events.counts();
+    assert!(show >= 1, "C-77: EVENT_OBJECT_IME_SHOW");
+    assert!(hide >= 1, "C-77: EVENT_OBJECT_IME_HIDE");
+    assert!(change >= 1, "C-77: EVENT_OBJECT_IME_CHANGE");
+}
+
+/// C-80, C-81, C-82, C-83: the rpy-ctl console commands on the real per-user data.
+#[test]
+#[ignore = "smoke E2E: staging VM only"]
+fn c80_c81_c82_c83_ctl_commands() {
+    let tmp = std::env::temp_dir().join(format!("rpy-smoke-{}", std::process::id()));
+    std::fs::create_dir_all(&tmp).unwrap();
+    let o = ctl(&["status"]);
+    assert_eq!(o.status.code(), Some(0), "C-80: status exits 0: {}", out_text(&o));
+    let canary = "金丝雀";
+    let imp = tmp.join("import.txt");
+    std::fs::write(
+        &imp,
+        format!("# rustpinyin-userdict v1\n{canary}\tjin si que\t1\t1700000000\n坏\txx\t1\t1\n"),
+    )
+    .unwrap();
+    let o = ctl(&["import", imp.to_str().unwrap()]);
+    assert_eq!(o.status.code(), Some(0), "C-80: import exits 0");
+    let text = out_text(&o);
+    assert!(
+        text.contains('1') && text.contains('3') && text.contains("E-10"),
+        "C-80: prints counts and the skipped line number with its code: {text}"
+    );
+    assert!(!text.contains(canary), "C-80: prints no typed text");
+    let exp = tmp.join("export.txt");
+    let o = ctl(&["export", exp.to_str().unwrap()]);
+    assert_eq!(o.status.code(), Some(0), "C-80: export exits 0");
+    assert!(
+        std::fs::read_to_string(&exp).unwrap().contains(canary),
+        "C-80: the export file holds the entries"
+    );
+    assert!(
+        !out_text(&ctl(&["status"])).contains(canary),
+        "C-80: status prints no typed text"
+    );
+    let o = ctl(&["config-path"]);
+    assert_eq!(
+        PathBuf::from(String::from_utf8_lossy(&o.stdout).trim()),
+        config_path(),
+        "C-80: config-path"
+    );
+    let old = write_config("schema = 1\n[candidates]\npage_size = 5\n");
+    let o = ctl(&["check-config"]);
+    assert_eq!(
+        (o.status.code(), String::from_utf8_lossy(&o.stdout).trim().to_string()),
+        (Some(0), "OK".to_string()),
+        "C-81: valid config prints OK, exits 0"
+    );
+    std::fs::write(config_path(), "schema = 1\n[candidates]\npage_size = 42\n").unwrap();
+    let o = ctl(&["check-config"]);
+    let t = out_text(&o);
+    assert_eq!(o.status.code(), Some(1), "C-81: invalid config exits 1");
+    assert!(
+        t.contains("E-14") && t.contains("page_size") && t.contains('3'),
+        "C-81: prints the code, the key and the line: {t}"
+    );
+    restore_config(old);
+    let o = ctl(&["clear", "--yes"]);
+    assert_eq!(o.status.code(), Some(0), "C-80: clear --yes exits 0");
+    assert_eq!(broker_entries(), 0, "C-36: cleared");
+    let o = ctl(&["restore-backup", "--yes"]);
+    assert_eq!(
+        o.status.code(),
+        Some(0),
+        "C-80: restore-backup --yes exits 0 (a daily backup exists): {}",
+        out_text(&o)
+    );
+    let o = ctl(&["enable"]);
+    assert_eq!(o.status.code(), Some(0), "C-82: enable exits 0: {}", out_text(&o));
+    let o = ctl(&["delete-my-data", "--yes"]);
+    assert_eq!(o.status.code(), Some(0), "C-83: delete-my-data --yes exits 0");
+    assert!(!out_text(&o).is_empty(), "C-83: prints what it removed");
+    assert!(
+        wait_until(10 * SEC, || !local_app_data().exists()),
+        "C-83: %LOCALAPPDATA%\\RustPinyin removed"
+    );
+    assert!(
+        pids_of("rpy-broker.exe").is_empty() || wait_until(5 * SEC, || pids_of("rpy-broker.exe").is_empty()),
+        "C-83: the broker was shut down"
+    );
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+/// C-87: a major upgrade installs into a new bin\<version>\ and repoints the COM registration.
+#[test]
+#[ignore = "smoke E2E: staging VM only (needs RPY_SMOKE_MSI_NEXT)"]
+fn c87_major_upgrade() {
+    let next = env_path("RPY_SMOKE_MSI_NEXT");
+    let before = tip_dll_dirs();
+    let old_brokers = pids_of("rpy-broker.exe");
+    let (np, _doc) = notepad_ready();
+    let s = Command::new("msiexec")
+        .args(["/i", next.to_str().unwrap(), "/qn", "/norestart"])
+        .status()
+        .expect("msiexec /i");
+    assert!(
+        matches!(s.code(), Some(0) | Some(3010)),
+        "C-87: upgrade succeeds ({s:?})"
+    );
+    let server = reg_default(&clsid_key()).expect("InprocServer32");
+    let server_dir = Path::new(&server).parent().unwrap().to_path_buf();
+    assert!(
+        !before.contains(&server_dir),
+        "C-87: COM registration points at a new bin\\<version>\\ directory"
+    );
+    assert!(Path::new(&server).is_file(), "C-87: the new DLL is installed");
+    assert!(
+        modules_of(np.pid()).iter().any(|m| m == "rpy_tip.dll"),
+        "C-87: running processes keep the old DLL loaded"
+    );
+    assert!(
+        wait_until(10 * SEC, || old_brokers
+            .iter()
+            .all(|p| !pids_of("rpy-broker.exe").contains(p))),
+        "C-87: the old broker is shut down"
+    );
+    assert!(
+        wait_until(10 * SEC, || !pids_of("rpy-broker.exe").is_empty()),
+        "C-87: the new broker is started"
+    );
+}
+
+/// INV-15, C-68: activating, using and deactivating the TIP leaves the host's DPI awareness,
+/// error mode and unhandled-exception filter unchanged.
+#[test]
+#[ignore = "smoke E2E: staging VM only"]
+fn inv15_host_process_state_unchanged() {
+    select_ime();
+    let host = launch_testhost(TESTHOST, None, "rpy-testhost");
+    let edit = by_automation_id(host, "101");
+    focus(&edit);
+    type_keys("nihao");
+    space();
+    assert!(
+        wait_until(5 * SEC, || text_of(&edit) == "你好"),
+        "the TIP is active in the testhost"
+    );
+    focus(&by_automation_id(host, "102"));
+    focus(&edit);
+    pause(600);
+    let st = status_line(host);
+    assert_eq!(
+        bracket(&st, "init"),
+        bracket(&st, "now"),
+        "INV-15: process-wide state unchanged: {st}"
+    );
+}

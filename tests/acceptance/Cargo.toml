@@ -1,0 +1,55 @@
+# LOCKED acceptance suite (design.md B.7). Written by the Phase 1.5 Reviewer.
+# Read-only for every phase except Phase 1.5. Every test names its C-, E-, INV- ID.
+[package]
+name = "rpy-acceptance"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+autobins = false
+
+[lib]
+path = "src/lib.rs"
+
+# Windows-only helper process used by the E-18 / E-20 identity tests (runs at Low integrity).
+[[bin]]
+name = "rpy-acc-helper"
+path = "src/bin/rpy-acc-helper.rs"
+
+[dependencies]
+rpy-engine.workspace = true
+rpy-dict = { workspace = true, features = ["store"] }
+rpy-core.workspace = true
+tempfile.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+rusqlite.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+rpy-broker.workspace = true
+windows-core.workspace = true
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_IO",
+    "Win32_System_Kernel",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_Pipes",
+    "Win32_System_Registry",
+    "Win32_System_RemoteDesktop",
+    "Win32_System_SystemServices",
+    "Win32_System_Threading",
+    "Win32_UI_HiDpi",
+    "Win32_UI_TextServices",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[target.'cfg(windows)'.dev-dependencies]
+rpy-tip.workspace = true

@@ -1,0 +1,3 @@
+# rustpinyin-userdict v1
+你好	ni hao	3	1700000000
+北京	bei jing	1	1700000100

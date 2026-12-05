@@ -1,0 +1,4 @@
+# Keep line endings stable across checkouts (core.autocrlf would otherwise turn LF into CRLF
+# in new worktrees). Acceptance fixtures are byte-exact test data: never convert them.
+* text=auto eol=lf
+tests/acceptance/fixtures/** -text

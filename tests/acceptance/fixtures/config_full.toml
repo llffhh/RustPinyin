@@ -1,0 +1,12 @@
+schema = 1
+[input]
+fuzzy = ["z-zh", "an-ang"]
+abbreviation = false
+traditional_hotkey = false
+[candidates]
+page_size = 7
+[dictionary]
+learning = false
+[appearance]
+theme = "dark"
+font_size_pt = 16

@@ -1,0 +1,12 @@
+[package]
+name = "rpy-dict"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+store = []
+
+[dependencies]
+rpy-engine.workspace = true
