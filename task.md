@@ -455,6 +455,7 @@
 ## Coder checkpoints after the history rewrite
 - **Checkpoint SHA:** `701251b` — 2026-12-06 — invocation 5 — rejected by CI on PR #1 (rejection 2 of 3): installer job, `wix build` error WIX0230 at installer/RustPinyin.wxs:45
 - **Checkpoint SHA:** `03b7494` — 2026-12-06 — invocation 6 — rejected by Auditor (rejection 3 of 3; last full round): util:PermissionEx has no Sddl attribute
+- **Checkpoint SHA:** `e4e9393` — 2026-12-06 — invocation 7 — rejected by CI on PR #1 (WIX0144: Util extension not found) — round 7 approved by the user past the rejection limit, who chose "Install .NET SDK here" (installed .NET SDK 11.0.100, the user asked for the latest) and accepted the WiX v7 OSMF EULA for this non-commercial open-source project ("use the option 1 first, If I need, I will switch to Inno setup"). The Util extension 7.0.1 is pre-cached locally.
 
 ## History rewrite (orchestrator, 2026-12-06)
 Before the first push, the author/committer email on every commit was changed to the GitHub noreply address (user's choice). Trees are unchanged; SHAs recorded above refer to the pre-rewrite commits. Map (old → new):
