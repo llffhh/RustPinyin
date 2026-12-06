@@ -3,7 +3,8 @@
   RustPinyin M1 per-machine MSI (design.md A.8, B.4, B.6, B.8; C-84 to C-88, E-28).
   Built by installer\build-msi.ps1 with the WiX toolset pinned in .config\dotnet-tools.json (7.0.1) and the
   WiX Util extension (WixToolset.Util.wixext/7.0.1, for the Wix4UtilCA_X64 binary used by the custom actions).
-  Not built in the offline Coder environment; see the Coder Notes of Iteration 5 (task.md).
+  Built by the CI installer job and, from Iteration 7 (task.md), also locally with the same script. The Util
+  extension is added to the global cache by the script before the build (wix extension add -g).
 
   Every component has a fixed GUID. Automatic GUIDs (Guid="*") are not used: WiX refuses them for a component whose
   KeyPath is a directory (the CreateFolder component, WIX0230), and fixed GUIDs keep the component identities stable.
@@ -51,6 +52,7 @@
       <ComponentGroupRef Id="DataFiles" />
       <ComponentGroupRef Id="Licences" />
       <ComponentRef Id="BrokerRunKey" />
+      <ComponentRef Id="InstallFolderAcl" />
     </Feature>
 
     <StandardDirectory Id="ProgramFiles64Folder">

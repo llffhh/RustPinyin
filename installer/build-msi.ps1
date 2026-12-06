@@ -48,7 +48,12 @@ if ($LASTEXITCODE -ne 0) { throw 'dotnet tool restore failed.' }
 if ($LASTEXITCODE -ne 0) { Write-Warning 'WiX EULA acceptance returned a non-zero exit code; continuing.' }
 
 # The Util extension (the Wix4UtilCA_X64 binary used by the custom actions) is pinned to the
-# same version as the toolset. It is fetched from NuGet by the build; it is not a separate install.
+# same version as the toolset. WiX 4 and later resolve `-ext Name/version` only from the global extension
+# cache, so the extension is added there first. `extension add` is idempotent: it succeeds at once when the
+# package is already cached (a developer PC) and downloads it from NuGet otherwise (CI).
+& dotnet tool run wix -- extension add -g "WixToolset.Util.wixext/7.0.1"
+if ($LASTEXITCODE -ne 0) { throw 'wix extension add failed for WixToolset.Util.wixext/7.0.1.' }
+
 & dotnet tool run wix -- build -arch x64 `
     -ext "WixToolset.Util.wixext/7.0.1" `
     -d "Version=$version" -d "BinDir=$binDir" -d "DataDir=$dataDir" -d "RepoDir=$root" `

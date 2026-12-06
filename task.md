@@ -452,6 +452,71 @@
 
 **Files created:** none. **Files modified:** `installer/RustPinyin.wxs`, `installer/build-msi.ps1`, `task.md` (this block only). **Files deleted:** `coder_feedback.md` (the Auditor's rejection file, deleted once its single blocking item was resolved, as the Coder rules require).
 
+### Iteration 7 — 2026-12-06 12:05
+**Triggered by:** the orchestrator, invocation 7 (no `coder_feedback.md` existed). It followed CI failure WIX0144 on PR #1 (`wix.exe : error WIX0144: The extension 'WixToolset.Util.wixext/7.0.1' could not be found`). The user approved this round past the rejection limit, accepted the WiX 7 OSMF EULA for this non-commercial open-source project, and asked for a local MSI build with the same script CI runs. Checkpoint `af2a45f` (recorded in Coder checkpoints). Unlike Iterations 5 and 6, WiX ran on this PC, so every item below was checked by building and reading the MSI tables.
+
+**Environment:** .NET SDK 11.0.100 at `C:\Program Files\dotnet\dotnet.exe` (put on PATH for the session). WiX 7.0.1 restored by `dotnet tool restore`. Runtimes: Microsoft.NETCore.App 10.0.12 and 11.0.0. The WiX tool targets `net8.0` with `rollForward: Major` (read from the NuGet package `wix/7.0.1` runtimeconfig), so it runs on the .NET 8 or 10 runtime that `sdlc-ci.yml` installs. No network was used.
+
+**Commands and output summary (all run from the worktree root):**
+1. `dotnet tool restore` → `Tool 'wix' (version '7.0.1') was restored`, `Restore was successful.`
+2. `dotnet tool run wix -- --version` → `7.0.1+642f1a0`.
+3. `dotnet tool run wix -- eula accept wix7` → exit 0, no output.
+4. `dotnet tool run wix -- extension add -g WixToolset.Util.wixext/7.0.1` → exit 0 (already in the global cache, so idempotent). `dotnet tool run wix -- extension list -g` → `WixToolset.Util.wixext 7.0.1`.
+5. `cargo build --release --workspace` → `Finished release profile` (no rebuild needed; cached).
+6. `cargo run --release -p rpy-dictc -- rime --dict data/sources/rime-luna-pinyin/luna_pinyin.dict.yaml --essay data/sources/rime-essay/essay.txt --out target/rpy-data/system.rpylex --source "rime-luna-pinyin@84685a7 + rime-essay@d95eeae"` → `wrote 278913 entries to target/rpy-data/system.rpylex; skipped 44 dict lines with a syllable outside the inventory; dropped 193065 essay-only words whose reading is not settled`. Exit 0. (The skip and drop counts are the converter's documented behaviour; they were not changed.)
+7. `cargo run --release -p rpy-dictc -- opencc --phrases data/sources/opencc/STPhrases.txt --chars data/sources/opencc/STCharacters.txt --out target/rpy-data/s2t.rpyconv --source "OpenCC@f850085"` → `wrote 49285 phrases and 4012 characters to target/rpy-data/s2t.rpyconv`. Exit 0.
+8. `powershell.exe -NoProfile -ExecutionPolicy Bypass -File installer\build-msi.ps1` (Windows PowerShell 5.1; `pwsh` is not installed here):
+   - Run 1: the `wix extension add` step passed, the EULA step passed, and `wix build` failed with `RustPinyin.wxs(64) : error WIX0267: Found orphaned Component 'InstallFolderAcl'`. Fixed (item 2 below).
+   - Run 2: `No signing certificate configured: the MSI stays unsigned (C-88).` / `Built ...\target\installer\RustPinyin-0.1.0-x64.msi`. Exit 0, no WiX warnings.
+   - Run 3 (final, same script, used for the hash below): same output, exit 0. This confirms the extension and EULA steps are idempotent.
+9. `dotnet tool run wix -- msi decompile -o <scratchpad>\decompiled.wxs target\installer\RustPinyin-0.1.0-x64.msi` → exit 0; 108 lines.
+10. Read-only inspection with the `WindowsInstaller.Installer` COM object, `OpenDatabase(path, 0)` (read-only mode, nothing installed).
+
+**Result:**
+- MSI: `target\installer\RustPinyin-0.1.0-x64.msi`, **8,933,376 bytes**, **SHA-256 `4f74125a408199b57d96297557bfbb9522dd209dcd4feb355adfa190889d6aa1`** (final build; `RustPinyin-0.1.0-x64.msi.sha256` contains the same hash and name). The `.wixpdb` is also in `target\installer` and is not part of the CI upload.
+- The MSI is not signed (C-88). It was not installed on this machine.
+
+**Changes this iteration:**
+1. **`installer/build-msi.ps1` (CI fix).** Added `dotnet tool run wix -- extension add -g "WixToolset.Util.wixext/7.0.1"` before `wix build`, with a `throw` on a non-zero exit. The comment explains that WiX 4+ resolves `-ext Name/version` only from the global cache. The EULA step is unchanged (`wix eula accept wix7`; a failure is still a warning). The `--` separator works as written: `dotnet tool run` consumes it (`dotnet tool run wix --version` and `dotnet tool run wix -- --version` both print the version, and `dotnet tool run wix -- build --help` shows the build help). It was kept, not changed.
+2. **`installer/RustPinyin.wxs` (WIX0267).** `InstallFolderAcl` had no parent feature. Added `<ComponentRef Id="InstallFolderAcl" />` to `Feature Id="Main"`. No other source change except the header comment at the top, which said the MSI was not built offline; it now says it is built by CI and locally with the same script. The SDDL, the install layout and every GUID are unchanged.
+3. **`.github/workflows/sdlc-ci.yml`: not changed.** The extension step lives in `build-msi.ps1`, which the `installer` job already runs, so the job needs no new step. The `.NET` setup (8.0.x and 10.0.x) covers the runtime WiX needs. No action SHA was touched.
+4. **No Rust changed.** `cargo fmt --all --check` → exit 0. `cargo clippy --workspace --all-targets -- -D warnings` → exit 0, no warnings. The unit and acceptance suites were not rerun, because no Rust changed and the instruction was to rerun them only if Rust changed. The smoke suite was not run.
+5. **Files created:** none in the repository. Scratchpad only: the build logs, `inspect-msi.ps1` (a read-only COM inspection script), `msi-tables.txt` and `decompiled.wxs`. **Files deleted:** none. **Files modified:** `installer/build-msi.ps1`, `installer/RustPinyin.wxs`, `task.md` (this block only).
+
+**MSI tables and structure (read-only, from the COM inspection and the decompile):**
+- **LockPermissionsEx.** `MsiLockPermissionsEx` has one row: `LockObject` `INSTALLFOLDER`, `Table` `CreateFolder`, component `InstallFolderAcl`, and the SDDL `D:(A;OICI;GRGX;;;S-1-15-2-1)(A;OICI;GRGX;;;S-1-15-2-2)(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464)`. This is the string in the `.wxs`. The TrustedInstaller SID was checked on this PC with a local `NTAccount.Translate` (no network): `NT SERVICE\TrustedInstaller` = `S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464`. That closes the Iteration 5 and 6 "from memory" flag for the TrustedInstaller SID. The AppContainer SIDs `S-1-15-2-1` and `S-1-15-2-2` are the documented well-known values and were not translated.
+- **Custom actions (type bits from the CustomAction table):**
+  - `SetRegisterTip` (type 51, property set) → `RegisterTip` = `"[System64Folder]regsvr32.exe" /s "[TipVersionFolder]rpy_tip.dll"`. `RegisterTip` (type 3073: DLL in Binary, deferred, no impersonate, Return check) → `Wix4UtilCA_X64` / `WixQuietExec64`.
+  - `SetUnregisterTip` → `UnregisterTip` = `"[System64Folder]regsvr32.exe" /s /u "[TipVersionFolder]rpy_tip.dll"`. `UnregisterTip` (type 3137: deferred, no impersonate, Return ignore).
+  - `SetEnableIme` → `EnableIme` = `"[INSTALLFOLDER]rpy-ctl.exe" enable`. `EnableIme` (type 1089: deferred, impersonation allowed, which is the default bit, Return ignore).
+- **InstallExecuteSequence.** `SetUnregisterTip` 3498 → `UnregisterTip` 3499 (condition `REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE`) → `RemoveFiles` 3500. `SetRegisterTip` 4001 → `RegisterTip` 4002 (condition `NOT REMOVE`), after `InstallFiles` 4000 and before `InstallFinalize` 6600. `SetEnableIme` 4003 → `EnableIme` 4004 (condition `NOT REMOVE AND ENABLE_FOR_USER = 1`). `RemoveExistingProducts` is at 1501, after `InstallInitialize` 1500.
+- **Run key.** `BrokerRunKey`: HKLM, `Software\Microsoft\Windows\CurrentVersion\Run`, name `RustPinyinBroker`, value `"[INSTALLFOLDER]rpy-broker.exe"` (quoted), KeyPath.
+- **Licence files (all present, in `FeatureComponents` of `Main`).** `licenses\LICENSE-MIT`, `licenses\LICENSE-APACHE`, `licenses\NOTICE`, `licenses\GPL-3.0.txt`, `licenses\rime\LICENSE-LGPL-3.0`, `licenses\opencc\LICENSE-APACHE-2.0`, plus the Rime sources `licenses\rime\luna_pinyin.dict.yaml`, `licenses\rime\essay.txt` and `licenses\rime\SOURCES.toml`.
+- **Versioned TIP folder.** `TipVersionFolder` = `bin\0.1.0`, so `rpy_tip.dll` (2,756,608 bytes) is installed at `INSTALLFOLDER\bin\0.1.0\rpy_tip.dll` (C-87).
+- **Other files.** `rpy-broker.exe` (2,534,400 bytes) and `rpy-ctl.exe` (2,340,864 bytes) in `INSTALLFOLDER`; `data\system.rpylex` (8,214,250 bytes) and `data\s2t.rpyconv` (1,192,709 bytes). The `Binary` table holds `Wix4UtilCA_X64`. The `LaunchCondition` rows are `VersionNT64 AND WindowsBuild >= 22000` and the downgrade check. The `Upgrade` table has the `UpgradeCode` `{88C338F3-1FAF-4733-BD88-34636F91EAF2}`.
+
+**Deviations from plan:** none in the design. The `ProductCode` is generated for each build (WiX default `Package Id="*"`; this build is `{4670AB5A-8114-468B-A870-3E7B51294235}`, the earlier local build `{18D5A46F-E55F-44E0-86C4-804AAEBFA0BB}`). That is normal for a MajorUpgrade package, which is keyed on the `UpgradeCode`. It also means the MSI bytes and the SHA-256 change on every build, so the release SHA is only meaningful for the build that is uploaded. I did not pin the ProductCode, because the design does not specify it and pinning would be a product decision.
+
+**Assumptions made:**
+- The decompile reports `MajorUpgrade Schedule="afterInstallFinalize"`, but the source says `afterInstallInitialize`. The MSI table is the authority: `RemoveExistingProducts` is at sequence 1501 (after `InstallInitialize`), which is what `afterInstallInitialize` produces. I read the decompile label as a decompiler quirk.
+- The `WindowsInstaller` COM inspection, the decompile and the Windows PowerShell 5.1 run are enough to show the tables. They do not show runtime behaviour.
+
+**Could not verify without installing (not done, as instructed):**
+- That `regsvr32` registration and unregistration run successfully, and that the COM registration points to `bin\0.1.0\rpy_tip.dll`.
+- That `EnableIme` runs as the installing user and that `rpy-ctl enable` succeeds there. The `Impersonate` default is set in the table, but the runtime behaviour is not checked.
+- That `InstallFolderAcl` is applied to `INSTALLFOLDER` at install time, and that the files inherit it (`icacls` after install). That also covers the merge-or-replace question from Iteration 5.
+- The upgrade path (`RemoveExistingProducts`, `UnregisterTip` being skipped on upgrade, the old DLL folder removal, C-87) and uninstall (C-86).
+- The package in a Windows 11 VM with a non-admin AppContainer host.
+- The `pwsh` (PowerShell 7) run used by the CI runner. Only Windows PowerShell 5.1 was run here.
+
+**Flagged for Auditor:**
+1. `installer/build-msi.ps1` now runs `extension add -g` on every build. On this PC it is a no-op. On CI it downloads the Util extension from NuGet, so the CI job needs network access to NuGet. That is already true for `dotnet tool restore`.
+2. The `ProductCode` changes on each build (see Deviations). The SHA-256 is per build.
+3. The `.wixpdb` is written to `target\installer` beside the MSI. The CI upload (`target/installer/*.msi` and `*.msi.sha256`) does not include it.
+4. The `EULA` step only warns on failure. The `extension add` and `wix build` steps throw.
+
+**Confidence that the CI `installer` job now passes:** high for the WiX steps, because the same script ran here to a complete build with the same WiX version and the same extension version. The CI-only differences are the PowerShell version (7 on the runner, 5.1 here), the NuGet download for the extension, and the EULA acceptance on a fresh profile.
+
 ## Coder checkpoints after the history rewrite
 - **Checkpoint SHA:** `701251b` — 2026-12-06 — invocation 5 — rejected by CI on PR #1 (rejection 2 of 3): installer job, `wix build` error WIX0230 at installer/RustPinyin.wxs:45
 - **Checkpoint SHA:** `03b7494` — 2026-12-06 — invocation 6 — rejected by Auditor (rejection 3 of 3; last full round): util:PermissionEx has no Sddl attribute
