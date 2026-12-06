@@ -517,10 +517,54 @@
 
 **Confidence that the CI `installer` job now passes:** high for the WiX steps, because the same script ran here to a complete build with the same WiX version and the same extension version. The CI-only differences are the PowerShell version (7 on the runner, 5.1 here), the NuGet download for the extension, and the EULA acceptance on a fresh profile.
 
+### Iteration 8 — 2026-12-06 12:30
+**Triggered by:** `coder_feedback.md` from the Auditor (re-check of invocation 7, checkpoint `af2a45f`; verdict FAIL, one blocking finding). Checkpoint `de36820` is recorded in Coder checkpoints. The user approved round 8 past the rejection limit ("Approve round 8"), and asked to stay with WiX.
+
+**Resolution of the blocking finding (C-84, E-28):** `msiexec` reports `WindowsBuild` = 9600 on Windows 10 and 11, so `WindowsBuild >= 22000` was always false. The Auditor's probe (`probe.log`, Iteration 7 feedback) shows this.
+1. **`installer/RustPinyin.wxs`: the build number comes from the registry.** A `Property Id="RPY_OSBUILD" Secure="yes"` holds a `RegistrySearch` (`RPY_OSBUILD_Search`): `Root="HKLM"`, `Key="SOFTWARE\Microsoft\Windows NT\CurrentVersion"`, `Name="CurrentBuildNumber"`, `Type="raw"`, `Bitness="always64"`. The raw REG_SZ value is a string.
+2. **The launch condition is `VersionNT64 AND RPY_OSBUILD >= 22000`.** The literal 22000, `VersionNT64` and the E-28 message are kept. The smoke test (`smoke.rs:549`) still finds "22000" and "VersionNT64" in the LaunchCondition table.
+3. **Numeric comparison (checked by probe, not assumed).** The string `"9600"` is false against 22000, so the comparison is numeric and not lexical. Windows Installer compares it as a number here.
+4. **Advisory (optional, done):** `ENABLE_FOR_USER` is `Secure="yes"`. The SecureCustomProperties row is now `ENABLE_FOR_USER;RPY_OSBUILD;WIX_DOWNGRADE_DETECTED;WIX_UPGRADE_DETECTED`.
+
+**Build (`installer/build-msi.ps1`, WiX 7.0.1, run from the worktree with `C:\Program Files\dotnet` first on PATH):** exit 0, no warnings or errors in the log (0 matches for warning/error). Built `target\installer\RustPinyin-0.1.0-x64.msi`, 8,933,376 bytes. The MSI was built twice: once before a comment-only edit, and once more from the final source. The final MSI is the one reported.
+- Tables (read-only COM `OpenDatabase`, nothing installed): `AppSearch` row `RPY_OSBUILD | RPY_OSBUILD_Search` (sequence 50 in `InstallExecuteSequence` and `InstallUISequence`). `LaunchConditions` is at sequence 100 in both. `RegLocator`: `RPY_OSBUILD_Search | 2 | SOFTWARE\Microsoft\Windows NT\CurrentVersion | CurrentBuildNumber | 18` (2 = HKLM, 18 = raw value with the 64-bit flag). `LaunchCondition`: `VersionNT64 AND RPY_OSBUILD >= 22000`, with the E-28 message.
+
+**Probe evidence (throwaway MSIs in `C:\Users\hebe1\AppData\Local\Temp\claude\s\617783499962\scratchpad\probe8\`; nothing installed; the real RustPinyin MSI was never run):**
+- Probe design. The LaunchCondition table is stored sorted by condition text, so a stopper row `0` always fires first and hides the real condition. Two rows were therefore used, A = the real condition and B = `NOT (VersionNT64 AND RPY_OSBUILD >= 22000)`. Exactly one of them fails whatever the order. A failing means the condition is false, and B failing means it is true. The first two probe attempts, with a `0` stopper, were discarded for this reason.
+- `probe_real.msi` (same RegistrySearch as the real package) under `msiexec /i ... /qn /l*v`, log `v2_real.log`: `AppSearch` logs `PROPERTY CHANGE: Adding RPY_OSBUILD property. Its value is '26300'`. The log then shows `PROBE RESULT: real condition TRUE (row B), LaunchConditions passed, stopping deliberately. RPY_OSBUILD=26300 VersionNT64=603 WindowsBuild=9600` and `Action ended ... LaunchConditions. Return value 3`. Result: the condition is TRUE on this PC (Windows 11 build 26300). `msiexec` returned 1603, which is the expected result of the deliberate stop.
+- `probe_fake.msi` (same condition; `RPY_OSBUILD` given on the command line, no RegistrySearch), logs `v2_fake_<value>.log`:
+  - 19045: row A FALSE (`PROBE RESULT: real condition FALSE (row A)`), LaunchConditions return 3.
+  - 9600: FALSE (a lexical comparison would give TRUE).
+  - 21999: FALSE.
+  - 22000: TRUE (row B).
+- Probe product check (`check-products.ps1`, COM `ProductInfo` and the Uninstall keys in HKLM, WOW6432Node and HKCU): NONE. No probe product and no RustPinyin product is registered.
+
+**Verification:**
+- `cargo fmt --all --check`: exit 0.
+- `cargo clippy --workspace --all-targets --offline -- -D warnings`: exit 0, no warnings.
+- No Rust was changed, so the unit and acceptance suites were not rerun. `tests/acceptance` is unchanged (`git status` shows only `installer/RustPinyin.wxs`, `task.md` and the deleted `coder_feedback.md`).
+- MSI SHA-256 (`certutil -hashfile`, same as `RustPinyin-0.1.0-x64.msi.sha256`): `9c4fe8bc9f4f418ce73198855f5deffe4347e66ed4333caf2ca092ec7b88333a`.
+
+**Assumptions made:**
+- The Windows Installer rule for comparing a string with an integer literal is numeric when both sides are integers. The probes confirm it for the values tested (19045, 9600, 21999, 22000, 26300).
+- The `NOT (...)` complement row is an accurate stand-in for the real condition's truth value. Row A is the real condition verbatim.
+
+**Deviations from plan:**
+- No probe stopper with a fixed row order (see the probe design above). The first two probe builds were not used as evidence.
+
+**Flagged for Auditor:**
+1. The probes test the same expression as the real package, but not a real Windows 10 host. The Windows 10 and 11 build numbers are 19045 (Windows 10 22H2) and 22000 and above (Windows 11). Only the build 26300 read was taken from this PC. The fake values stand in for Windows 10.
+2. The MSI bytes and SHA-256 change on every build (per-build ProductCode, Iteration 7). The SHA above is for the MSI built at 12:24 from the final source.
+3. The real MSI was not run, and nothing was installed. Installing it on a Windows 10 or 11 VM is still a Phase 4 check.
+4. `coder_feedback.md` existed before this invocation and names itself, so deleting it is allowed. It is deleted at the end of this round.
+
+**Files created:** none in the repository. Scratchpad only: the probe WXS and MSI files, the logs, `run-probe.ps1`, `inspect8*.ps1`, `check-products.ps1`. **Files modified:** `installer/RustPinyin.wxs`, `task.md` (this block only). **Files deleted:** `coder_feedback.md` (the Auditor's feedback file, deleted once resolved).
+
 ## Coder checkpoints after the history rewrite
 - **Checkpoint SHA:** `701251b` — 2026-12-06 — invocation 5 — rejected by CI on PR #1 (rejection 2 of 3): installer job, `wix build` error WIX0230 at installer/RustPinyin.wxs:45
 - **Checkpoint SHA:** `03b7494` — 2026-12-06 — invocation 6 — rejected by Auditor (rejection 3 of 3; last full round): util:PermissionEx has no Sddl attribute
 - **Checkpoint SHA:** `e4e9393` — 2026-12-06 — invocation 7 — rejected by CI on PR #1 (WIX0144: Util extension not found) — round 7 approved by the user past the rejection limit, who chose "Install .NET SDK here" (installed .NET SDK 11.0.100, the user asked for the latest) and accepted the WiX v7 OSMF EULA for this non-commercial open-source project ("use the option 1 first, If I need, I will switch to Inno setup"). The Util extension 7.0.1 is pre-cached locally.
+- **Checkpoint SHA:** `de36820` — 2026-12-06 — invocation 8 — rejected by Auditor (the LaunchCondition is always false under msiexec) — round 8 approved by the user ("Approve round 8", then "OK"; stay with WiX, no Inno Setup)
 
 ## History rewrite (orchestrator, 2026-12-06)
 Before the first push, the author/committer email on every commit was changed to the GitHub noreply address (user's choice). Trees are unchanged; SHAs recorded above refer to the pre-rewrite commits. Map (old → new):

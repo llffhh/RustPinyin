@@ -34,8 +34,18 @@
            InstallerVersion="500" Compressed="yes" Language="2052">
     <SummaryInformation Description="RustPinyin: Windows 11 full-pinyin input method (M1)" />
 
+    <!-- C-84: the build number is read from the registry, 64-bit view, as a raw REG_SZ value. The Installer's own
+         WindowsBuild property is not used: msiexec's manifest caps the reported version at Windows 8.1, so it reports
+         9600 on Windows 10 and 11. RPY_OSBUILD is set by the AppSearch action (sequence 50), before LaunchConditions
+         (sequence 100). The string is compared numerically with the literal 22000 (probe MSIs, task.md Iteration 8:
+         9600 and 21999 are false, 22000 is true). -->
+    <Property Id="RPY_OSBUILD" Secure="yes">
+      <RegistrySearch Id="RPY_OSBUILD_Search" Root="HKLM" Key="SOFTWARE\Microsoft\Windows NT\CurrentVersion"
+                      Name="CurrentBuildNumber" Type="raw" Bitness="always64" />
+    </Property>
+
     <!-- C-84: Windows 11 build 22000 or later, 64-bit only (E-28). -->
-    <Launch Condition="VersionNT64 AND WindowsBuild &gt;= 22000"
+    <Launch Condition="VersionNT64 AND RPY_OSBUILD &gt;= 22000"
             Message="RustPinyin needs 64-bit Windows 11 (build 22000 or later). Install refused (E-28)." />
 
     <MediaTemplate EmbedCab="yes" />
@@ -44,7 +54,7 @@
     <MajorUpgrade DowngradeErrorMessage="A newer version of RustPinyin is already installed."
                   Schedule="afterInstallInitialize" />
 
-    <Property Id="ENABLE_FOR_USER" Value="1" />
+    <Property Id="ENABLE_FOR_USER" Value="1" Secure="yes" />
 
     <Feature Id="Main" Title="RustPinyin" Level="1" Description="The input method, the broker and the console tool">
       <ComponentGroupRef Id="TipDll" />
