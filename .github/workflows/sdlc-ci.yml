@@ -101,6 +101,10 @@ jobs:
           mkdir -p target/rpy-data
           cargo run --release -p rpy-dictc -- rime --dict data/sources/rime-luna-pinyin/luna_pinyin.dict.yaml --essay data/sources/rime-essay/essay.txt --out target/rpy-data/system.rpylex --source "rime-luna-pinyin@84685a7 + rime-essay@d95eeae"
           cargo run --release -p rpy-dictc -- opencc --phrases data/sources/opencc/STPhrases.txt --chars data/sources/opencc/STCharacters.txt --out target/rpy-data/s2t.rpyconv --source "OpenCC@f850085"
+      # The INV-11/INV-17 isolation tests run `cargo tree --target all --offline`, which needs every
+      # locked crate for every target in the cache, not just the ones the Windows build downloaded.
+      - name: Fetch all locked crates (all targets)
+        run: cargo fetch --locked
       - name: Acceptance tests (debug)
         run: cargo test -p rpy-acceptance
       - name: Acceptance tests (release, real data)
