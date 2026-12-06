@@ -380,3 +380,16 @@
 **Files modified:** `crates/rpy-tip/src/input_scope.rs`, `crates/rpy-tip/src/service.rs`, `crates/rpy-tip/src/window.rs`, `crates/rpy-tip/src/broker_link.rs`, `crates/rpy-broker/src/section.rs`, `crates/rpy-broker/src/service.rs`, `crates/rpy-broker/src/service_tests.rs`, `crates/rpy-broker/src/rules.rs`, `crates/rpy-broker/src/server.rs`, `crates/rpy-core/src/ipc.rs`, `crates/rpy-ctl/src/main.rs`, `task.md`. Formatting changes from `cargo fmt --all` are inside these files only.
 
 **Files deleted:** `coder_feedback.md` (the Auditor's rejection file, deleted once its blocking items 1 to 8 were resolved, as the Coder rules require. The Recommended DPI item is recorded above as not done).
+
+## History rewrite (orchestrator, 2026-12-06)
+Before the first push, the author/committer email on every commit was changed to the GitHub noreply address (user's choice). Trees are unchanged; SHAs recorded above refer to the pre-rewrite commits. Map (old → new):
+- a8927d9 → 6459127 (Phase 1.5 baseline)
+- bf94da6 → 9409dc0 (baseline SHA record; `main` starts here)
+- efea4ca → 3a4b55c (checkpoint, invocation 1)
+- ccfb990 → 96e5e55 (re-baseline, defects A/B)
+- 0f6d680 → 3a29741 (checkpoint, invocation 2)
+- 61d5ba9 → ed7583e (round 2 + revision 4)
+- cbf1144 → c90beb2 (re-baseline, revision 4); current acceptance baseline
+- b8e5b03 → a2650c9 (checkpoint, invocation 3)
+- 4550518 → d84aa84 (checkpoint, invocation 4)
+- 4c817c5 → 4f296cd (round 4, Phase 3 re-audit PASS)
