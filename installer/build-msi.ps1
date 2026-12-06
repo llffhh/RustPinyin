@@ -47,7 +47,7 @@ if ($LASTEXITCODE -ne 0) { throw 'dotnet tool restore failed.' }
 & dotnet tool run wix -- eula accept wix7
 if ($LASTEXITCODE -ne 0) { Write-Warning 'WiX EULA acceptance returned a non-zero exit code; continuing.' }
 
-# The Util extension (util:PermissionEx, and the Wix4UtilCA_X64 binary used by the custom actions) is pinned to the
+# The Util extension (the Wix4UtilCA_X64 binary used by the custom actions) is pinned to the
 # same version as the toolset. It is fetched from NuGet by the build; it is not a separate install.
 & dotnet tool run wix -- build -arch x64 `
     -ext "WixToolset.Util.wixext/7.0.1" `

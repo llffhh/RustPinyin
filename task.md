@@ -422,8 +422,39 @@
 
 **Files created:** none. **Files modified:** `installer/RustPinyin.wxs`, `installer/build-msi.ps1`, `task.md` (this block only). **Files deleted:** none.
 
+### Iteration 6 — 2026-12-06 10:47
+**Triggered by:** `coder_feedback.md` from the Auditor (rejection 3 of 3, the last full round; checkpoint `03b7494`, recorded in Coder checkpoints). The single blocking item is resolved. The non-blocking item (the OpenCC NOTICE wording) needs no action this round and was not touched. No NOTICE file was created.
+
+**Resolution of each feedback item:**
+1. **Blocking, `installer/RustPinyin.wxs`: `util:PermissionEx` has no `Sddl` attribute (fixed).** The element in `InstallFolderAcl`/`CreateFolder` is now the core `<PermissionEx Sddl="...">` in the default `http://wixtoolset.org/schemas/v4/wxs` namespace. It writes the `MsiLockPermissionsEx` table (Windows Installer 5.0; the package already has `InstallerVersion="500"`). It has no `Id`, because WiX did not ask for one. The SDDL string is unchanged: a grep for the full string finds exactly one match, and the string is byte-identical to the Iteration 5 value.
+2. **`xmlns:util` (fixed).** It had no other use: the only `util:` element was the one replaced. The `Wix4UtilCA_X64` references are `BinaryRef` strings, not namespace uses, so the namespace declaration is removed. The root element is `<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">`.
+3. **`-ext "WixToolset.Util.wixext/7.0.1"` (kept).** `installer/build-msi.ps1` line 53 is unchanged. The extension is still needed for the `Wix4UtilCA_X64` binary used by `RegisterTip`, `UnregisterTip` and `EnableIme`.
+4. **Comments (fixed).** `RustPinyin.wxs` line 5 no longer says the Util extension provides PermissionEx. The C-85 comment above `InstallFolderAcl` now says that the core `PermissionEx` takes the SDDL and that Windows Installer writes it to `MsiLockPermissionsEx`. `build-msi.ps1` line 50 no longer names `util:PermissionEx`. The SDDL meaning (C-85) is unchanged, and the new sentence is a comment only.
+5. **Iteration 6 block (this block) and deletion of `coder_feedback.md`.** The feedback file was deleted once its blocking item was resolved. It existed before this invocation and it names itself, so the deletion is allowed. It is recorded here as required.
+
+**Deviations from plan:** none. The only addition beyond the feedback list is the one-sentence comment in the C-85 block, which the feedback asked for under item 3 ("the header comments ... so they no longer say the extension provides PermissionEx" and "the ACE is written by Windows Installer's `MsiLockPermissionsEx`").
+
+**Verification:**
+- The `.wxs` is well-formed XML. It was parsed with the .NET `XmlDocument` (`[xml]`). The root is `Wix` in the `http://wixtoolset.org/schemas/v4/wxs` namespace, and the document contains one `PermissionEx` element.
+- `git status` shows only `installer/RustPinyin.wxs`, `installer/build-msi.ps1` and `task.md` changed, plus the deleted `coder_feedback.md`. No `*.rs`, `*.toml` or `Cargo.lock` file changed, and nothing under `tests/acceptance/` or `.github/` changed.
+- `cargo fmt --all -- --check`: exit 0.
+- `cargo clippy --workspace --all-targets --offline -- -D warnings`: exit 0, no warnings. No Rust was changed, so the unit and acceptance suites were not rerun.
+- WiX was not run. No WiX toolchain is available offline, and the MSI is built in CI only (B.8, revision 4).
+
+**Assumptions made:**
+- The core `PermissionEx` element is a valid child of `CreateFolder` in the WiX 7.0.1 v4 schema. I believe it is (the core `CreateFolder` takes `Permission` and `PermissionEx` children), but I could not check the schema offline.
+- A `PermissionEx` with no `Id` is valid, because the feedback said to add an `Id` only if WiX asks for one.
+
+**Flagged for Auditor:**
+1. **The core `PermissionEx` under `CreateFolder` is not yet built.** If the next `installer` job fails on this element, the first thing to check is the parent element, `CreateFolder`, and the namespace of `PermissionEx`. The change itself is small: one element name and one namespace prefix.
+2. **The Iteration 5 notes still say `util:PermissionEx`.** They are the audit trail and stay as written. This block supersedes them for the element.
+3. **Unchanged open items from Iteration 5.** The TrustedInstaller SID in the SDDL is still written from memory and could not be checked offline. Whether `MsiLockPermissionsEx` merges or replaces the DACL at install time is a runtime question. The explicit SY, BA and TrustedInstaller ACEs make both cases give the C-85 result.
+
+**Files created:** none. **Files modified:** `installer/RustPinyin.wxs`, `installer/build-msi.ps1`, `task.md` (this block only). **Files deleted:** `coder_feedback.md` (the Auditor's rejection file, deleted once its single blocking item was resolved, as the Coder rules require).
+
 ## Coder checkpoints after the history rewrite
 - **Checkpoint SHA:** `701251b` — 2026-12-06 — invocation 5 — rejected by CI on PR #1 (rejection 2 of 3): installer job, `wix build` error WIX0230 at installer/RustPinyin.wxs:45
+- **Checkpoint SHA:** `03b7494` — 2026-12-06 — invocation 6 — rejected by Auditor (rejection 3 of 3; last full round): util:PermissionEx has no Sddl attribute
 
 ## History rewrite (orchestrator, 2026-12-06)
 Before the first push, the author/committer email on every commit was changed to the GitHub noreply address (user's choice). Trees are unchanged; SHAs recorded above refer to the pre-rewrite commits. Map (old → new):
