@@ -5,7 +5,7 @@
 # Signing (C-88) is optional: it runs only when RPY_SIGN_CERT_THUMBPRINT is set (a CI secret, never in the session).
 
 $ErrorActionPreference = 'Stop'
-$root = Resolve-Path (Join-Path $PSScriptRoot '..')
+$root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 Set-Location $root
 
 $cargoToml = Get-Content (Join-Path $root 'Cargo.toml') -Raw
@@ -47,7 +47,10 @@ if ($LASTEXITCODE -ne 0) { throw 'dotnet tool restore failed.' }
 & dotnet tool run wix -- eula accept wix7
 if ($LASTEXITCODE -ne 0) { Write-Warning 'WiX EULA acceptance returned a non-zero exit code; continuing.' }
 
+# The Util extension (util:PermissionEx, and the Wix4UtilCA_X64 binary used by the custom actions) is pinned to the
+# same version as the toolset. It is fetched from NuGet by the build; it is not a separate install.
 & dotnet tool run wix -- build -arch x64 `
+    -ext "WixToolset.Util.wixext/7.0.1" `
     -d "Version=$version" -d "BinDir=$binDir" -d "DataDir=$dataDir" -d "RepoDir=$root" `
     -o $msi (Join-Path $root 'installer\RustPinyin.wxs')
 if ($LASTEXITCODE -ne 0) { throw 'wix build failed.' }

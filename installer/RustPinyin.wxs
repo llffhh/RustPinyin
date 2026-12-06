@@ -1,8 +1,12 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!--
   RustPinyin M1 per-machine MSI (design.md A.8, B.4, B.6, B.8; C-84 to C-88, E-28).
-  Built by installer\build-msi.ps1 with the WiX toolset pinned in .config\dotnet-tools.json (7.0.1). Not built in
-  the offline Coder environment; see the Coder Notes of the iteration that wrote it.
+  Built by installer\build-msi.ps1 with the WiX toolset pinned in .config\dotnet-tools.json (7.0.1) and the
+  WiX Util extension (WixToolset.Util.wixext/7.0.1, for util:PermissionEx and the Wix4UtilCA_X64 binary).
+  Not built in the offline Coder environment; see the Coder Notes of Iteration 5 (task.md).
+
+  Every component has a fixed GUID. Automatic GUIDs (Guid="*") are not used: WiX refuses them for a component whose
+  KeyPath is a directory (the CreateFolder component, WIX0230), and fixed GUIDs keep the component identities stable.
 
   Variables (passed by build-msi.ps1):
     Version    the product version (x.y.z), also the name of the versioned DLL folder (C-87)
@@ -10,9 +14,19 @@
     DataDir    the directory with system.rpylex and s2t.rpyconv (target\rpy-data)
     RepoDir    the repository root (licence texts and the vendored source files)
 -->
-<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
   <?ifndef Version?>
   <?error Version must be given by build-msi.ps1?>
+  <?endif?>
+  <?ifndef BinDir?>
+  <?error BinDir must be given by build-msi.ps1?>
+  <?endif?>
+  <?ifndef DataDir?>
+  <?error DataDir must be given by build-msi.ps1?>
+  <?endif?>
+  <?ifndef RepoDir?>
+  <?error RepoDir must be given by build-msi.ps1?>
   <?endif?>
 
   <Package Name="RustPinyin" Manufacturer="RustPinyin contributors" Version="$(var.Version)"
@@ -27,7 +41,8 @@
     <MediaTemplate EmbedCab="yes" />
 
     <!-- C-87: a newer version replaces this one; the DLL folder is versioned, so running hosts keep the old DLL. -->
-    <MajorUpgrade DowngradeErrorMessage="A newer version of RustPinyin is already installed." Schedule="afterInstallInitialize" />
+    <MajorUpgrade DowngradeErrorMessage="A newer version of RustPinyin is already installed."
+                  Schedule="afterInstallInitialize" />
 
     <Property Id="ENABLE_FOR_USER" Value="1" />
 
@@ -41,11 +56,13 @@
 
     <StandardDirectory Id="ProgramFiles64Folder">
       <Directory Id="INSTALLFOLDER" Name="RustPinyin">
-        <!-- C-85: Read and Execute for the AppContainer SIDs; only administrators and SYSTEM can write. -->
-        <Component Id="InstallFolderAcl" Guid="*">
+        <!-- C-85: Read and Execute for the AppContainer SIDs; Administrators, SYSTEM and TrustedInstaller can write.
+             The SDDL is not protected (no P flag), so the inherited ACEs of Program Files still apply. The explicit
+             Full Control ACEs for SY, BA and TrustedInstaller repeat what is inherited, so the result is the same
+             whether Windows Installer merges the entries or replaces the DACL. OICI: inherited by files and folders. -->
+        <Component Id="InstallFolderAcl" Guid="9999210B-ACEC-49FE-8E1A-A3A970B5C1AC">
           <CreateFolder>
-            <Permission User="S-1-15-2-1" GenericRead="yes" GenericExecute="yes" />
-            <Permission User="S-1-15-2-2" GenericRead="yes" GenericExecute="yes" />
+            <util:PermissionEx Sddl="D:(A;OICI;GRGX;;;S-1-15-2-1)(A;OICI;GRGX;;;S-1-15-2-2)(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464)" />
           </CreateFolder>
         </Component>
         <Directory Id="BinFolder" Name="bin">
@@ -60,79 +77,92 @@
     </StandardDirectory>
 
     <!-- The DLL lives in its own versioned folder (C-87). -->
-    <ComponentGroup Id="TipDll" Directory="TipVersionFolder">
-      <Component Id="RpyTipDll" Guid="*">
-        <File Id="RpyTipDll" Source="$(var.BinDir)\rpy_tip.dll" KeyPath="yes" />
+    <ComponentGroup Id="TipDll">
+      <Component Id="RpyTipDll" Directory="TipVersionFolder" Guid="4D17E0E9-8CF0-4BD0-A3AA-89EE688BD240">
+        <File Id="RpyTipDllFile" Source="$(var.BinDir)\rpy_tip.dll" KeyPath="yes" />
       </Component>
     </ComponentGroup>
 
-    <ComponentGroup Id="Programs" Directory="INSTALLFOLDER">
-      <Component Id="BrokerExe" Guid="*">
+    <ComponentGroup Id="Programs">
+      <Component Id="BrokerExe" Directory="INSTALLFOLDER" Guid="D5AC6965-240E-46CB-A713-E0F3FB20D4F9">
         <File Id="RpyBrokerExe" Source="$(var.BinDir)\rpy-broker.exe" KeyPath="yes" />
       </Component>
-      <Component Id="CtlExe" Guid="*">
+      <Component Id="CtlExe" Directory="INSTALLFOLDER" Guid="23C762A9-FDCC-4447-A28A-738FB2609331">
         <File Id="RpyCtlExe" Source="$(var.BinDir)\rpy-ctl.exe" KeyPath="yes" />
       </Component>
     </ComponentGroup>
 
     <!-- B.4: the lexicon and the converter are data files under Program Files (replaceable by an administrator). -->
-    <ComponentGroup Id="DataFiles" Directory="DataFolder">
-      <Component Id="SystemLexicon" Guid="*">
-        <File Id="SystemLexicon" Source="$(var.DataDir)\system.rpylex" KeyPath="yes" />
+    <ComponentGroup Id="DataFiles">
+      <Component Id="SystemLexicon" Directory="DataFolder" Guid="003B8F77-9A1C-4152-80F5-ACDB22035531">
+        <File Id="SystemLexiconFile" Source="$(var.DataDir)\system.rpylex" KeyPath="yes" />
       </Component>
-      <Component Id="S2TConverter" Guid="*">
-        <File Id="S2TConverter" Source="$(var.DataDir)\s2t.rpyconv" KeyPath="yes" />
+      <Component Id="S2TConverter" Directory="DataFolder" Guid="F0E2646F-EEC7-4284-AEE1-D3E718C98C8D">
+        <File Id="S2TConverterFile" Source="$(var.DataDir)\s2t.rpyconv" KeyPath="yes" />
       </Component>
     </ComponentGroup>
 
     <!-- C-84, B.1a: the project licences, NOTICE, the Rime LGPL-3.0 text and sources, the OpenCC Apache-2.0 text. -->
-    <ComponentGroup Id="Licences" Directory="LicenceFolder">
-      <Component Id="LicMit" Guid="*"><File Id="LicMit" Source="$(var.RepoDir)\licenses\LICENSE-MIT" KeyPath="yes" /></Component>
-      <Component Id="LicApache" Guid="*"><File Id="LicApache" Source="$(var.RepoDir)\licenses\LICENSE-APACHE" KeyPath="yes" /></Component>
-      <Component Id="LicNotice" Guid="*"><File Id="LicNotice" Source="$(var.RepoDir)\licenses\NOTICE" KeyPath="yes" /></Component>
-      <Component Id="LicGpl" Guid="*"><File Id="LicGpl" Source="$(var.RepoDir)\licenses\GPL-3.0.txt" KeyPath="yes" /></Component>
-      <Component Id="RimeLgpl" Guid="*" Directory="RimeLicenceFolder">
-        <File Id="RimeLgpl" Source="$(var.RepoDir)\licenses\rime\LICENSE-LGPL-3.0" KeyPath="yes" />
+    <ComponentGroup Id="Licences">
+      <Component Id="LicMit" Directory="LicenceFolder" Guid="C5BC6682-14E6-4ED5-8C3B-0B580DA158EC">
+        <File Id="LicMitFile" Source="$(var.RepoDir)\licenses\LICENSE-MIT" KeyPath="yes" />
       </Component>
-      <Component Id="RimeYaml" Guid="*" Directory="RimeLicenceFolder">
-        <File Id="RimeYaml" Source="$(var.RepoDir)\data\sources\rime-luna-pinyin\luna_pinyin.dict.yaml" KeyPath="yes" />
+      <Component Id="LicApache" Directory="LicenceFolder" Guid="259D8DBA-39B6-44E6-AA87-B85D1CAAF7BA">
+        <File Id="LicApacheFile" Source="$(var.RepoDir)\licenses\LICENSE-APACHE" KeyPath="yes" />
       </Component>
-      <Component Id="RimeEssay" Guid="*" Directory="RimeLicenceFolder">
-        <File Id="RimeEssay" Source="$(var.RepoDir)\data\sources\rime-essay\essay.txt" KeyPath="yes" />
+      <Component Id="LicNotice" Directory="LicenceFolder" Guid="92D08203-F526-4753-85F0-64FE42E0F206">
+        <File Id="LicNoticeFile" Source="$(var.RepoDir)\licenses\NOTICE" KeyPath="yes" />
       </Component>
-      <Component Id="RimeSources" Guid="*" Directory="RimeLicenceFolder">
-        <File Id="RimeSources" Source="$(var.RepoDir)\data\sources\SOURCES.toml" KeyPath="yes" />
+      <Component Id="LicGpl" Directory="LicenceFolder" Guid="28769BE4-FAC8-4A78-9BCD-AC29FFB92107">
+        <File Id="LicGplFile" Source="$(var.RepoDir)\licenses\GPL-3.0.txt" KeyPath="yes" />
       </Component>
-      <Component Id="OpenCCLicence" Guid="*" Directory="OpenCCLicenceFolder">
-        <File Id="OpenCCLicence" Source="$(var.RepoDir)\licenses\opencc\LICENSE-APACHE-2.0" KeyPath="yes" />
+      <Component Id="RimeLgpl" Directory="RimeLicenceFolder" Guid="AE2AC466-E166-42DF-9F7E-1D996A0B401F">
+        <File Id="RimeLgplFile" Source="$(var.RepoDir)\licenses\rime\LICENSE-LGPL-3.0" KeyPath="yes" />
+      </Component>
+      <Component Id="RimeYaml" Directory="RimeLicenceFolder" Guid="2891004D-3208-4120-A6BC-68B5078C0DA3">
+        <File Id="RimeYamlFile" Source="$(var.RepoDir)\data\sources\rime-luna-pinyin\luna_pinyin.dict.yaml" KeyPath="yes" />
+      </Component>
+      <Component Id="RimeEssay" Directory="RimeLicenceFolder" Guid="C813C686-3CD3-4EF2-B097-A6D7654349BC">
+        <File Id="RimeEssayFile" Source="$(var.RepoDir)\data\sources\rime-essay\essay.txt" KeyPath="yes" />
+      </Component>
+      <Component Id="RimeSources" Directory="RimeLicenceFolder" Guid="C4DCDE86-1C3D-4AFB-A34B-DD980B03AF04">
+        <File Id="RimeSourcesFile" Source="$(var.RepoDir)\data\sources\SOURCES.toml" KeyPath="yes" />
+      </Component>
+      <Component Id="OpenCCLicence" Directory="OpenCCLicenceFolder" Guid="CB0CE30C-9C06-4042-89A7-B78C8F32E236">
+        <File Id="OpenCCLicenceFile" Source="$(var.RepoDir)\licenses\opencc\LICENSE-APACHE-2.0" KeyPath="yes" />
       </Component>
     </ComponentGroup>
 
-    <!-- C-84: HKLM Run starts the broker at logon (C-52: no window, no tray icon). -->
-    <Component Id="BrokerRunKey" Directory="INSTALLFOLDER" Guid="*">
+    <!-- C-84: HKLM Run starts the broker at logon (C-52: no window, no tray icon). The registry value is the KeyPath. -->
+    <Component Id="BrokerRunKey" Directory="INSTALLFOLDER" Guid="21E98228-F19E-40C6-87BD-21581B06B356">
       <RegistryValue Root="HKLM" Key="Software\Microsoft\Windows\CurrentVersion\Run"
                      Name="RustPinyinBroker" Type="string" Value="&quot;[INSTALLFOLDER]rpy-broker.exe&quot;"
                      KeyPath="yes" />
     </Component>
 
-    <!-- C-84: DllRegisterServer runs from a 64-bit process after the files are in place (regsvr32 is 64-bit on x64). -->
-    <SetProperty Id="RegisterTipCmd" Value="&quot;[SystemFolder64]regsvr32.exe&quot; /s &quot;[TipVersionFolder]rpy_tip.dll&quot;"
+    <!-- C-84: DllRegisterServer runs from a 64-bit process after the files are in place. System64Folder is the
+         64-bit System32 folder, so regsvr32 is the 64-bit one. The SetProperty Id is the Id of the deferred custom
+         action it feeds (Windows Installer passes the data of a deferred action in the property of the same name). -->
+    <SetProperty Id="RegisterTip"
+                 Value="&quot;[System64Folder]regsvr32.exe&quot; /s &quot;[TipVersionFolder]rpy_tip.dll&quot;"
                  Before="RegisterTip" Sequence="execute" />
     <CustomAction Id="RegisterTip" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec64" Execute="deferred"
                   Impersonate="no" Return="check" />
     <!-- C-86: unregistration runs before any file is removed. -->
-    <SetProperty Id="UnregisterTipCmd" Value="&quot;[SystemFolder64]regsvr32.exe&quot; /s /u &quot;[TipVersionFolder]rpy_tip.dll&quot;"
+    <SetProperty Id="UnregisterTip"
+                 Value="&quot;[System64Folder]regsvr32.exe&quot; /s /u &quot;[TipVersionFolder]rpy_tip.dll&quot;"
                  Before="UnregisterTip" Sequence="execute" />
     <CustomAction Id="UnregisterTip" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec64" Execute="deferred"
                   Impersonate="no" Return="ignore" />
 
-    <!-- C-82, C-84: enable the profile for the installing user (the rpy-ctl enable mechanism), when the option is on. -->
-    <SetProperty Id="EnableImeCmd" Value="&quot;[INSTALLFOLDER]rpy-ctl.exe&quot; enable" Before="EnableIme" Sequence="execute" />
+    <!-- C-82, C-84: enable the profile for the installing user (the rpy-ctl enable mechanism), when the option is on.
+         Impersonate="yes" makes this deferred action run as the installing user, not as LocalSystem. -->
+    <SetProperty Id="EnableIme" Value="&quot;[INSTALLFOLDER]rpy-ctl.exe&quot; enable" Before="EnableIme" Sequence="execute" />
     <CustomAction Id="EnableIme" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec64" Execute="deferred"
                   Impersonate="yes" Return="ignore" />
 
-    <!-- Draft: the registration sequence (C-56 and C-57 through the DLL exports, see the Coder Notes) must be
-         validated with the WiX toolset before the first release. -->
+    <!-- Order: unregistration before RemoveFiles on uninstall only (not on a major upgrade, which must keep the new
+         registration); registration after InstallFiles on install; enable after registration. -->
     <InstallExecuteSequence>
       <Custom Action="UnregisterTip" Before="RemoveFiles" Condition="REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
       <Custom Action="RegisterTip" After="InstallFiles" Condition="NOT REMOVE" />

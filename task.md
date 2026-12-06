@@ -381,6 +381,50 @@
 
 **Files deleted:** `coder_feedback.md` (the Auditor's rejection file, deleted once its blocking items 1 to 8 were resolved, as the Coder rules require. The Recommended DPI item is recorded above as not done).
 
+### Iteration 5 — 2026-12-06 10:41
+**Triggered by:** CI failure on PR #1 (rejection 2 of 3): the `installer` job, step "Build the MSI (WiX 7.0.1, dotnet tool)", `wix build` error WIX0230 at `installer/RustPinyin.wxs(45)` (`InstallFolderAcl`, `Guid="*"` with a CreateFolder keypath). Checkpoint `701251b` is recorded in Coder checkpoints. No `coder_feedback.md` existed. No WiX toolset, .NET package cache or network is available here, so nothing was built. Every item below was found by reading the sources against WiX 4+ conventions (the `v4/wxs` namespace used by WiX 7), not by running WiX.
+
+**Problems found and fixed (`installer/RustPinyin.wxs` unless noted):**
+1. **WIX0230 (the reported error).** `InstallFolderAcl` had `Guid="*"` with a CreateFolder keypath. Fixed GUID `9999210B-ACEC-49FE-8E1A-A3A970B5C1AC`.
+2. **Other automatic GUIDs.** The file-keyed and registry-keyed components also had `Guid="*"`. WiX 7 accepts those, but a build-time GUID changes on every build. All 16 components now have fixed GUIDs (checked: 16 unique, none is `*`).
+3. **`Permission User="S-1-15-2-1"`.** The core `Permission` element writes LockPermissions, which takes account names, not SIDs. Replaced with `util:PermissionEx Sddl="D:(A;OICI;GRGX;;;S-1-15-2-1)(A;OICI;GRGX;;;S-1-15-2-2)(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464)"`. C-85 meaning: Read and Execute for the two AppContainer SIDs, inherited by files and folders (OICI). The SDDL is not protected (no `P`), so the Program Files inherited ACEs still apply. The explicit SYSTEM, Administrators and TrustedInstaller Full Control ACEs repeat what is inherited, so the result is the same whether Windows Installer merges the entries or replaces the DACL.
+4. **`[SystemFolder64]` is not a standard MSI property.** It is now `[System64Folder]` in `RegisterTipCmd` and `UnregisterTipCmd`. Without this, the regsvr32 path would expand to an empty string.
+5. **SetProperty Ids did not match their custom actions.** `RegisterTipCmd`, `UnregisterTipCmd` and `EnableImeCmd` fed `RegisterTip`, `UnregisterTip` and `EnableIme`. Windows Installer takes the data of a deferred custom action from the property with the same name, so the actions would have run with empty data. Each SetProperty Id now equals the Id of the custom action it feeds.
+6. **Duplicate Ids.** `RpyTipDll`, `SystemLexicon`, `S2TConverter`, `LicMit`, `LicApache`, `LicNotice`, `LicGpl`, `RimeLgpl`, `RimeYaml`, `RimeEssay`, `RimeSources` and `OpenCCLicence` were used for both a Component and its File. The File Ids now have a `File` suffix.
+7. **`ComponentGroup/@Directory` relied on.** Each Component now names its own `Directory`.
+8. **Util namespace and extension.** `util:PermissionEx` and the `Wix4UtilCA_X64` binary come from the Util extension. Added `xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util"`. `installer/build-msi.ps1` now passes `-ext "WixToolset.Util.wixext/7.0.1"` (same version as the pinned toolset).
+9. **Preprocessor guards.** `BinDir`, `DataDir` and `RepoDir` have `<?ifndef?>`/`<?error?>` guards like `Version`.
+10. **`installer/build-msi.ps1`:** `Resolve-Path` returned a PathInfo object. It is now `(Resolve-Path ...).Path`.
+
+**Checked and left unchanged:** `Launch` with `VersionNT64 AND WindowsBuild >= 22000`; `MajorUpgrade` with `Schedule="afterInstallInitialize"`; `Package` attributes (`Scope`, `InstallerVersion="500"`, `Language="2052"`, `UpgradeCode` format); `StandardDirectory Id="ProgramFiles64Folder"`; the Run key `RegistryValue` (the value is the KeyPath); the `InstallExecuteSequence` order (UnregisterTip before RemoveFiles only when REMOVE=ALL and not an upgrade; RegisterTip after InstallFiles; EnableIme after RegisterTip). Every bracketed property (`INSTALLFOLDER`, `TipVersionFolder`, `System64Folder`) is defined. Every source file the `.wxs` names exists on disk. `rpy-ctl` has the `enable` subcommand that `EnableIme` runs. `Cargo.toml` `version = "0.1.0"` is a valid MSI version.
+
+**Unsure whether WiX 7 accepts (read these against the next CI log):**
+- `util:PermissionEx` with `Sddl` under `CreateFolder`. I believe the element is in the Util extension (namespace `v4/wxs/util`), but I could not check it. If the next error is "unexpected element PermissionEx", WiX 7 has it in the core namespace and the prefix must change.
+- The `Launch` element name for a package launch condition (WiX 4+ uses `Launch`).
+- A SetProperty with the same Id as a CustomAction (`RegisterTip`, `UnregisterTip`, `EnableIme`). It is the usual pattern for deferred data. If WiX reports a duplicate identifier, the data property needs another name.
+- `-ext WixToolset.Util.wixext/7.0.1`: assumes the extension version matches the toolset version. If the restore fails, the error names the package.
+- `dotnet tool run wix -- eula accept wix7` and the `--` before `build`. Both are unchanged from iteration 3. A non-zero EULA exit only prints a warning; `--` could be passed to WiX as an argument.
+- Runtime, not build: `EnableIme` is deferred with `Impersonate="yes"`, which I read as running as the installing user. The Windows Installer rule for deferred actions and impersonation is not verified here. If the profile is not enabled after install, look here first.
+- Runtime, not build: whether `LockPermissionsEx` merges or replaces the DACL. The explicit SY, BA and TrustedInstaller ACEs make both cases give the C-85 result.
+
+**Flagged for Auditor:**
+- Content gap, not changed. C-84 lists "the OpenCC Apache-2.0 text and NOTICE". The repository has `licenses/opencc/LICENSE-APACHE-2.0` (installed) and `data/sources/opencc/LICENSE` (the same text), but no OpenCC NOTICE file. The installer does not invent one.
+- The SDDL includes the TrustedInstaller SID `S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464` (`NT SERVICE\TrustedInstaller`). I wrote it from memory and could not check it offline.
+- Dependency note: the Util extension (`WixToolset.Util.wixext`) is new in the build command. It is a WiX extension of the pinned toolset, not a separate tool. The earlier draft already used `Wix4UtilCA_X64`, which comes from that extension, so the design already depends on it. The orchestrator should confirm this reading of the "no new dependencies" rule.
+- `.config/dotnet-tools.json` and the `installer` job in `.github/workflows/sdlc-ci.yml` did not change.
+
+**Verification:**
+- XML is well-formed (parsed). 16 components, 0 automatic GUIDs, 0 duplicate GUIDs. The Id scan shows only intended repeats (ComponentGroupRef and ComponentRef reuse the group and component Ids; SetProperty and CustomAction share the Id of each deferred action).
+- `cargo fmt --all --check`: exit 0. `cargo clippy --workspace --all-targets --offline -- -D warnings`: exit 0. No Rust was changed, so the unit and acceptance suites were not rerun.
+- `git status`: only `installer/RustPinyin.wxs`, `installer/build-msi.ps1` and `task.md` changed. Nothing under `tests/acceptance/`.
+
+**Confidence that `wix build` passes on the next CI run:** low to moderate (about 40%). WIX0230 is fixed and the structure is cleaner. The most likely remaining failures are the PermissionEx namespace and the SetProperty/CustomAction Id pattern. Either would show as one error at the first CI run, naming the element.
+
+**Files created:** none. **Files modified:** `installer/RustPinyin.wxs`, `installer/build-msi.ps1`, `task.md` (this block only). **Files deleted:** none.
+
+## Coder checkpoints after the history rewrite
+- **Checkpoint SHA:** `701251b` — 2026-12-06 — invocation 5 — rejected by CI on PR #1 (rejection 2 of 3): installer job, `wix build` error WIX0230 at installer/RustPinyin.wxs:45
+
 ## History rewrite (orchestrator, 2026-12-06)
 Before the first push, the author/committer email on every commit was changed to the GitHub noreply address (user's choice). Trees are unchanged; SHAs recorded above refer to the pre-rewrite commits. Map (old → new):
 - a8927d9 → 6459127 (Phase 1.5 baseline)
