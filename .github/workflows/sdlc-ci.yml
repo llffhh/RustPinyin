@@ -55,7 +55,7 @@ jobs:
       # --allow-no-lockfiles keeps the job green before the first dependency is added.
       # Standard allows an accepted CVE: add it to osv-scanner.toml (next to the lockfile)
       # under [[IgnoredVulns]] with id, ignoreUntil, and reason.
-      - uses: google/osv-scanner-action/osv-scanner-action@b1d267aea5211fa648d9d442fa64b90dbdcbdd36 # v2.7.0
+      - uses: google/osv-scanner-action/osv-scanner-action@32d3cd482bdadfb38b186c0ad1b031902d55d932 # v2.7.1
         with:
           scan-args: |-
             --allow-no-lockfiles
