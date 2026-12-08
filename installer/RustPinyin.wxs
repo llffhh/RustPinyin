@@ -67,15 +67,17 @@
 
     <StandardDirectory Id="ProgramFiles64Folder">
       <Directory Id="INSTALLFOLDER" Name="RustPinyin">
-        <!-- C-85: Read and Execute for the AppContainer SIDs; Administrators, SYSTEM and TrustedInstaller can write.
+        <!-- C-85: Read and Execute for BUILTIN\Users (BU) and for the two AppContainer SIDs; Administrators, SYSTEM and
+             TrustedInstaller can write. BU is the grant that lets the installing, non-elevated user read and run the
+             files (C-84, C-65, C-66, J-01; fix_note.md, 2026-12-08).
              The core PermissionEx element takes the SDDL and Windows Installer writes it to the MsiLockPermissionsEx table
              (Windows Installer 5.0; the package sets InstallerVersion 500).
-             The SDDL is not protected (no P flag), so the inherited ACEs of Program Files still apply. The explicit
-             Full Control ACEs for SY, BA and TrustedInstaller repeat what is inherited, so the result is the same
-             whether Windows Installer merges the entries or replaces the DACL. OICI: inherited by files and folders. -->
+             Windows Installer REPLACES the folder's DACL with this SDDL. It does not merge the entries with the ACEs
+             inherited from Program Files, so every grant the folder needs must be listed here, and the inherited
+             BUILTIN\Users grant is lost unless BU is listed. OICI: inherited by files and folders. -->
         <Component Id="InstallFolderAcl" Guid="9999210B-ACEC-49FE-8E1A-A3A970B5C1AC">
           <CreateFolder>
-            <PermissionEx Sddl="D:(A;OICI;GRGX;;;S-1-15-2-1)(A;OICI;GRGX;;;S-1-15-2-2)(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464)" />
+            <PermissionEx Sddl="D:(A;OICI;GRGX;;;BU)(A;OICI;GRGX;;;S-1-15-2-1)(A;OICI;GRGX;;;S-1-15-2-2)(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464)" />
           </CreateFolder>
         </Component>
         <Directory Id="BinFolder" Name="bin">

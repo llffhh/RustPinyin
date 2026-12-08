@@ -143,6 +143,17 @@ jobs:
       - name: Build the MSI (WiX 7.0.1, dotnet tool)
         shell: pwsh
         run: ./installer/build-msi.ps1
+      # C-85 (fix_note.md §6, test 2): the locked CI-only test reads the MsiLockPermissionsEx row of the MSI built above
+      # and checks that the install folder DACL grants BUILTIN\Users, ALL APPLICATION PACKAGES and ALL RESTRICTED
+      # APPLICATION PACKAGES read and execute. The portable test of the same rule runs in the acceptance step.
+      - name: Check the built MSI's install folder ACL (C-85, CI only)
+        shell: pwsh
+        run: |
+          $msis = @(Get-ChildItem -Path target/installer -Filter 'RustPinyin-*.msi')
+          if ($msis.Count -ne 1) { throw "Expected one RustPinyin-*.msi in target/installer, found $($msis.Count)." }
+          $env:RPY_SMOKE_MSI = $msis[0].FullName
+          cargo test -p rpy-acceptance --test install_acl -- --ignored
+          if ($LASTEXITCODE -ne 0) { throw 'C-85: the built MSI does not grant BUILTIN\Users read and execute on the install folder.' }
       # Unsigned unless the signing secret is configured (C-88); the release step attaches the same files.
       - name: Upload the MSI
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

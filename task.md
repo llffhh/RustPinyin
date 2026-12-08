@@ -158,9 +158,9 @@
 ## Fix: C-85 install-folder ACL
 <!-- Fix path (standard_sdlc.md, Fix Path). Approved by the user on 2026-12-08 ("Approve fix note"). Source: fix_note.md. -->
 <!-- Violated clauses: C-84, C-66, C-65/B.5, C-52, C-80–C-83, J-01, J-08, R-01 (C-85 is the implementation site). -->
-- [ ] `installer/RustPinyin.wxs` — the `InstallFolderAcl` SDDL grants BUILTIN\Users (`BU`) Read & Execute, inherited (`OICI`), alongside the existing AppContainer, SYSTEM, Administrators and TrustedInstaller ACEs; the comment above the component is corrected (the DACL is replaced, not merged)
-- [ ] The reproducing tests locked by the Reviewer (fix_note.md §6) pass, and so do the full acceptance suite (excluding `smoke/`) and every unit test (Fix path regression check)
-- [ ] The diff stays within `installer/RustPinyin.wxs` (Fix path scope check)
+- [x] `installer/RustPinyin.wxs` — the `InstallFolderAcl` SDDL grants BUILTIN\Users (`BU`) Read & Execute, inherited (`OICI`), alongside the existing AppContainer, SYSTEM, Administrators and TrustedInstaller ACEs; the comment above the component is corrected (the DACL is replaced, not merged)
+- [x] The reproducing tests locked by the Reviewer (fix_note.md §6) pass, and so do the full acceptance suite (excluding `smoke/`) and every unit test (Fix path regression check) — Iteration 9
+- [x] The diff stays within `installer/RustPinyin.wxs` (Fix path scope check) — met after the Auditor accepted the CI test-wiring step (fix_note.md §4 amendment, 2026-12-08). Original Coder note: the diff also touches `.github/workflows/sdlc-ci.yml` (one CI step, added at the orchestrator's request; fix_note.md §4 said the CI workflow does not change) and `task.md`. See Iteration 9, Flagged for Auditor.
 - **Deferred:** the C-85 wording clarification (naming BUILTIN\Users read access explicitly; text in fix_note.md §5) goes into the next `design.md` revision. It is not part of this fix, and `design.md` is not edited here.
 
 ---
@@ -569,11 +569,52 @@
 
 **Files created:** none in the repository. Scratchpad only: the probe WXS and MSI files, the logs, `run-probe.ps1`, `inspect8*.ps1`, `check-products.ps1`. **Files modified:** `installer/RustPinyin.wxs`, `task.md` (this block only). **Files deleted:** `coder_feedback.md` (the Auditor's feedback file, deleted once resolved).
 
+### Iteration 9 — 2026-12-08 18:10
+**Triggered by:** initial invocation of the Fix path (Coder step), not a `coder_feedback.md`. The fix note was approved by the user ("Approve fix note"). Checkpoint `0fb536d`, fix baseline `3337bd4`. No `coder_feedback.md` existed at the start of this invocation.
+
+**Red before the change:** `cargo test -p rpy-acceptance --test install_acl` at the checkpoint. `c85_c84_install_folder_sddl_grants_users_read` FAILED with "no inherited (OI CI) Allow Read & Execute ACE for BUILTIN\Users (BU)". `c85_sddl_rule_accepts_fix_note_sddl_and_rejects_reported_one` passed (it tests the rule itself). `c85_built_msi_lock_permissions_grant_users_read` is ignored unless `RPY_SMOKE_MSI` is set.
+
+**Changes:**
+1. `installer/RustPinyin.wxs`, `InstallFolderAcl`: the SDDL is now `D:(A;OICI;GRGX;;;BU)(A;OICI;GRGX;;;S-1-15-2-1)(A;OICI;GRGX;;;S-1-15-2-2)(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464)`, as fix_note.md §3. The only new ACE is BU, and the other five are unchanged and in the same order. The comment above the component is corrected: Windows Installer replaces the DACL (it does not merge), so every grant must be listed, and BU is the grant lost unless it is listed. The old "merge or replace gives the same result" claim is removed.
+2. `.github/workflows/sdlc-ci.yml`, `installer` job: one new step, "Check the built MSI's install folder ACL (C-85, CI only)", placed after "Build the MSI" and before "Upload the MSI". It is `shell: pwsh`. It requires exactly one `target/installer/RustPinyin-*.msi`, sets `RPY_SMOKE_MSI` to its full path, runs `cargo test -p rpy-acceptance --test install_acl -- --ignored`, and throws if the exit code is non-zero. No action SHA changed and no other step changed. The file keeps its CRLF line endings (all 181 lines).
+3. No files were created or deleted in the repository.
+
+**Build:** `installer/build-msi.ps1` was run from the worktree with `C:\Program Files\dotnet` prepended to PATH. It ran under Windows PowerShell 5.1 because pwsh 7 is not installed on this PC (CI uses pwsh 7). Exit 0, with "Built ...\target\installer\RustPinyin-0.1.0-x64.msi". The log is `C:\Users\hebe1\AppData\Local\Temp\claude\s\617783499962\scratchpad\build-msi-fix.log`. No Rust source changed in this iteration. `cargo build --release --workspace` was run first and was up to date. The `target/rpy-data` files were reused from the 2026-12-06 build, since the vendored sources are unchanged.
+
+**New MSI:** `E:\Project\RustPinyin\.claude\worktrees\m1-pinyin-ime\target\installer\RustPinyin-0.1.0-x64.msi`, 8,933,376 bytes. SHA-256 `2fca80258fdfa0dd1a6bfd07af831cc04422b4a1caa381b448edfd21700f6168` (certutil, matches the `.sha256` file written by the script).
+
+**Test results (nothing installed; no msiexec; smoke suite not run):**
+- `install_acl` portable: 2 passed, 0 failed, 1 ignored (the CI-only test). The rule test and `c85_c84_install_folder_sddl_grants_users_read` both pass.
+- `install_acl` CI-only with `RPY_SMOKE_MSI` set to the new MSI: `c85_built_msi_lock_permissions_grant_users_read` passes.
+- Full debug acceptance, `cargo test -p rpy-acceptance`: 307 passed, 0 failed, 2 ignored (`engine_latency` C-24, release only; the CI-only MSI test).
+- Unit tests, `cargo test --workspace --exclude rpy-acceptance --exclude rpy-smoke`: every crate passes, 0 failed.
+- `cargo fmt --all --check`: exit 0.
+- `cargo clippy --workspace --all-targets -- -D warnings`: exit 0, zero warning or error lines in the log.
+
+**Assumptions made:**
+- The `installer` job already has a Rust toolchain. Its `cargo build --release` step runs before the new step, and rustup installs the toolchain pinned in `rust-toolchain.toml` on first use, as in the other jobs.
+- `build-msi.ps1` behaves the same under Windows PowerShell 5.1 and pwsh 7. It uses only basic cmdlets, and the build succeeded under 5.1.
+
+**Deviations from plan:**
+- The task's scope item ("the diff stays within `installer/RustPinyin.wxs`") is not met as written. The CI step was requested in the orchestrator's instructions, and it is what fix_note.md §6 test 2 needs. fix_note.md §4 said the CI workflow does not change. I followed the orchestrator's instruction, left that scope item unticked, and left the decision to the Auditor.
+
+**Flagged for Auditor:**
+1. Scope (see Deviations). The diff touches `.github/workflows/sdlc-ci.yml` (one step) and `task.md`. The Auditor should decide whether to accept the step or ask for the fix note to be amended.
+2. The CI step has not run on GitHub Actions. It was run locally with the same command and the same `RPY_SMOKE_MSI` value. The YAML was checked by reading it, not parsed by a tool, because PyYAML is not installed here. Check the first CI run of the `installer` job.
+3. The MSI was built locally under Windows PowerShell 5.1. The CI build (pwsh 7) will produce a different MSI and SHA-256, since WiX gives each build its own ProductCode. The SHA above is for the local build only.
+4. The MSI keeps ProductVersion 0.1.0, as fix_note.md §3 requires. A same-version install over the broken 0.1.0 is blocked by MajorUpgrade, so the user must uninstall 0.1.0 first. That is an installer behaviour check for Phase 4 and was not tested here.
+5. The non-elevated smoke test `c84_j01_standard_user_can_use_install` and the rest of the smoke suite were not run, as instructed. They are Phase 4 items.
+
+**Files created:** none in the repository. Scratchpad only: `build-msi-fix.log` and `clippy-fix.log`.
+**Files modified:** `installer/RustPinyin.wxs` (SDDL and comment), `.github/workflows/sdlc-ci.yml` (one step), `task.md` (ticks in the Fix section and this block).
+**Files deleted:** none.
+
 ## Coder checkpoints after the history rewrite
 - **Checkpoint SHA:** `701251b` — 2026-12-06 — invocation 5 — rejected by CI on PR #1 (rejection 2 of 3): installer job, `wix build` error WIX0230 at installer/RustPinyin.wxs:45
 - **Checkpoint SHA:** `03b7494` — 2026-12-06 — invocation 6 — rejected by Auditor (rejection 3 of 3; last full round): util:PermissionEx has no Sddl attribute
 - **Checkpoint SHA:** `e4e9393` — 2026-12-06 — invocation 7 — rejected by CI on PR #1 (WIX0144: Util extension not found) — round 7 approved by the user past the rejection limit, who chose "Install .NET SDK here" (installed .NET SDK 11.0.100, the user asked for the latest) and accepted the WiX v7 OSMF EULA for this non-commercial open-source project ("use the option 1 first, If I need, I will switch to Inno setup"). The Util extension 7.0.1 is pre-cached locally.
 - **Checkpoint SHA:** `de36820` — 2026-12-06 — invocation 8 — rejected by Auditor (the LaunchCondition is always false under msiexec) — round 8 approved by the user ("Approve round 8", then "OK"; stay with WiX, no Inno Setup)
+- **Checkpoint SHA:** `0fb536d` — 2026-12-08 — invocation 9 — Fix path (C-85 install-folder ACL; fix note approved by the user "Approve fix note"; fix baseline 3337bd4)
 
 ## History rewrite (orchestrator, 2026-12-06)
 Before the first push, the author/committer email on every commit was changed to the GitHub noreply address (user's choice). Trees are unchanged; SHAs recorded above refer to the pre-rewrite commits. Map (old → new):

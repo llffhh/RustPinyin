@@ -90,6 +90,7 @@ and correct the misleading comment above the component: the DACL is *replaced*, 
 ## 4. Blast radius
 
 - **Code that changes:** one component, `installer/RustPinyin.wxs` → `InstallFolderAcl` (the SDDL string and its comment). Nothing in the Rust crates, `build-msi.ps1` or the CI workflow changes.
+  - *Amendment (orchestrator, 2026-12-08):* one step was added to the `installer` job of `.github/workflows/sdlc-ci.yml` to run the locked §6 test 2 against the CI-built MSI. This is test wiring only, with no product change; the Auditor accepted it within the Fix-path classification.
 - **Callers and dependants of that folder** (behaviour restored, no change to them): `rpy_tip.dll` in every host, `rpy-broker.exe` (HKLM Run, `ConnectOrLaunch`), `rpy-ctl.exe`, and the data files read by the TIP.
 - **Uninstall, upgrade and repair:** these run elevated, so they are unaffected by the user grant. A future major upgrade reapplies the corrected `MsiLockPermissionsEx` row.
 - **Tests:** new reproducing tests in `tests/acceptance/` (Reviewer, step 2). No existing test changes.
