@@ -718,3 +718,79 @@ pub fn user_sid() -> String {
         out
     }
 }
+
+// ---------------------------------------------------------------------------
+// Windows Installer database (read-only)
+// ---------------------------------------------------------------------------
+
+/// Runs a read-only SQL query on an MSI file and returns the first `columns` string fields of
+/// every row. Used by the C-85 check of the built MSI's `MsiLockPermissionsEx` table.
+pub fn msi_query(msi: &Path, sql: &str, columns: u32) -> Result<Vec<Vec<String>>, String> {
+    use windows::Win32::System::ApplicationInstallationAndServicing::{
+        MSIDBOPEN_READONLY, MSIHANDLE, MsiCloseHandle, MsiDatabaseOpenViewW, MsiOpenDatabaseW, MsiRecordGetStringW,
+        MsiViewExecute, MsiViewFetch,
+    };
+    use windows::core::{HSTRING, PWSTR};
+
+    const ERROR_SUCCESS: u32 = 0;
+    const ERROR_NO_MORE_ITEMS: u32 = 259;
+    const ERROR_MORE_DATA: u32 = 234;
+
+    struct H(MSIHANDLE);
+    impl Drop for H {
+        fn drop(&mut self) {
+            unsafe {
+                MsiCloseHandle(self.0);
+            }
+        }
+    }
+
+    let mut db = MSIHANDLE::default();
+    let rc = unsafe { MsiOpenDatabaseW(&HSTRING::from(msi.as_os_str()), MSIDBOPEN_READONLY, &mut db) };
+    if rc != ERROR_SUCCESS {
+        return Err(format!("MsiOpenDatabaseW({}) failed: {rc}", msi.display()));
+    }
+    let db = H(db);
+    let mut view = MSIHANDLE::default();
+    let rc = unsafe { MsiDatabaseOpenViewW(db.0, &HSTRING::from(sql), &mut view) };
+    if rc != ERROR_SUCCESS {
+        return Err(format!(
+            "MsiDatabaseOpenViewW({sql}) failed: {rc} (does the table exist?)"
+        ));
+    }
+    let view = H(view);
+    let rc = unsafe { MsiViewExecute(view.0, MSIHANDLE::default()) };
+    if rc != ERROR_SUCCESS {
+        return Err(format!("MsiViewExecute failed: {rc}"));
+    }
+    let mut rows = Vec::new();
+    loop {
+        let mut rec = MSIHANDLE::default();
+        let rc = unsafe { MsiViewFetch(view.0, &mut rec) };
+        if rc == ERROR_NO_MORE_ITEMS {
+            break;
+        }
+        if rc != ERROR_SUCCESS {
+            return Err(format!("MsiViewFetch failed: {rc}"));
+        }
+        let rec = H(rec);
+        let mut row = Vec::new();
+        for field in 1..=columns {
+            let mut empty = [0u16; 1];
+            let mut len = 0u32;
+            let rc = unsafe { MsiRecordGetStringW(rec.0, field, Some(PWSTR(empty.as_mut_ptr())), Some(&mut len)) };
+            if rc != ERROR_SUCCESS && rc != ERROR_MORE_DATA {
+                return Err(format!("MsiRecordGetStringW(field {field}) failed: {rc}"));
+            }
+            let mut buf = vec![0u16; len as usize + 1];
+            let mut cap = buf.len() as u32;
+            let rc = unsafe { MsiRecordGetStringW(rec.0, field, Some(PWSTR(buf.as_mut_ptr())), Some(&mut cap)) };
+            if rc != ERROR_SUCCESS {
+                return Err(format!("MsiRecordGetStringW(field {field}) failed: {rc}"));
+            }
+            row.push(String::from_utf16_lossy(&buf[..cap as usize]));
+        }
+        rows.push(row);
+    }
+    Ok(rows)
+}

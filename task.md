@@ -154,6 +154,14 @@
   - done in iteration 2: `inv11_no_network_crates_in_broker` passes in the release run
 - [x] All new files listed in the Coder's final summary
 
+## Fix: C-85 install-folder ACL
+<!-- Fix path (standard_sdlc.md, Fix Path). Approved by the user on 2026-12-08 ("Approve fix note"). Source: fix_note.md. -->
+<!-- Violated clauses: C-84, C-66, C-65/B.5, C-52, C-80–C-83, J-01, J-08, R-01 (C-85 is the implementation site). -->
+- [ ] `installer/RustPinyin.wxs` — the `InstallFolderAcl` SDDL grants BUILTIN\Users (`BU`) Read & Execute, inherited (`OICI`), alongside the existing AppContainer, SYSTEM, Administrators and TrustedInstaller ACEs; the comment above the component is corrected (the DACL is replaced, not merged)
+- [ ] The reproducing tests locked by the Reviewer (fix_note.md §6) pass, and so do the full acceptance suite (excluding `smoke/`) and every unit test (Fix path regression check)
+- [ ] The diff stays within `installer/RustPinyin.wxs` (Fix path scope check)
+- **Deferred:** the C-85 wording clarification (naming BUILTIN\Users read access explicitly; text in fix_note.md §5) goes into the next `design.md` revision. It is not part of this fix, and `design.md` is not edited here.
+
 ---
 
 ## Coder Notes

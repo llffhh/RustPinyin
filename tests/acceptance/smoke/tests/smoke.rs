@@ -12,6 +12,11 @@ use std::process::Command;
 
 use rpy_smoke::*;
 
+/// The same SDDL rule as the acceptance tests (fix_note.md §6), shared by path so no dependency changes.
+#[allow(dead_code)]
+#[path = "../../src/sddl.rs"]
+mod sddl;
+
 const TESTHOST: &str = env!("CARGO_BIN_EXE_rpy-testhost");
 
 fn notepad_ready() -> (Win, uiautomation::UIElement) {
@@ -819,5 +824,150 @@ fn inv15_host_process_state_unchanged() {
         bracket(&st, "init"),
         bracket(&st, "now"),
         "INV-15: process-wide state unchanged: {st}"
+    );
+}
+
+// ----------------------------------------------------------------------------- Fix path: C-85 install folder ACL
+
+/// True when this process can get past the install folder's DACL through an administrator grant:
+/// the token is elevated, or Administrators is enabled in it (UAC off). `None` if it cannot be told.
+fn admin_capable_token() -> Option<bool> {
+    use windows::Win32::Foundation::{HANDLE, HLOCAL, LocalFree};
+    use windows::Win32::Security::Authorization::ConvertStringSidToSidW;
+    use windows::Win32::Security::{
+        CheckTokenMembership, GetTokenInformation, PSID, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation,
+    };
+    use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+    use windows::core::{BOOL, HSTRING};
+    unsafe {
+        let mut token = HANDLE::default();
+        OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).ok()?;
+        let mut el = TOKEN_ELEVATION::default();
+        let mut len = 0u32;
+        GetTokenInformation(
+            token,
+            TokenElevation,
+            Some(&mut el as *mut _ as *mut core::ffi::c_void),
+            std::mem::size_of::<TOKEN_ELEVATION>() as u32,
+            &mut len,
+        )
+        .ok()?;
+        let mut admins = PSID::default();
+        ConvertStringSidToSidW(&HSTRING::from("S-1-5-32-544"), &mut admins).ok()?;
+        let mut member = BOOL(0);
+        let r = CheckTokenMembership(None, admins, &mut member);
+        let _ = LocalFree(Some(HLOCAL(admins.0)));
+        r.ok()?;
+        Some(el.TokenIsElevated != 0 || member.as_bool())
+    }
+}
+
+/// The DACL of `path` as SDDL, read with this process's own token.
+fn dacl_sddl(path: &Path) -> Result<String, String> {
+    use windows::Win32::Foundation::{HLOCAL, LocalFree};
+    use windows::Win32::Security::Authorization::{
+        ConvertSecurityDescriptorToStringSecurityDescriptorW, GetNamedSecurityInfoW, SDDL_REVISION_1, SE_FILE_OBJECT,
+    };
+    use windows::Win32::Security::{DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR};
+    use windows::core::{HSTRING, PWSTR};
+    unsafe {
+        let mut sd = PSECURITY_DESCRIPTOR::default();
+        let rc = GetNamedSecurityInfoW(
+            &HSTRING::from(path.as_os_str()),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION,
+            None,
+            None,
+            None,
+            None,
+            &mut sd,
+        );
+        if rc.0 != 0 {
+            return Err(format!("GetNamedSecurityInfoW({}) failed: {}", path.display(), rc.0));
+        }
+        let mut s = PWSTR::null();
+        let r = ConvertSecurityDescriptorToStringSecurityDescriptorW(
+            sd,
+            SDDL_REVISION_1,
+            DACL_SECURITY_INFORMATION,
+            &mut s,
+            None,
+        );
+        let out = r.map(|()| s.to_string().unwrap_or_default()).map_err(|e| e.to_string());
+        let _ = LocalFree(Some(HLOCAL(s.0 as *mut core::ffi::c_void)));
+        let _ = LocalFree(Some(HLOCAL(sd.0)));
+        out
+    }
+}
+
+/// Fix path (fix_note.md §6, test 3): C-84, C-66, C-65/B.5, C-52, C-80, J-01 (C-85 implementation site).
+/// An ordinary, non-elevated user can list the install folder, read the TIP and its data, read the
+/// folder's DACL (which grants BUILTIN\Users and both AppContainer SIDs Read & Execute, inherited),
+/// and run rpy-ctl, which reaches (or starts) the broker. Must run from a non-elevated token: an
+/// elevated or Administrators-enabled token passes through the BA ACE and hides the defect.
+/// After this test, run J-01 and J-08 in the same non-elevated session.
+#[test]
+#[ignore = "smoke E2E: staging VM only, from a NON-elevated session"]
+fn c84_j01_standard_user_can_use_install() {
+    match admin_capable_token() {
+        Some(false) => {}
+        Some(true) => panic!(
+            "C-84: refusing to run from an elevated or Administrators-enabled token; the defect is invisible \
+             through the BA ACE. Run the smoke suite from a non-elevated session"
+        ),
+        None => panic!("C-84: could not read this process's token elevation"),
+    }
+    let dir = install_dir();
+
+    let listing = std::fs::read_dir(&dir).map(|rd| rd.flatten().count());
+    assert!(
+        matches!(listing, Ok(n) if n > 0),
+        "C-84: a standard user can list {}: {listing:?}",
+        dir.display()
+    );
+
+    let tips = tip_dll_dirs();
+    assert!(
+        !tips.is_empty(),
+        "C-84: bin\\<version>\\rpy_tip.dll is visible to a standard user"
+    );
+    let mut files: Vec<PathBuf> = tips.iter().map(|d| d.join("rpy_tip.dll")).collect();
+    files.push(dir.join("data").join("system.rpylex"));
+    files.push(dir.join("data").join("s2t.rpyconv"));
+    for f in &files {
+        let r = std::fs::File::open(f).and_then(|mut h| {
+            let mut b = [0u8; 16];
+            std::io::Read::read(&mut h, &mut b)
+        });
+        assert!(
+            matches!(r, Ok(n) if n > 0),
+            "C-84/C-66: a standard user can open and read {}: {r:?}",
+            f.display()
+        );
+    }
+
+    let icacls = Command::new("icacls").arg(&dir).output().expect("run icacls");
+    assert!(
+        icacls.status.success(),
+        "C-84: icacls on the install folder succeeds for a standard user: {}",
+        out_text(&icacls)
+    );
+    // icacls prints localised account names, so the grants are checked on the SDDL form.
+    let sddl = dacl_sddl(&dir).unwrap_or_else(|e| panic!("C-84: read the install folder DACL: {e}"));
+    let aces = sddl::parse_dacl(&sddl).unwrap_or_else(|e| panic!("C-85: parse {sddl}: {e}"));
+    let v = sddl::install_folder_violations(&aces);
+    assert!(
+        v.is_empty(),
+        "C-85/C-84: the effective install folder DACL\n{sddl}\nicacls:\n{}\nviolations:\n  {}",
+        out_text(&icacls),
+        v.join("\n  ")
+    );
+
+    let o = ctl(&["status"]);
+    assert_eq!(
+        o.status.code(),
+        Some(0),
+        "C-80/C-65/C-52: rpy-ctl status exits 0 for a standard user (rpy-ctl and rpy-broker are executable): {}",
+        out_text(&o)
     );
 }
