@@ -6,7 +6,11 @@ license.workspace = true
 publish.workspace = true
 
 [features]
-store = []
+# The learned user dictionary (SQLite). Only the broker builds this feature (design.md D-04).
+store = ["dep:rusqlite"]
 
 [dependencies]
 rpy-engine.workspace = true
+memmap2.workspace = true
+xxhash-rust.workspace = true
+rusqlite = { workspace = true, optional = true }

@@ -239,6 +239,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 
 [[package]]
+name = "memmap2"
+version = "0.9.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6b0ca1155a9ecc25aa12e8313a119f32edf0255fea2f44839c4ac0a12b2ac157"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "num-traits"
 version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -372,6 +381,10 @@ name = "rpy-broker"
 version = "0.1.0"
 dependencies = [
  "rpy-core",
+ "rpy-dict",
+ "rpy-engine",
+ "tempfile",
+ "windows 0.101.0",
 ]
 
 [[package]]
@@ -380,22 +393,37 @@ version = "0.1.0"
 dependencies = [
  "rpy-engine",
  "serde",
+ "serde_json",
+ "toml",
+ "windows 0.101.0",
 ]
 
 [[package]]
 name = "rpy-ctl"
 version = "0.1.0"
+dependencies = [
+ "rpy-core",
+ "rpy-tip",
+ "windows 0.101.0",
+]
 
 [[package]]
 name = "rpy-dict"
 version = "0.1.0"
 dependencies = [
+ "memmap2",
  "rpy-engine",
+ "rusqlite",
+ "xxhash-rust",
 ]
 
 [[package]]
 name = "rpy-dictc"
 version = "0.1.0"
+dependencies = [
+ "rpy-dict",
+ "rpy-engine",
+]
 
 [[package]]
 name = "rpy-engine"
@@ -416,6 +444,10 @@ dependencies = [
 name = "rpy-tip"
 version = "0.1.0"
 dependencies = [
+ "rpy-core",
+ "rpy-dict",
+ "rpy-engine",
+ "windows 0.101.0",
  "windows-core 0.101.0",
 ]
 
@@ -954,6 +986,12 @@ checksum = "8c3b93199df0ab874cdf0c6a94f0a0dc3423fe41f1cafb62b8bd7b1deb277aef"
 dependencies = [
  "memchr",
 ]
+
+[[package]]
+name = "xxhash-rust"
+version = "0.8.21"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "40de123dbb523ebcc00d61ec01840ad192578afc378d859f3429caa38308fad5"
 
 [[package]]
 name = "zmij"

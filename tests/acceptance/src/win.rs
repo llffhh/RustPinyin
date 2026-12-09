@@ -2,7 +2,6 @@
 //! processes, PE import reader, registry and elevation checks.
 
 use std::fs::File;
-use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::Duration;
@@ -162,30 +161,108 @@ pub fn wait_until(timeout: Duration, mut f: impl FnMut() -> bool) -> bool {
 // Raw pipe client (for malformed or out-of-order frames)
 // ---------------------------------------------------------------------------
 
+/// Raw pipe client.
+///
+/// The pipe is opened for overlapped I/O (`FILE_FLAG_OVERLAPPED`) and every read and write is an
+/// overlapped operation on the same handle. A reader thread keeps a read pending at all times;
+/// with a synchronous handle that pending `ReadFile` would serialise every later `WriteFile` on
+/// the same file object, so no frame after the first reply would ever reach the broker.
 pub struct RawPipe {
-    w: File,
+    file: std::sync::Arc<File>,
     rx: Receiver<std::io::Result<Vec<u8>>>,
+}
+
+/// One overlapped transfer on `file`: starts the read or write and waits for it to finish.
+/// Returns the number of bytes transferred.
+fn overlapped_io(file: &File, buf: OverlappedBuf<'_>) -> std::io::Result<usize> {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Foundation::{CloseHandle, ERROR_IO_PENDING, HANDLE};
+    use windows::Win32::Storage::FileSystem::{ReadFile, WriteFile};
+    use windows::Win32::System::IO::{GetOverlappedResult, OVERLAPPED};
+    use windows::Win32::System::Threading::CreateEventW;
+    use windows::core::PCWSTR;
+
+    let h = HANDLE(file.as_raw_handle());
+    let event = unsafe { CreateEventW(None, true, false, PCWSTR::null()) }.map_err(std::io::Error::other)?;
+    let mut ov = OVERLAPPED {
+        hEvent: event,
+        ..Default::default()
+    };
+    let started = unsafe {
+        match buf {
+            OverlappedBuf::Read(b) => ReadFile(h, Some(b), None, Some(&mut ov)),
+            OverlappedBuf::Write(b) => WriteFile(h, Some(b), None, Some(&mut ov)),
+        }
+    };
+    let result = match started {
+        Err(e) if e.code() != ERROR_IO_PENDING.to_hresult() => Err(std::io::Error::other(e)),
+        _ => {
+            let mut n = 0u32;
+            unsafe { GetOverlappedResult(h, &ov, &mut n, true) }
+                .map(|()| n as usize)
+                .map_err(std::io::Error::other)
+        }
+    };
+    unsafe {
+        let _ = CloseHandle(event);
+    }
+    result
+}
+
+enum OverlappedBuf<'a> {
+    Read(&'a mut [u8]),
+    Write(&'a [u8]),
+}
+
+fn overlapped_read_exact(file: &File, mut buf: &mut [u8]) -> std::io::Result<()> {
+    while !buf.is_empty() {
+        let n = overlapped_io(file, OverlappedBuf::Read(buf))?;
+        if n == 0 {
+            return Err(std::io::ErrorKind::UnexpectedEof.into());
+        }
+        buf = &mut buf[n..];
+    }
+    Ok(())
+}
+
+fn overlapped_write_all(file: &File, mut buf: &[u8]) -> std::io::Result<()> {
+    while !buf.is_empty() {
+        let n = overlapped_io(file, OverlappedBuf::Write(buf))?;
+        if n == 0 {
+            return Err(std::io::ErrorKind::WriteZero.into());
+        }
+        buf = &buf[n..];
+    }
+    Ok(())
 }
 
 impl RawPipe {
     pub fn open(pipe_name: &str) -> std::io::Result<RawPipe> {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows::Win32::Storage::FileSystem::FILE_FLAG_OVERLAPPED;
         let path = pipe_path(pipe_name);
         let mut last = None;
         for _ in 0..50 {
-            match std::fs::OpenOptions::new().read(true).write(true).open(&path) {
+            match std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .custom_flags(FILE_FLAG_OVERLAPPED.0)
+                .open(&path)
+            {
                 Ok(f) => {
-                    let mut r = f.try_clone()?;
+                    let file = std::sync::Arc::new(f);
+                    let r = file.clone();
                     let (tx, rx) = mpsc::channel();
                     std::thread::spawn(move || {
                         loop {
                             let mut len = [0u8; 4];
-                            if let Err(e) = r.read_exact(&mut len) {
+                            if let Err(e) = overlapped_read_exact(&r, &mut len) {
                                 let _ = tx.send(Err(e));
                                 return;
                             }
                             let n = u32::from_le_bytes(len) as usize;
                             let mut body = vec![0u8; n.min(2 * 1024 * 1024)];
-                            if let Err(e) = r.read_exact(&mut body) {
+                            if let Err(e) = overlapped_read_exact(&r, &mut body) {
                                 let _ = tx.send(Err(e));
                                 return;
                             }
@@ -196,7 +273,7 @@ impl RawPipe {
                             }
                         }
                     });
-                    return Ok(RawPipe { w: f, rx });
+                    return Ok(RawPipe { file, rx });
                 }
                 Err(e) => {
                     last = Some(e);
@@ -208,8 +285,7 @@ impl RawPipe {
     }
 
     pub fn send_bytes(&mut self, bytes: &[u8]) -> std::io::Result<()> {
-        self.w.write_all(bytes)?;
-        self.w.flush()
+        overlapped_write_all(&self.file, bytes)
     }
 
     #[track_caller]
@@ -237,9 +313,22 @@ impl RawPipe {
                 Some(Ok(_)) => continue,
                 None => {
                     // A write fails once the server has closed its end.
-                    return self.w.write_all(&[0, 0, 0, 0]).is_err();
+                    return overlapped_write_all(&self.file, &[0, 0, 0, 0]).is_err();
                 }
             }
+        }
+    }
+}
+
+impl Drop for RawPipe {
+    fn drop(&mut self) {
+        // Unblock the reader thread's pending read so it exits and releases the handle.
+        use std::os::windows::io::AsRawHandle;
+        unsafe {
+            let _ = windows::Win32::System::IO::CancelIoEx(
+                windows::Win32::Foundation::HANDLE(self.file.as_raw_handle()),
+                None,
+            );
         }
     }
 }
@@ -628,4 +717,80 @@ pub fn user_sid() -> String {
         let _ = LocalFree(Some(HLOCAL(s.0 as *mut core::ffi::c_void)));
         out
     }
+}
+
+// ---------------------------------------------------------------------------
+// Windows Installer database (read-only)
+// ---------------------------------------------------------------------------
+
+/// Runs a read-only SQL query on an MSI file and returns the first `columns` string fields of
+/// every row. Used by the C-85 check of the built MSI's `MsiLockPermissionsEx` table.
+pub fn msi_query(msi: &Path, sql: &str, columns: u32) -> Result<Vec<Vec<String>>, String> {
+    use windows::Win32::System::ApplicationInstallationAndServicing::{
+        MSIDBOPEN_READONLY, MSIHANDLE, MsiCloseHandle, MsiDatabaseOpenViewW, MsiOpenDatabaseW, MsiRecordGetStringW,
+        MsiViewExecute, MsiViewFetch,
+    };
+    use windows::core::{HSTRING, PWSTR};
+
+    const ERROR_SUCCESS: u32 = 0;
+    const ERROR_NO_MORE_ITEMS: u32 = 259;
+    const ERROR_MORE_DATA: u32 = 234;
+
+    struct H(MSIHANDLE);
+    impl Drop for H {
+        fn drop(&mut self) {
+            unsafe {
+                MsiCloseHandle(self.0);
+            }
+        }
+    }
+
+    let mut db = MSIHANDLE::default();
+    let rc = unsafe { MsiOpenDatabaseW(&HSTRING::from(msi.as_os_str()), MSIDBOPEN_READONLY, &mut db) };
+    if rc != ERROR_SUCCESS {
+        return Err(format!("MsiOpenDatabaseW({}) failed: {rc}", msi.display()));
+    }
+    let db = H(db);
+    let mut view = MSIHANDLE::default();
+    let rc = unsafe { MsiDatabaseOpenViewW(db.0, &HSTRING::from(sql), &mut view) };
+    if rc != ERROR_SUCCESS {
+        return Err(format!(
+            "MsiDatabaseOpenViewW({sql}) failed: {rc} (does the table exist?)"
+        ));
+    }
+    let view = H(view);
+    let rc = unsafe { MsiViewExecute(view.0, MSIHANDLE::default()) };
+    if rc != ERROR_SUCCESS {
+        return Err(format!("MsiViewExecute failed: {rc}"));
+    }
+    let mut rows = Vec::new();
+    loop {
+        let mut rec = MSIHANDLE::default();
+        let rc = unsafe { MsiViewFetch(view.0, &mut rec) };
+        if rc == ERROR_NO_MORE_ITEMS {
+            break;
+        }
+        if rc != ERROR_SUCCESS {
+            return Err(format!("MsiViewFetch failed: {rc}"));
+        }
+        let rec = H(rec);
+        let mut row = Vec::new();
+        for field in 1..=columns {
+            let mut empty = [0u16; 1];
+            let mut len = 0u32;
+            let rc = unsafe { MsiRecordGetStringW(rec.0, field, Some(PWSTR(empty.as_mut_ptr())), Some(&mut len)) };
+            if rc != ERROR_SUCCESS && rc != ERROR_MORE_DATA {
+                return Err(format!("MsiRecordGetStringW(field {field}) failed: {rc}"));
+            }
+            let mut buf = vec![0u16; len as usize + 1];
+            let mut cap = buf.len() as u32;
+            let rc = unsafe { MsiRecordGetStringW(rec.0, field, Some(PWSTR(buf.as_mut_ptr())), Some(&mut cap)) };
+            if rc != ERROR_SUCCESS {
+                return Err(format!("MsiRecordGetStringW(field {field}) failed: {rc}"));
+            }
+            row.push(String::from_utf16_lossy(&buf[..cap as usize]));
+        }
+        rows.push(row);
+    }
+    Ok(rows)
 }

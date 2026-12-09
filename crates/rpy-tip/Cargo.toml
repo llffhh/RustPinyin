@@ -9,5 +9,36 @@ publish.workspace = true
 name = "rpy_tip"
 crate-type = ["cdylib", "rlib"]
 
+[features]
+# Test seam for the locked reload tests (fix_note.md §6). Adds two test-only exports. Never enabled for the release
+# DLL, the MSI or the CI release artifact; CI builds it in its own target directory.
+test-seam = []
+
 [dependencies]
+rpy-core.workspace = true
+rpy-engine.workspace = true
+rpy-dict.workspace = true
 windows-core.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Direct2D",
+    "Win32_Graphics_Direct2D_Common",
+    "Win32_Graphics_DirectWrite",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Gdi",
+    "Foundation_Numerics",
+    "Win32_System_Com",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_Registry",
+    "Win32_UI_Accessibility",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_TextServices",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_System_Ole",
+    "Win32_System_Variant",
+    "UI_ViewManagement",
+] }

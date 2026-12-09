@@ -12,6 +12,11 @@ use std::process::Command;
 
 use rpy_smoke::*;
 
+/// The same SDDL rule as the acceptance tests (fix_note.md §6), shared by path so no dependency changes.
+#[allow(dead_code)]
+#[path = "../../src/sddl.rs"]
+mod sddl;
+
 const TESTHOST: &str = env!("CARGO_BIN_EXE_rpy-testhost");
 
 fn notepad_ready() -> (Win, uiautomation::UIElement) {
@@ -820,4 +825,270 @@ fn inv15_host_process_state_unchanged() {
         bracket(&st, "now"),
         "INV-15: process-wide state unchanged: {st}"
     );
+}
+
+// ----------------------------------------------------------------------------- Fix path: C-85 install folder ACL
+
+/// True when this process can get past the install folder's DACL through an administrator grant:
+/// the token is elevated, or Administrators is enabled in it (UAC off). `None` if it cannot be told.
+fn admin_capable_token() -> Option<bool> {
+    use windows::Win32::Foundation::{HANDLE, HLOCAL, LocalFree};
+    use windows::Win32::Security::Authorization::ConvertStringSidToSidW;
+    use windows::Win32::Security::{
+        CheckTokenMembership, GetTokenInformation, PSID, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation,
+    };
+    use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+    use windows::core::{BOOL, HSTRING};
+    unsafe {
+        let mut token = HANDLE::default();
+        OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).ok()?;
+        let mut el = TOKEN_ELEVATION::default();
+        let mut len = 0u32;
+        GetTokenInformation(
+            token,
+            TokenElevation,
+            Some(&mut el as *mut _ as *mut core::ffi::c_void),
+            std::mem::size_of::<TOKEN_ELEVATION>() as u32,
+            &mut len,
+        )
+        .ok()?;
+        let mut admins = PSID::default();
+        ConvertStringSidToSidW(&HSTRING::from("S-1-5-32-544"), &mut admins).ok()?;
+        let mut member = BOOL(0);
+        let r = CheckTokenMembership(None, admins, &mut member);
+        let _ = LocalFree(Some(HLOCAL(admins.0)));
+        r.ok()?;
+        Some(el.TokenIsElevated != 0 || member.as_bool())
+    }
+}
+
+/// The DACL of `path` as SDDL, read with this process's own token.
+fn dacl_sddl(path: &Path) -> Result<String, String> {
+    use windows::Win32::Foundation::{HLOCAL, LocalFree};
+    use windows::Win32::Security::Authorization::{
+        ConvertSecurityDescriptorToStringSecurityDescriptorW, GetNamedSecurityInfoW, SDDL_REVISION_1, SE_FILE_OBJECT,
+    };
+    use windows::Win32::Security::{DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR};
+    use windows::core::{HSTRING, PWSTR};
+    unsafe {
+        let mut sd = PSECURITY_DESCRIPTOR::default();
+        let rc = GetNamedSecurityInfoW(
+            &HSTRING::from(path.as_os_str()),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION,
+            None,
+            None,
+            None,
+            None,
+            &mut sd,
+        );
+        if rc.0 != 0 {
+            return Err(format!("GetNamedSecurityInfoW({}) failed: {}", path.display(), rc.0));
+        }
+        let mut s = PWSTR::null();
+        let r = ConvertSecurityDescriptorToStringSecurityDescriptorW(
+            sd,
+            SDDL_REVISION_1,
+            DACL_SECURITY_INFORMATION,
+            &mut s,
+            None,
+        );
+        let out = r.map(|()| s.to_string().unwrap_or_default()).map_err(|e| e.to_string());
+        let _ = LocalFree(Some(HLOCAL(s.0 as *mut core::ffi::c_void)));
+        let _ = LocalFree(Some(HLOCAL(sd.0)));
+        out
+    }
+}
+
+/// Fix path (fix_note.md §6, test 3): C-84, C-66, C-65/B.5, C-52, C-80, J-01 (C-85 implementation site).
+/// An ordinary, non-elevated user can list the install folder, read the TIP and its data, read the
+/// folder's DACL (which grants BUILTIN\Users and both AppContainer SIDs Read & Execute, inherited),
+/// and run rpy-ctl, which reaches (or starts) the broker. Must run from a non-elevated token: an
+/// elevated or Administrators-enabled token passes through the BA ACE and hides the defect.
+/// After this test, run J-01 and J-08 in the same non-elevated session.
+#[test]
+#[ignore = "smoke E2E: staging VM only, from a NON-elevated session"]
+fn c84_j01_standard_user_can_use_install() {
+    match admin_capable_token() {
+        Some(false) => {}
+        Some(true) => panic!(
+            "C-84: refusing to run from an elevated or Administrators-enabled token; the defect is invisible \
+             through the BA ACE. Run the smoke suite from a non-elevated session"
+        ),
+        None => panic!("C-84: could not read this process's token elevation"),
+    }
+    let dir = install_dir();
+
+    let listing = std::fs::read_dir(&dir).map(|rd| rd.flatten().count());
+    assert!(
+        matches!(listing, Ok(n) if n > 0),
+        "C-84: a standard user can list {}: {listing:?}",
+        dir.display()
+    );
+
+    let tips = tip_dll_dirs();
+    assert!(
+        !tips.is_empty(),
+        "C-84: bin\\<version>\\rpy_tip.dll is visible to a standard user"
+    );
+    let mut files: Vec<PathBuf> = tips.iter().map(|d| d.join("rpy_tip.dll")).collect();
+    files.push(dir.join("data").join("system.rpylex"));
+    files.push(dir.join("data").join("s2t.rpyconv"));
+    for f in &files {
+        let r = std::fs::File::open(f).and_then(|mut h| {
+            let mut b = [0u8; 16];
+            std::io::Read::read(&mut h, &mut b)
+        });
+        assert!(
+            matches!(r, Ok(n) if n > 0),
+            "C-84/C-66: a standard user can open and read {}: {r:?}",
+            f.display()
+        );
+    }
+
+    let icacls = Command::new("icacls").arg(&dir).output().expect("run icacls");
+    assert!(
+        icacls.status.success(),
+        "C-84: icacls on the install folder succeeds for a standard user: {}",
+        out_text(&icacls)
+    );
+    // icacls prints localised account names, so the grants are checked on the SDDL form.
+    let sddl = dacl_sddl(&dir).unwrap_or_else(|e| panic!("C-84: read the install folder DACL: {e}"));
+    let aces = sddl::parse_dacl(&sddl).unwrap_or_else(|e| panic!("C-85: parse {sddl}: {e}"));
+    let v = sddl::install_folder_violations(&aces);
+    assert!(
+        v.is_empty(),
+        "C-85/C-84: the effective install folder DACL\n{sddl}\nicacls:\n{}\nviolations:\n  {}",
+        out_text(&icacls),
+        v.join("\n  ")
+    );
+
+    let o = ctl(&["status"]);
+    assert_eq!(
+        o.status.code(),
+        Some(0),
+        "C-80/C-65/C-52: rpy-ctl status exits 0 for a standard user (rpy-ctl and rpy-broker are executable): {}",
+        out_text(&o)
+    );
+}
+
+// ----------------------------------------------------------------------------- Fix path: candidate window after a DLL reload
+
+/// How long TSF may take to free an unused `rpy_tip.dll`. COM frees an apartment DLL about ten minutes after
+/// `DllCanUnloadNow` first returns S_OK, so the wait covers one full delay.
+const TIP_UNLOAD_WAIT: std::time::Duration = std::time::Duration::from_secs(11 * 60);
+
+fn tip_loaded_in(pid: u32) -> bool {
+    modules_of(pid).iter().any(|m| m == "rpy_tip.dll")
+}
+
+/// Asks the window's thread to switch its input language to the keyboard layout id `klid` (`"00000409"`,
+/// `"00000804"`). The window's default procedure handles WM_INPUTLANGCHANGEREQUEST. With zh-CN this activates
+/// the language's current input profile, which on the staging VM is RustPinyin.
+fn request_input_language(w: Win, klid: &str) {
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::UI::Input::KeyboardAndMouse::{ACTIVATE_KEYBOARD_LAYOUT_FLAGS, LoadKeyboardLayoutW};
+    use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_INPUTLANGCHANGEREQUEST};
+    let hkl = unsafe { LoadKeyboardLayoutW(&windows::core::HSTRING::from(klid), ACTIVATE_KEYBOARD_LAYOUT_FLAGS(0)) }
+        .unwrap_or_else(|e| panic!("load keyboard layout {klid}: {e}"));
+    unsafe {
+        PostMessageW(
+            Some(w.hwnd()),
+            WM_INPUTLANGCHANGEREQUEST,
+            WPARAM(0),
+            LPARAM(hkl.0 as isize),
+        )
+    }
+    .unwrap_or_else(|e| panic!("request input language {klid}: {e}"));
+    pause(1500);
+}
+
+/// Waits until `rpy_tip.dll` leaves the process. If it never does, the run is inconclusive, never passed.
+fn wait_tip_unloaded(pid: u32, after: &str) {
+    assert!(
+        wait_until(TIP_UNLOAD_WAIT, || !tip_loaded_in(pid)),
+        "C-71: INCONCLUSIVE, NOT PASSED: rpy_tip.dll stayed loaded in Notepad (pid {pid}) for {}s after {after}; \
+         TSF frees unused DLLs on its own schedule. Re-run, or do the round trip by hand (fix_note.md §6 test 5)",
+        TIP_UNLOAD_WAIT.as_secs()
+    );
+}
+
+/// Types `shi` and requires the candidate window, then runs J-02's paging and selection.
+fn shi_shows_list_and_selects(doc: &uiautomation::UIElement, when: &str) {
+    type_keys("shi");
+    let list =
+        wait_candidate_window(3 * SEC).unwrap_or_else(|| panic!("C-71/J-02: IME_Candidate_Window appears {when}"));
+    assert!(!candidate_items(&list).is_empty(), "C-76: the list has items {when}");
+    tap(vk_for('='));
+    pause(400);
+    let list = wait_candidate_window(2 * SEC).unwrap_or_else(|| panic!("C-71: still shown after paging {when}"));
+    let page2 = candidate_names(&list);
+    assert!(
+        page2.len() >= 3,
+        "fixture: page 2 of shi has at least 3 items {when}: {page2:?}"
+    );
+    tap(vk_for('3'));
+    assert!(
+        wait_text_ends_with(doc, &page2[2]),
+        "J-02: committed text equals item 3 on page 2 {when} ({:?})",
+        page2[2]
+    );
+}
+
+/// C-71, C-68, J-02 (fix_note.md §6 test 5). In ONE Notepad process, the candidate window still appears after
+/// `rpy_tip.dll` is unloaded and loaded again: first through an input-method round trip, then through an
+/// uninstall and reinstall of the MSI (`RPY_SMOKE_MSI`) while Notepad stays open. If the DLL never leaves
+/// Notepad, the test fails as INCONCLUSIVE (not passed). It leaves RustPinyin installed.
+/// Manual fallback: do the same steps by hand with Win+Space and a Process Explorer DLL view.
+/// The UIA part of fix_note.md §4 item 3 is a manual Phase 4 check (fix_note.md §6 test 6, §11).
+#[test]
+#[ignore = "smoke E2E: staging VM only (needs RPY_SMOKE_MSI; can take over 20 minutes)"]
+fn c71_j02_candidate_window_after_input_method_round_trip() {
+    let msi = env_path("RPY_SMOKE_MSI");
+    let (np, doc) = notepad_ready();
+    let pid = np.pid();
+
+    // 1. As J-02, in a process where the DLL was loaded once.
+    shi_shows_list_and_selects(&doc, "on the first load");
+    assert!(tip_loaded_in(pid), "setup: rpy_tip.dll is loaded in Notepad");
+
+    // 2. Input-method round trip: switch away until TSF frees the DLL, then back.
+    request_input_language(np, "00000409");
+    wait_tip_unloaded(pid, "switching Notepad to another input method");
+    request_input_language(np, "00000804");
+    focus(&doc);
+    assert_eq!(np.pid(), pid, "setup: the same Notepad process");
+    shi_shows_list_and_selects(&doc, "after the input-method round trip reloaded rpy_tip.dll");
+    assert!(
+        tip_loaded_in(pid),
+        "setup: switching back reloaded rpy_tip.dll in the same Notepad"
+    );
+
+    // 3. Uninstall and reinstall while the same Notepad stays open.
+    escape();
+    for code in product_codes() {
+        let s = Command::new("msiexec")
+            .args(["/x", &code, "/qn", "/norestart"])
+            .status()
+            .expect("msiexec /x");
+        assert!(
+            matches!(s.code(), Some(0) | Some(3010)),
+            "setup: uninstall succeeds ({s:?})"
+        );
+    }
+    wait_tip_unloaded(pid, "uninstalling the MSI");
+    let s = Command::new("msiexec")
+        .args(["/i", msi.to_str().unwrap(), "/qn", "/norestart"])
+        .status()
+        .expect("msiexec /i");
+    assert!(
+        matches!(s.code(), Some(0) | Some(3010)),
+        "setup: reinstall succeeds ({s:?})"
+    );
+    select_ime();
+    request_input_language(np, "00000409");
+    request_input_language(np, "00000804");
+    focus(&doc);
+    assert_eq!(np.pid(), pid, "setup: the same Notepad process");
+    shi_shows_list_and_selects(&doc, "after an uninstall and reinstall with Notepad open");
 }

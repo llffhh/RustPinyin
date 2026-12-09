@@ -6,3 +6,5 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+rpy-dict.workspace = true
+rpy-engine.workspace = true

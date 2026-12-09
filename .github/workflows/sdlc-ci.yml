@@ -2,9 +2,11 @@
 # Copied by /setup-sdlc to .github/workflows/sdlc-ci.yml.
 #
 # Language-agnostic security gates (secrets, dependency CVEs, SAST) run as-is.
-# The lint-test job is a placeholder: it FAILS until you replace the commands
-# marked SETUP with the ones for the stack pinned in design.md (Phase 1), including
-# the locked acceptance suite from Phase 1.5.
+# RustPinyin M1 (design.md B.1, B.7, B.9): lint-test runs on windows-2025 (fmt, clippy, unit tests, the locked
+# acceptance suite in debug and release); installer builds the MSI with WiX 7.0.1 on windows-2025 and uploads it
+# (B.8); inv17-portability runs the portable crates on ubuntu-24.04 (INV-17).
+# The smoke E2E tests (tests/acceptance/smoke) run against staging in Phase 4, never here.
+# The Rust toolchain is the one pinned in rust-toolchain.toml; rustup installs it on first use.
 #
 # CI only blocks a merge when its jobs are required status checks:
 # Settings → Rules → Rulesets (or Branches) → on main, require a pull request
@@ -80,21 +82,112 @@ jobs:
 
   lint-test:
     name: lint-test
-    runs-on: ubuntu-latest
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Format and lint
+        run: |
+          cargo fmt --all --check
+          cargo clippy --workspace --all-targets -- -D warnings
+      - name: Unit tests
+        run: cargo test --workspace --exclude rpy-acceptance --exclude rpy-smoke
+      - name: Build release binaries
+        run: cargo build --release --workspace
+      - name: Build the system lexicon and converter from the vendored sources
+        run: |
+          mkdir -p target/rpy-data
+          cargo run --release -p rpy-dictc -- rime --dict data/sources/rime-luna-pinyin/luna_pinyin.dict.yaml --essay data/sources/rime-essay/essay.txt --out target/rpy-data/system.rpylex --source "rime-luna-pinyin@84685a7 + rime-essay@d95eeae"
+          cargo run --release -p rpy-dictc -- opencc --phrases data/sources/opencc/STPhrases.txt --chars data/sources/opencc/STCharacters.txt --out target/rpy-data/s2t.rpyconv --source "OpenCC@f850085"
+      # The INV-11/INV-17 isolation tests run `cargo tree --target all --offline`, which needs every
+      # locked crate for every target in the cache, not just the ones the Windows build downloaded.
+      - name: Fetch all locked crates (all targets)
+        run: cargo fetch --locked
+      - name: Acceptance tests (debug)
+        run: cargo test -p rpy-acceptance
+      - name: Acceptance tests (release, real data)
+        env:
+          RPY_SYSTEM_LEXICON: ${{ github.workspace }}/target/rpy-data/system.rpylex
+          RPY_S2T_CONVERTER: ${{ github.workspace }}/target/rpy-data/s2t.rpyconv
+        run: cargo test -p rpy-acceptance --release
+      # C-71, C-68 (fix_note.md §6 tests 1-2): the locked reload tests load a DLL built with the test-only
+      # `test-seam` feature. It is built in its own target directory, so the release DLL above (tests 3-4, and the
+      # one the installer job ships) never contains the seam. Test wiring only: no install, no registration,
+      # nothing that needs elevation.
+      - name: Candidate window after a DLL reload (C-71, C-68; seam DLL, test only)
+        shell: pwsh
+        run: |
+          cargo build -p rpy-tip --release --features test-seam --target-dir target/seam
+          if ($LASTEXITCODE -ne 0) { throw 'Could not build the seam DLL (rpy-tip --features test-seam).' }
+          $env:RPY_SEAM_DLL = Join-Path $env:GITHUB_WORKSPACE 'target/seam/release/rpy_tip.dll'
+          cargo test -p rpy-acceptance --release --test tip_unload -- --ignored
+          if ($LASTEXITCODE -ne 0) { throw 'C-71/C-68: the candidate window does not survive a DLL reload, or DllCanUnloadNow is wrong.' }
+      - name: Smoke tests compile (not run; they run on staging in Phase 4)
+        run: cargo test -p rpy-smoke --no-run
+
+  # design.md B.8 (revision 4): the MSI is built only here, never on a developer PC. WiX 7.0.1 is the dotnet tool
+  # pinned in .config/dotnet-tools.json; installer/build-msi.ps1 runs it and writes the MSI and its SHA-256.
+  installer:
+    name: installer
+    runs-on: windows-2025
+    timeout-minutes: 45
+    needs: lint-test
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The .NET SDK that runs the WiX tool.
+      - name: Install the .NET SDK
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: |
+            8.0.x
+            10.0.x
+      - name: Build release binaries
+        run: cargo build --release --workspace
+      - name: Build the system lexicon and converter from the vendored sources
+        run: |
+          mkdir -p target/rpy-data
+          cargo run --release -p rpy-dictc -- rime --dict data/sources/rime-luna-pinyin/luna_pinyin.dict.yaml --essay data/sources/rime-essay/essay.txt --out target/rpy-data/system.rpylex --source "rime-luna-pinyin@84685a7 + rime-essay@d95eeae"
+          cargo run --release -p rpy-dictc -- opencc --phrases data/sources/opencc/STPhrases.txt --chars data/sources/opencc/STCharacters.txt --out target/rpy-data/s2t.rpyconv --source "OpenCC@f850085"
+      - name: Build the MSI (WiX 7.0.1, dotnet tool)
+        shell: pwsh
+        run: ./installer/build-msi.ps1
+      # C-85 (fix_note.md §6, test 2): the locked CI-only test reads the MsiLockPermissionsEx row of the MSI built above
+      # and checks that the install folder DACL grants BUILTIN\Users, ALL APPLICATION PACKAGES and ALL RESTRICTED
+      # APPLICATION PACKAGES read and execute. The portable test of the same rule runs in the acceptance step.
+      - name: Check the built MSI's install folder ACL (C-85, CI only)
+        shell: pwsh
+        run: |
+          $msis = @(Get-ChildItem -Path target/installer -Filter 'RustPinyin-*.msi')
+          if ($msis.Count -ne 1) { throw "Expected one RustPinyin-*.msi in target/installer, found $($msis.Count)." }
+          $env:RPY_SMOKE_MSI = $msis[0].FullName
+          cargo test -p rpy-acceptance --test install_acl -- --ignored
+          if ($LASTEXITCODE -ne 0) { throw 'C-85: the built MSI does not grant BUILTIN\Users read and execute on the install folder.' }
+      # Unsigned unless the signing secret is configured (C-88); the release step attaches the same files.
+      - name: Upload the MSI
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: RustPinyin-msi
+          if-no-files-found: error
+          path: |
+            target/installer/*.msi
+            target/installer/*.msi.sha256
+
+  inv17-portability:
+    name: inv17-portability
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # SETUP: add the toolchain step for the pinned stack here, pinned to a SHA
-      # (e.g. actions/setup-node, actions/setup-python, actions/setup-go), then install dependencies.
-      - name: Lint
-        # SETUP: replace with the linter (and type checker) for the stack, e.g. `npm run lint && npx tsc --noEmit`.
-        run: echo "::error::Lint command not configured in sdlc-ci.yml (see SETUP)" && exit 1
-      - name: Unit tests
-        # SETUP: replace with the test command, e.g. `npm test`, `pytest`, `go test ./...`.
-        run: echo "::error::Test command not configured in sdlc-ci.yml (see SETUP)" && exit 1
-      - name: Acceptance tests
-        # SETUP: replace with the command that runs the locked acceptance suite (tests/acceptance/),
-        # excluding tests/acceptance/smoke/ — the smoke E2E tests run against staging in Phase 4.
-        run: echo "::error::Acceptance test command not configured in sdlc-ci.yml (see SETUP)" && exit 1
+      # INV-17: the engine, the dictionary (all features) and the portable parts of core build and test on Linux.
+      - name: Portable crates build and test
+        run: |
+          cargo test -p rpy-engine -p rpy-dict --all-features -p rpy-core
+      - name: The engine has no Windows dependency
+        run: |
+          ! cargo tree -p rpy-engine -i windows --edges normal 2>/dev/null | grep -q "^windows"

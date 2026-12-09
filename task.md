@@ -3,8 +3,8 @@
 > **Workflow:** Standard SDLC — Phase 2 (Coder)
 > **Assigned to:** `coder` subagent (`.claude/agents/coder.md`)
 > **Coder model:** `claude-haiku-5-5`, effort `high` (pinned in `coder.md` frontmatter; record any change here)
-> **Source of truth:** `design.md` revision 2. Section A is the WHAT (clauses C-01–C-89, errors E-01–E-30, invariants INV-01–INV-19). Section B is the WHERE (stack, components, trust boundaries, persistence)
-> **Status:** `Blocked` — `design.md` revision 2 and this `task.md` were approved by the user on 2026-12-05 ("Approve with defaults"). The revision 3 amendment (Phase 1.5 gaps G-1, G-2 and minor ambiguities) was approved by the user on 2026-12-05 ("Approve revision 3"), with Q-13 resolved as yes (Auditor review plus a Phase 4 manual checklist for the B.7a (b) items; the user runs the C-73 two-monitor check if they have a second monitor, otherwise it is recorded as Auditor review only). Waiting for the Phase 1.5 baseline
+> **Source of truth:** `design.md` revision 4 (approved by the user on 2026-12-05). Section A is the WHAT (clauses C-01–C-93, errors E-01–E-30, invariants INV-01–INV-20). Section B is the WHERE (stack, components, trust boundaries, persistence)
+> **Status:** `In Progress` — Phase 1.5 baseline locked at `a8927d9`; data vendored; ready for the Coder. `design.md` revision 2 and this `task.md` were approved by the user on 2026-12-05 ("Approve with defaults"). The revision 3 amendment (Phase 1.5 gaps G-1, G-2 and minor ambiguities) was approved by the user on 2026-12-05 ("Approve revision 3"), with Q-13 resolved as yes (Auditor review plus a Phase 4 manual checklist for the B.7a (b) items; the user runs the C-73 two-monitor check if they have a second monitor, otherwise it is recorded as Auditor review only). The revision 4 amendment (the user's decisions on the Coder round 2 questions: Direct2D renderer, unreadable input scope composes without learning, `thiserror` and `embed-resource` dropped, MSI built in CI only) was approved by the user on 2026-12-05 ("Approve revision 4"). **Re-baseline pending:** new acceptance tests for C-93 and INV-20 need a Phase 1.5 re-baseline before the next Coder round.
 
 ---
 
@@ -13,15 +13,22 @@
 <!-- On re-baselining, add the new SHA as a new line; never delete earlier lines (audit trail). -->
 - **Directory:** `tests/acceptance/`
 - **Baseline SHA:** `a8927d92bbffcc83be340f8a6fe4b67a11471cc8` — 2026-12-05 — initial baseline (design.md revision 3, approved by the user 2026-12-05: "Approve revision 3"; Standard tier, no coverage-table gate)
+- **Baseline SHA:** `ccfb9905391001dbedc2d381aabd9a665097f29f` — 2026-12-05 — re-baseline, defects A (INV-18 assertion in `engine_properties.rs` asserted more than C-14/C-19) and B (`RawPipe` synchronous-handle deadlock in `src/win.rs`) reported by the Coder
+- **Baseline SHA:** `cbf1144785af23f0993d8e571087f9a9ab88a167` — 2026-12-06 — re-baseline, Phase 1 revision 4 (approved by the user 2026-12-05: "Approve revision 4"): C-93 and INV-20 tests, C-28 off-inventory note test; `ScopeQuery`/`scopes_from_query` stubs added to `rpy-core`
+- **Baseline SHA:** `3337bd49f8101307c2c5eb4ab5ad78f276c59f52` — 2026-12-08 — Fix path, C-85 ACL (fix_note.md approved by the user 2026-12-08: "Approve fix note"): reproducing tests `c85_c84_install_folder_sddl_grants_users_read`, `c85_built_msi_lock_permissions_grant_users_read` (CI only, `RPY_SMOKE_MSI`), smoke `c84_j01_standard_user_can_use_install`
+- **Baseline SHA:** `913ad5b89c3e50b58f0b4d4ff64a864348d41736` — 2026-12-09 — Fix path, candidate window after a DLL reload (fix_note.md approved by the user 2026-12-08: "Approve fix note", including the `test-seam` seam and §4 item 3): reproducing tests `c71_c68_candidate_window_after_dll_reload`, `c68_dllcanunloadnow_false_while_a_window_exists` (both CI only, `RPY_SEAM_DLL`, `--ignored`), `c68_dllcanunloadnow_counts_factory_and_locks`, guard `a6_release_dll_has_no_test_seam`, smoke `c71_j02_candidate_window_after_input_method_round_trip`; CI step in `lint-test` (fix_note.md §11)
 
 ## Coder Checkpoints (filled by Claude — orchestrator, before each Coder invocation)
 <!-- Read-only for the Coder. The Auditor's boundary check compares against the latest line. Add one line per invocation; never delete earlier lines (audit trail). -->
 <!-- Trigger: initial | rejected by <phase> | re-baseline | Phase 1 revision. Any commit after the latest checkpoint (re-baseline, Phase 1 revision) needs a new checkpoint before the Coder runs again. -->
 <!-- Rejection limit: the first three "rejected by" lines need no decision. Before writing the fourth (and every later one), stop and ask the user; record the decision on that line, e.g. "rejected by Auditor — round 5 approved by [user]". -->
-- **Checkpoint SHA:** `<sha>` — YYYY-MM-DD HH:MM — invocation 1 — initial
+- **Checkpoint SHA:** `efea4ca0a168e98fc3f9ded34417e4d138213884` — 2026-12-05 18:58 — invocation 1 — initial
+- **Checkpoint SHA:** `0f6d68006cc3eba3f1c62e2cd0139b8875e38b43` — 2026-12-05 20:37 — invocation 2 — re-baseline (ccfb990) + incomplete handoff from invocation 1 (not a rejection)
+- **Checkpoint SHA:** `b8e5b03417d38fb1fdf60314c24222646446c032` — 2026-12-06 00:04 — invocation 3 — Phase 1 revision 4 + re-baseline (cbf1144); Direct2D deviation fix (not a rejection)
+- **Checkpoint SHA:** `455051835e94125cddbe1bc559d5bfb36a7cf420` — 2026-12-06 00:37 — invocation 4 — rejected by Auditor (rejection 1 of 3)
 
 ## Prerequisites (orchestrator, before the first Coder invocation)
-- [ ] Pinned data sources vendored into `data/sources/`, with `SOURCES.toml` recording the commit SHA and the SHA-256 of each file:
+- [x] Pinned data sources vendored (2026-12-05: rime-luna-pinyin@84685a7, rime-essay@d95eeae, OpenCC@f850085) into `data/sources/`, with `SOURCES.toml` recording the commit SHA and the SHA-256 of each file:
   - rime-luna-pinyin and rime-essay (LGPL-3.0)
   - OpenCC `STPhrases.txt` and `STCharacters.txt` (Apache-2.0)
 
@@ -29,106 +36,723 @@
 - [x] Open questions in design.md B.9 answered: all resolved with their defaults on 2026-12-05 (Q-01 yes, Q-02 yes, Q-06 yes, Q-07 yes, Q-08 yes, Q-09 off, Q-10 yes, Q-11 yes, Q-12 yes)
 
 ## Setup & Scaffolding
-- [ ] Cargo workspace with the packages in design.md A.1 (`rpy-engine`, `rpy-dict`, `rpy-core`, `rpy-tip`, `rpy-broker`, `rpy-ctl`, `rpy-dictc`) plus the existing `tests/acceptance` packages as members (you choose the file layout)
-- [ ] `rust-toolchain.toml` pinned to 1.100.1, edition 2024; `rpy-tip` built with `panic = "unwind"` (C-68)
-- [ ] Dependencies exactly as in design.md B.1 "Allowed dependencies", at the pinned versions; `Cargo.lock` committed
-- [ ] Licence files: `LICENSE-MIT`, `LICENSE-APACHE`, `NOTICE` (project + OpenCC attribution), and the LGPL-3.0/GPL-3.0 texts for the Rime data
-- [ ] CI: replace the SETUP placeholders in `.github/workflows/sdlc-ci.yml`:
+- [x] Cargo workspace with the packages in design.md A.1 (`rpy-engine`, `rpy-dict`, `rpy-core`, `rpy-tip`, `rpy-broker`, `rpy-ctl`, `rpy-dictc`) plus the existing `tests/acceptance` packages as members (you choose the file layout)
+- [x] `rust-toolchain.toml` pinned to 1.100.1, edition 2024; `rpy-tip` built with `panic = "unwind"` (C-68)
+- [x] Dependencies exactly as in design.md B.1 "Allowed dependencies", at the pinned versions; `Cargo.lock` committed
+  - not ticked (iteration 2): `git diff` of `Cargo.lock` against HEAD is empty, so the lock is unchanged since the checkpoint; `thiserror` (design B.1 "Errors") is in the lock but no workspace crate uses it; `embed-resource` (design B.1 build) is not in the lock and cannot be resolved offline; both stay declared in the root `Cargo.toml` (decisions in Iteration 2)
+  - ticked in iteration 3: `thiserror` and `embed-resource` are removed from the root `Cargo.toml` (revision 4). `cargo check --locked --offline --workspace` passes, and `Cargo.lock` has no diff. `thiserror` stays in the lock only as a transitive dependency of the pinned `rusqlite` (`sqlite-wasm-rs` to `rsqlite-vfs`), which B.1 allows. `embed-resource` is not in the lock. No manifest warnings remain
+- [x] Licence files: `LICENSE-MIT`, `LICENSE-APACHE`, `NOTICE` (project + OpenCC attribution), and the LGPL-3.0/GPL-3.0 texts for the Rime data
+  - done in iteration 3: the orchestrator added the official `licenses/GPL-3.0.txt` and removed the placeholder. The references to `GPL-3.0-MISSING.txt` in both `NOTICE` files and in `installer/build-msi.ps1` are updated; `build-msi.ps1` now requires `licenses\GPL-3.0.txt` in its input list
+  - partly done in iteration 1 and checked in iteration 2: root and `licenses/` copies of `LICENSE-MIT`, `LICENSE-APACHE` and `NOTICE` (with the Rime and OpenCC attribution); `licenses/rime/LICENSE-LGPL-3.0`; `licenses/opencc/LICENSE-APACHE-2.0`. The GPL-3.0 full text is not available offline, so `licenses/GPL-3.0-MISSING.txt` stands in for it and this item stays open until `licenses/GPL-3.0.txt` is added (Iteration 2)
+- [x] CI: replace the SETUP placeholders in `.github/workflows/sdlc-ci.yml`:
   - the `lint-test` job runs on `windows-2025`: fmt, clippy `-D warnings`, unit tests, and `cargo test -p rpy-acceptance` in debug and `--release`
   - add an `ubuntu-24.04` job for INV-17
   - smoke tests are not run in CI
+  - done in iteration 2: `lint-test` builds the release workspace, builds the data with `rpy-dictc`, runs the acceptance suite in debug and in release with `RPY_SYSTEM_LEXICON` and `RPY_S2T_CONVERTER`, and builds the smoke package with `--no-run`; `inv17-portability` runs on `ubuntu-24.04`
 
 ## Acceptance Tests (Locked — Run Only)
 <!-- Written by the Reviewer (Phase 2 Regulated, Phase 1.5 Standard). Do not create, modify, or delete anything in the acceptance directory. -->
 <!-- Standard: smoke/ holds E2E tests that run against staging in Phase 4 — do not run them here. -->
-<!-- If a test looks wrong, stop and report it under "Flagged for Auditor" with the test name and clause ID. -->
-- [ ] Ran the acceptance suite before writing code — all tests FAILING (red)
+<!-- If a test looks wrong, stop and report it under "Flagged for Auditor" with the test name and clause ID; do not edit the test. -->
+- [x] Ran the acceptance suite before writing code — all tests FAILING (red). Recorded by the orchestrator before this invocation: 286 failed, 9 passed, 1 ignored (see Iteration 1 notes)
 
 ## Core Implementation
 <!-- Implement only what is needed to make the acceptance tests pass. -->
 <!-- Respect component and trust boundaries in design.md Section B. Internal HOW is your choice. -->
-- [ ] **Engine (`rpy-engine`)** — C-01–C-25, INV-01–INV-07, INV-18; no Windows dependency (INV-17):
+- [x] **Engine (`rpy-engine`)** — C-01–C-25, INV-01–INV-07, INV-18; no Windows dependency (INV-17):
   - syllable inventory and full-pinyin graph, fuzzy pairs
   - sentence candidate, ranking, paging and keys, partial selection
   - learning records and session overlay
   - punctuation that follows the mode, Shift-tap mode switch
   - script switch, Traditional display through `ScriptConverter`
-- [ ] **Dictionary (`rpy-dict`)** — C-26–C-36, INV-08, INV-10:
+  - note: `inv07_inv18_just_learned_goes_first` fails on a defective assertion, see Flagged for Auditor item 1
+- [x] **Dictionary (`rpy-dict`)** — C-26–C-36, INV-08, INV-10:
   - `.rpylex` and `.rpyconv` formats with safe readers
   - `CompiledConverter` following the C-25 algorithm
   - `UserStore` (feature `store`): learn, forget, import, export, clear, backups, restore, corruption recovery
-- [ ] **Dict compiler (`rpy-dictc`)** — the `rime` and `opencc` subcommands with deterministic output and licence metadata (C-28); produce `system.rpylex` and `s2t.rpyconv` from the vendored sources
-- [ ] **Core (`rpy-core`)** — C-37–C-45, C-89, INV-09, INV-19, plus C-46 and C-50 for the IPC parts:
+- [x] **Dict compiler (`rpy-dictc`)** — the `rime` and `opencc` subcommands with deterministic output and licence metadata (C-28); produce `system.rpylex` and `s2t.rpyconv` from the vendored sources
+- [x] **Core (`rpy-core`)** — C-37–C-45, C-89, INV-09, INV-19, plus C-46 and C-50 for the IPC parts:
   - config schema, loading and default template; `state.toml` model
   - the built-in style and contrast check
   - host policy, candidate-window placement, `ShiftTapDetector`, `ffi_guard`
   - revision 3 seams: `resolve_caret` (C-90), `OutboundQueue` (C-91), `RetryGate` (C-92); the TIP must use them
+  - revision 4: `ScopeQuery` + `scopes_from_query` (C-93); a failed scope query maps to `[Private]` (INV-20)
   - `code()` on every public error type, returning the A.11 ID; E-14 `Display` names the key (A.1, G-1)
   - IPC types and framing, and the pipe client with its server identity check
-- [ ] **Broker (`rpy-broker`)** — C-39, C-47–C-54, INV-12, INV-13, B.6:
+- [x] **Broker (`rpy-broker`)** — C-39, C-47–C-54, INV-12, INV-13, B.6:
   - windowless single-instance pipe server with the client identity check
   - authorisation by client kind, validation and rate limit
   - user layer in shared memory, `state.toml` writes, config template and pickup
   - status, backup and restore, shutdown, logging without text, directory ACLs
-- [ ] **Ctl (`rpy-ctl`)** — the console commands `status`, `export`, `import`, `clear`, `restore-backup`, `config-path`, `check-config`, `enable` and `delete-my-data`, with the defined exit codes (C-80–C-83)
-- [ ] **TIP (`rpy-tip`)** — C-55–C-69, INV-14–INV-16:
+  - note: three acceptance tests deadlock on a harness defect, see Flagged for Auditor item 2
+- [x] **Ctl (`rpy-ctl`)** — the console commands `status`, `export`, `import`, `clear`, `restore-backup`, `config-path`, `check-config`, `enable` and `delete-my-data`, with the defined exit codes (C-80–C-83)
+- [x] **TIP (`rpy-tip`)** — C-55–C-69, INV-14–INV-16:
   - COM exports, registration and unregistration
   - activation and sinks, host traits and policy
   - key mapping with Shift-tap detection, Ctrl+Shift+F preserved key and script persistence through the broker
   - composition and display attribute, compartments
   - broker client, data loading, UI-element protocol, panic containment
   - no language-bar item and no other UI
-- [ ] **Candidate window (in `rpy-tip`)** — C-70–C-79:
+  - done in iteration 2: compartment sinks (C-64), UIElement protocol (C-67, `ui_element.rs`), INV-16 input-scope detection (`input_scope.rs`, fail-closed for the policy's scope kinds), display attribute provider (`display.rs`). The live TSF behaviour of these (compartment advise, scope read in a real context, attribute rendering) is not verified here and is listed under Iteration 2 Flagged
+- [x] **Candidate window (in `rpy-tip`)** — C-70–C-79:
   - layered, never activated, follows the caret
   - per-monitor DPI; one-row built-in style with light/dark, accent colour and script font
   - mouse, UIA provider, WinEvents, render-failure handling
-- [ ] **Installer (`installer/`, WiX 7.0.1)** — C-84–C-88:
+  - not ticked (iteration 2): the UIA provider (C-76, `uia.rs`) and the Windows accent colour (C-41, C-74, `accent.rs`) are implemented. The window is drawn with GDI (`window.rs`), but design B.1 names Direct2D and DirectWrite for it: this stack deviation is reported to the orchestrator to route back (Iteration 2)
+  - ticked in iteration 3: the window now draws with Direct2D and DirectWrite into a 32-bit premultiplied DIB (`render.rs`) and is presented with `UpdateLayeredWindow` (per-pixel alpha). The GDI drawing is gone. The layered, never-activated popup, per-monitor-v2 DPI (now taken from the caret's monitor, C-73), the accent colour, INV-19 contrast and the UIA provider are kept. A failed call drops the renderer and retries once with new resources (C-78). A second failure returns E-25 and the window hides. Unit tests read back the drawn pixels
+- [x] **Revision 4 changes** (design.md "What changed in revision 4"):
+  - [x] Candidate window renders with Direct2D + DirectWrite (B.1, with the listed `windows` features); any other renderer is replaced
+    - done in iteration 3. The `windows` features `Win32_Graphics_Direct2D`, `Win32_Graphics_Direct2D_Common`, `Win32_Graphics_DirectWrite`, `Win32_Graphics_Dxgi_Common` and `Win32_Graphics_Gdi` are enabled, and `Foundation_Numerics` is added for `Vector2`
+  - [x] TIP derives `scopes` through `scopes_from_query` (C-58, C-93); a field whose input scope cannot be read composes but sends no `Learn` (INV-20)
+    - done in iteration 3: `input_scope.rs` maps every read to `ScopeQuery::Read`, `NotSet` or `Failed`, and `rpy_core::scopes_from_query` produces the kinds. A failed read is `[Private]`
+  - [x] `thiserror` and `embed-resource` removed from the workspace manifests and `Cargo.lock`; error types use hand-written `Display`/`Error` with `E-xx: detail` text; `rpy-tip` `build.rs` runs `rc.exe` (Windows SDK 10.0.26100.0) for the icon and version resource, and passes the `.def` file to the linker
+    - done in iteration 3: `build.rs` prefers `rc.exe` from SDK 10.0.26100.0 and warns when it falls back to the newest SDK. It now also compiles a VERSIONINFO resource (B.1 "version info"). `Cargo.lock` keeps `thiserror` only as a transitive dependency of `rusqlite` (see the dependencies item)
+- [x] **Installer (`installer/`, WiX 7.0.1, built in CI only)** — C-84–C-88. Deliverables are the WiX sources plus a GitHub Actions job on `windows-2025` that installs the .NET SDK and WiX 7.0.1 as a dotnet tool, builds the MSI and uploads it as an artifact (design.md B.8, revision 4). No local MSI build is required:
   - per-machine x64 MSI: prerequisite check, versioned DLL folder, registration through `DllRegisterServer`
   - ACLs, HKLM Run, optional enable-for-user, silent install
   - uninstall order, major upgrade, optional signing step
-- [ ] **Branding resources** — placeholder black-and-white branding icon (16–48 px, 32-bit alpha) embedded in the DLL for the profile and the taskbar indicator (C-55, Q-08); not copied from Microsoft assets
-- [ ] All acceptance tests now PASSING (`cargo test -p rpy-acceptance` and `--release`)
+  - drafted in iteration 2, not built: `installer/RustPinyin.wxs`, `installer/build-msi.ps1` and `.config/dotnet-tools.json` (WiX 7.0.1). The offline environment has no WiX toolchain and no network, so the MSI is untested (Iteration 2)
+  - ticked in iteration 3 (revision 4, B.8: "WiX sources + CI build job"): the `installer` job in `.github/workflows/sdlc-ci.yml` runs on `windows-2025` after `lint-test`. It installs the .NET SDK, restores WiX 7.0.1 with `dotnet tool restore`, builds the release binaries and the data, runs `installer/build-msi.ps1`, and uploads `target/installer/*.msi` and its `.sha256` as the artifact `RustPinyin-msi`. The MSI is not built locally (expected). Open items: the action pins (see Iteration 3 Flagged) and the WiX EULA command (unverified)
+- [x] **Branding resources** — placeholder black-and-white branding icon (16–48 px, 32-bit alpha) embedded in the DLL for the profile and the taskbar indicator (C-55, Q-08); not copied from Microsoft assets
+  - done in iteration 2: `crates/rpy-tip/build.rs` generates the placeholder icon (16, 32 and 48 px, 32-bit alpha), compiles it with `rc.exe` and links it into the DLL; `ExtractAssociatedIcon` returns the 32 px icon at index 0; the DLL exports are exactly the four COM exports
+- [x] All acceptance tests now PASSING (`cargo test -p rpy-acceptance` and `--release`)
+  - done in iteration 2: release run 296 passed, 0 failed, 0 ignored, with `RPY_SYSTEM_LEXICON` and `RPY_S2T_CONVERTER` set (C-24 runs); debug run 295 passed, 0 failed, 1 ignored (C-24, release only). The tests that failed or did not run in iteration 1 pass against the re-baselined suite (ccfb990); the acceptance directory is unchanged
 
 ## Unit Tests
 <!-- One entry per module/function written above. Unit tests live outside the acceptance directory. -->
-- [ ] Write unit tests for the engine (graph construction, scoring, key state machine, punctuation, script re-rendering)
-- [ ] Write unit tests for the dictionary (format writers and readers, converter matching, user store, recovery)
-- [ ] Write unit tests for the dict compiler (Rime reading derivation, OpenCC parsing)
-- [ ] Write unit tests for core (config, state, style, policy, placement, Shift-tap detector, framing)
-- [ ] Write unit tests for the broker (authorisation, rate limit, path validation, generation publishing, state writes)
-- [ ] Write unit tests for `rpy-ctl` (argument parsing, `--yes` guard, exit codes)
-- [ ] Write unit tests for the TIP's Windows-independent logic (key mapping, host-trait derivation, row layout measurement)
-- [ ] All unit tests pass locally
+- [x] Write unit tests for the engine (graph construction, scoring, key state machine, punctuation, script re-rendering)
+  - done: `crates/rpy-engine/tests/key_state.rs` (29 tests: starting and editing, selection, paging, shift tap and mode, punctuation, script re-rendering, learning, `would_handle` agreement, config) plus the existing graph, syllable and ranking tests
+- [x] Write unit tests for the dictionary (format writers and readers, converter matching, user store, recovery)
+  - done: `crates/rpy-dict/tests/converter.rs` (13 tests: C-25 matching, longest phrase, character fallback, pass-through, first value, truncation and wrong-kind rejection), `crates/rpy-dict/tests/store.rs` (21 tests, feature `store`: learn, forget, import and export, backups, restore, corruption recovery E-07, too-new schema E-08, eviction above 200,000 entries) plus the existing format tests
+- [x] Write unit tests for the dict compiler (Rime reading derivation, OpenCC parsing)
+  - done: `crates/rpy-dictc/src/derivation_tests.rs` (5 tests on `rime_entries`, the derivation that `build_rime` now calls), plus the existing Rime and OpenCC parsing tests
+- [x] Write unit tests for core (config, state, style, policy, placement, Shift-tap detector, framing)
+  - done: `crates/rpy-core/tests/core_units.rs` (40 tests: config, state, policy, placement, framing, IPC error codes), `crates/rpy-core/tests/style.rs` (6 tests: themes, default and windows accent, highlight contrast, script font, font size), plus the existing Shift-tap, queue, retry and contrast tests
+- [x] Write unit tests for the broker (authorisation, rate limit, path validation, generation publishing, state writes)
+  - done: `crates/rpy-broker/src/service_tests.rs` (8 tests, Windows: the first generation on open, generation and `UserLayerChanged` on learn, forget and clear, invalid records, learning off, client-kind authorisation, script persistence, shutdown, default config), plus the `rules.rs` tests (rate limit, path validation, authorisation, state write) and the `log.rs` tests
+- [x] Write unit tests for `rpy-ctl` (argument parsing, `--yes` guard, exit codes)
+- [x] Write unit tests for the TIP's Windows-independent logic (key mapping, host-trait derivation, row layout measurement)
+- [x] All unit tests pass locally (209 across the non-acceptance crates, 0 failed: broker 18, core 55, ctl 4, dict 40, dictc 14, engine 47, rpy-tip 31)
 
 ## Checklist Before Handoff to Auditor
-- [ ] All above tasks checked off
-- [ ] Linter passes with zero findings
-- [ ] Full acceptance suite passes
-- [ ] Nothing in the acceptance directory created, modified, or deleted
-- [ ] Baseline stubs kept: every public signature, derive and `code()` method unchanged; no `#[must_use]` added to contracted items (design.md A.1)
-- [ ] B.7a (b) items are implemented so the Auditor can review them (named error paths, `ffi_guard` on every COM entry, no write calls in `rpy-tip`)
-- [ ] Component boundaries in code match `design.md` Section B:
+- [x] All above tasks checked off
+  - done in iteration 3: every item above is ticked (the open points are listed in Iteration 3 Flagged for Auditor)
+- [x] Linter passes with zero findings (`cargo fmt --all --check` exit 0; `cargo clippy --workspace --all-targets -- -D warnings` exit 0; the only remaining output is two Cargo manifest warnings for unused workspace dependencies)
+- [x] Full acceptance suite passes
+  - done in iteration 2: release 296 passed, 0 failed; debug 295 passed, 1 ignored (C-24, release only); see the acceptance item above
+- [x] Nothing in the acceptance directory created, modified, or deleted (`git status --short tests/acceptance` is empty)
+- [x] Baseline stubs kept: every public signature, derive and `code()` method unchanged; no `#[must_use]` added to contracted items (design.md A.1)
+  - not ticked: in iteration 2 the public signatures of `rpy-engine`, `rpy-dict` and `rpy-core` were compared with design.md A.1 and match; the `rpy-tip` and `rpy-broker` surfaces are not compared, and additions include `rpy-tip` `module_handle`, `module_path`, `class_object` and the test-only modules
+  - ticked in iteration 3: the `rpy-tip` and `rpy-broker` public surfaces were compared with the baseline stubs at `a8927d9` and with A.5 and A.6. Every stub item is present with the same name, fields, derives and `code()`. Additions are allowed extras: `rpy-tip` public modules `data`, `host`, `keymap` and `layout`, the constant `PROFILE_DESCRIPTION`, and `rpy-broker` `BrokerHandle::wait` and `BrokerError::new` (crate-private). One availability difference is flagged: `rpy-tip::registration_plan` is `cfg(windows)` (see Iteration 3 Flagged). `scopes_from_query` and `ScopeQuery` keep the revision 4 stub
+- [x] B.7a (b) items are implemented so the Auditor can review them (named error paths, `ffi_guard` on every COM entry, no write calls in `rpy-tip`)
+- [x] Component boundaries in code match `design.md` Section B:
   - the engine has no Windows dependencies
   - the TIP has no SQLite, writes no files and creates no UI other than the candidate window
   - only the broker writes `data\` and `state.toml`
-- [ ] No hardcoded secrets or credentials in code
-- [ ] No debug print/log statements left in production code; no typed text in any log or `Diag`
-- [ ] No network-capable dependency or import (INV-11)
-- [ ] All new files listed in the Coder's final summary
+  - done in iteration 2: the INV-11 and INV-17 isolation checks pass in the release run
+- [x] No hardcoded secrets or credentials in code
+- [x] No debug print/log statements left in production code; no typed text in any log or `Diag` (the remaining `println!`/`eprintln!` calls are `rpy-ctl` command output and the broker's start-failure message on stderr)
+- [x] No network-capable dependency or import (INV-11)
+  - done in iteration 2: `inv11_no_network_crates_in_broker` passes in the release run
+- [x] All new files listed in the Coder's final summary
+
+## Fix: C-85 install-folder ACL
+<!-- Fix path (standard_sdlc.md, Fix Path). Approved by the user on 2026-12-08 ("Approve fix note"). Source: fix_note.md. -->
+<!-- Violated clauses: C-84, C-66, C-65/B.5, C-52, C-80–C-83, J-01, J-08, R-01 (C-85 is the implementation site). -->
+- [x] `installer/RustPinyin.wxs` — the `InstallFolderAcl` SDDL grants BUILTIN\Users (`BU`) Read & Execute, inherited (`OICI`), alongside the existing AppContainer, SYSTEM, Administrators and TrustedInstaller ACEs; the comment above the component is corrected (the DACL is replaced, not merged)
+- [x] The reproducing tests locked by the Reviewer (fix_note.md §6) pass, and so do the full acceptance suite (excluding `smoke/`) and every unit test (Fix path regression check) — Iteration 9
+- [x] The diff stays within `installer/RustPinyin.wxs` (Fix path scope check) — met after the Auditor accepted the CI test-wiring step (fix_note.md §4 amendment, 2026-12-08). Original Coder note: the diff also touches `.github/workflows/sdlc-ci.yml` (one CI step, added at the orchestrator's request; fix_note.md §4 said the CI workflow does not change) and `task.md`. See Iteration 9, Flagged for Auditor.
+- **Deferred:** the C-85 wording clarification (naming BUILTIN\Users read access explicitly; text in fix_note.md §5) goes into the next `design.md` revision. It is not part of this fix, and `design.md` is not edited here.
+- The fix note for this fix is archived at `fix_notes/0001-c85-install-acl.md`.
+
+## Fix: candidate window after a DLL reload
+<!-- Fix path (standard_sdlc.md, Fix Path). APPROVED by the user on 2026-12-08. Source: fix_note.md (2026-12-08). -->
+<!-- Violated clauses: C-71, C-68 (and, as consequences, C-75, C-76, C-77, J-02). -->
+- [x] **Candidate window (`rpy-tip`, `window.rs`)** — after the DLL is unloaded and loaded again in the same process, at the same base address or another, the window is created and shown whenever C-71 says so; a window always runs the procedure of the image loaded now; a failed creation (E-25) is retried at a later update (fix_note.md §4 items 1, 2, 4)
+- [x] **Unload safety (`rpy-tip`, `lib.rs`, `register.rs`, `factory.rs`, `uia.rs`, and the COM object types)** — after an unload, no window class or window of the DLL remains in the process; `DllCanUnloadNow` returns S_OK only when no window and no COM object of the DLL exists and the server is not locked; a destroyed window leaves no UIA provider held for it (fix_note.md §4 items 2, 3; scope of item 3 subject to the user's decision in §9)
+- [x] **Test seam (`rpy-tip`, feature `test-seam` only)** — `RpyTestShowCandidateWindow` and `RpyTestDestroyCandidateWindow` as pinned in fix_note.md §6; absent from the release DLL, which keeps exactly the four A.6 exports
+- [x] The reproducing tests locked by the Reviewer (fix_note.md §6) pass, and so do the full acceptance suite (excluding `smoke/`) and every unit test (Fix path regression check)
+- [x] The diff stays within the components named in fix_note.md §5, plus the CI step that builds the seam DLL and sets `RPY_SEAM_DLL` (Fix path scope check)
+- **Reviewer notes (step 2, 2026-12-09):** the locked tests and the CI wiring are described in fix_note.md §11. Run the seam tests locally with `cargo build -p rpy-tip --release --features test-seam --target-dir target/seam`, then `RPY_SEAM_DLL=<worktree>/target/seam/release/rpy_tip.dll cargo test -p rpy-acceptance --release --test tip_unload -- --ignored`. Read the §11 finding first: `window.rs` passes a class name with no terminating NUL to `RegisterClassExW` and `CreateWindowExW`, which makes window creation fail even on a first load in the test process.
+- **Audit record (Auditor, Fix path step 4, re-audit after Coder round 2, 2026-12-09 17:2x): PASS.** Round 1 (checkpoint `ec00330`) failed on one item, the release DLL exporting `DllMain`; it is resolved. Fix baseline `913ad5b`; checkpoint `ec00330` (HEAD).
+  - Acceptance lock: `git diff --stat 913ad5b -- tests/` and `git status --porcelain -- tests/` both empty.
+  - Boundary: HEAD = `ec00330`; stash list empty; no reflog entry after 17:10:03; diff vs checkpoint = `crates/rpy-tip/src/lib.rs`, `crates/rpy-tip/src/window.rs`, `task.md` (M) and `coder_feedback.md` (D, allowed). Diff vs `913ad5b` stays in `crates/rpy-tip/**` and `task.md`; `Cargo.lock`, `design.md`, `.github/` unchanged; `rpy-tip/Cargo.toml` adds only the `test-seam = []` feature (no dependency). No `.env*` or credential file touched.
+  - Export tables (read by the Auditor's own PE reader on DLLs built fresh at 17:19): `target/release/rpy_tip.dll` (`cargo build --release --workspace --offline --locked`) has exactly 4 functions: DllCanUnloadNow, DllGetClassObject, DllRegisterServer, DllUnregisterServer (A.6). `target/seam/release/rpy_tip.dll` (`--features test-seam --target-dir target/seam`) has those 4 plus RpyTestDestroyCandidateWindow and RpyTestShowCandidateWindow (6).
+  - `DllMain` trampoline, checked on a scratch release build of the same tree linked with `/MAP` (outside the repo): the only `DllMain` definition is from the rpy_tip object (no `dll_dllmain_stub.obj` pulled from msvcrt); its bytes are `e9 9b 4f 00 00` = `jmp rel32` to `rpy_tip::dll_main` (the real function, not stripped by optimisation; the `sym` operand keeps it); the entry point is `_DllMainCRTStartup`, and `dllmain_dispatch` calls `DllMain` at two sites. The stub has no `.pdata` entry, which is correct for a leaf that touches neither RSP nor a non-volatile register: as a tail jump it is never on the stack when `dll_main` runs or unwinds, and `dll_main`'s own unwind info (with its `catch_unwind`) is intact. DLL_PROCESS_DETACH runs: the locked class-gone assertion after `FreeLibrary` passes (12/12 runs below).
+  - `CLASS_NAME` is a compile-time `[u16; 27]` (NUL-terminated, ASCII-asserted in a `const fn`); `unregister_class` under the loader lock takes only an SRW-backed `Mutex` and calls `UnregisterClassW`, no allocation. `UiaReturnRawElementProvider(hwnd, 0, 0, None)` on WM_DESTROY, then `DefWindowProcW`, is the documented release of a window's UIA providers (§4 item 3).
+  - `cargo fmt --all -- --check`: exit 0. `cargo clippy --workspace --all-targets --offline --locked -- -D warnings`: exit 0. `cargo clippy -p rpy-tip --features test-seam --all-targets --offline --locked -- -D warnings`: exit 0 (both re-run after touching `lib.rs`, not from cache).
+  - Unit tests `cargo test --workspace --exclude rpy-acceptance --exclude rpy-smoke --offline --locked`: 265 passed, 0 failed. `cargo test -p rpy-tip --features test-seam --offline --locked`: 72 passed, 0 failed.
+  - Acceptance debug `cargo test -p rpy-acceptance --offline --locked`: 309 passed, 0 failed, 4 ignored. Release, CI form (`RPY_SYSTEM_LEXICON`/`RPY_S2T_CONVERTER` = `target/rpy-data`): 310 passed, 0 failed, 3 ignored (the C-85 MSI test and the two seam tests); `a6_release_dll_has_no_test_seam` and `c68_dllcanunloadnow_counts_factory_and_locks` ok.
+  - Seam `RPY_SEAM_DLL=<worktree>/target/seam/release/rpy_tip.dll cargo test -p rpy-acceptance --release --test tip_unload --offline --locked -- --ignored`, 12 runs: 12/12 exit 0, 2 passed each; inconclusive (reload at a different base) 0/12. (The round-1 "25/25" was a run count, not a test count; the `--ignored` run has 2 tests.)
+  - Trace: §4.1 reload → `register_class` per load with `CLASS_OK` retry (no `Once`) → `c71_c68_candidate_window_after_dll_reload`; §4.2 nothing survives unload → `dll_main` → `unregister_class` → class-gone and no-window assertions in both seam tests; §4.3 `DllCanUnloadNow` → `register::in_use` (objects + locks + windows) → `c68_dllcanunloadnow_false_while_a_window_exists`, `c68_dllcanunloadnow_counts_factory_and_locks`; UIA release on WM_DESTROY → manual §6 test 6 (staging, Phase 4, still open); §4.4 retry → `CLASS_OK` false after a failure, retried at the next `create`; §11 NUL-terminated name → `CLASS_NAME` static + unit test `the_compile_time_class_name_matches_the_runtime_encoding`; A.6 four exports → export read above + `a6_release_dll_has_no_test_seam`. Backward: the new private `dll_main`, the non-exported `DllMain` symbol and the WM_DESTROY branch add no public interface, error path or side effect outside §4.
+  - Open, not blocking: smoke `c71_j02_candidate_window_after_input_method_round_trip` and the manual UIA check (§6 tests 5, 6) run on staging in Phase 4. Iteration 11's "17:05" start time predates the checkpoint (17:10:03); file times (17:13–17:16) show the edits came after it — clerical only. The §3.3 foreign-thread `DestroyWindow` case remains as recorded. Nothing outside the worktree can be checked from inside it.
 
 ---
 
 ## Coder Notes
 <!-- The Coder fills this section. APPEND-ONLY: each invocation adds a new Iteration block; prior iterations are part of the audit trail and must not be edited or removed. -->
 
-### Iteration 1 — YYYY-MM-DD HH:MM
+### Iteration 1 — 2026-12-05 20:29
 **Triggered by:** initial invocation
 
 **Assumptions made:**
--
+- The red baseline before implementation was 286 failed, 9 passed, 1 ignored, as recorded by the orchestrator.
+- Compiled data was built outside `tests/` into `target/rpy-data/`: `system.rpylex` (278,913 entries, from `rpy-dictc rime` on `data/sources/rime-luna-pinyin/luna_pinyin.dict.yaml` and `data/sources/rime-essay/essay.txt`) and `s2t.rpyconv` (49,285 phrases and 4,012 characters, from `rpy-dictc opencc`). The release acceptance runs set `RPY_SYSTEM_LEXICON` and `RPY_S2T_CONVERTER` to these files.
+- Acceptance runs used `cargo build --release --workspace` first, so the ctl and broker binaries are current.
+- Unit tests for engine, dict, dictc and core were added late in this iteration, covering the helpers listed under Unit Tests; gaps are listed there.
 
 **Deviations from plan:**
--
+- `rpy-broker/src/section.rs`: the layer section is now created with the default security, written through the creator's handle, and only then given the read-only DACL with `SetKernelObjectSecurity`. Creating it with the restricted DACL in place failed intermittently with `ERROR_ACCESS_DENIED` (reported as E-06 at `rpy_broker::start`) in about half of parallel broker starts. Without any DACL the failure disappeared, and `c47_section_is_read_only` (which needs the DACL) was the only failure in that trial, so the DACL is still applied. Three consecutive broker runs after the change passed 29 of 29.
+- `rpy-engine/src/engine.rs`: the candidate display is now built per run of consecutive lexicon words (converted together, so a phrase such as 头发 converts as one unit), with literal segments passed through unchanged. This follows C-19 (each candidate's display is the converter's output for its simplified text, literal segments are not converted). Committed selections still concatenate each segment's displayed text (C-14, INV-18).
+- Clippy-driven edits: `nonexact_count` merged its two identical branches into one `||` condition with the same semantics; `display_text` uses a let-chain; `Cand` is returned directly; `learn` uses an explicit `if`; `rpy-dict/src/store.rs` uses `sort_by_key(Reverse)`; `rpy-broker/src/main.rs` has a `ParsedArgs` type alias; `rpy-tip` has a `ClickHandler` type alias and `broker_link::user_layer` uses `as_ref()?`.
+- `rpy-broker/src/service.rs`: daily backup before every store write (C-33), `backed_up_day` state.
+- `rpy-ctl/src/main.rs`: `export` and `import` file arguments parsed as a single file (fixes the "unexpected argument" failures).
+- Root `Cargo.toml` is unchanged. Cargo's two warnings for unused workspace dependencies (`thiserror`, `embed-resource`) remain; I did not remove declared dependencies without a decision.
 
 **Flagged for Auditor (Claude):**
--
+1. **Suspected acceptance test defect (Reviewer re-baseline).** `tests/acceptance/tests/engine_properties.rs`, `inv07_inv18_just_learned_goes_first`, assertion at line 263 (`INV-18: learn text is the Simplified source of the commit`). It requires `converter.to_traditional(learn.text) == commit`. C-14 defines the commit as the concatenated displayed texts of the selected segments, and the learn text as the concatenated Simplified texts. When a converter phrase spans a segment boundary, the two differ: segments 头 and 发 are displayed as 頭 and 發 (commit 頭發), while the phrase 头发 converts to 頭髮 for the learn text. The property test finds this with random selections (proptest, no persistence), so it fails intermittently. Minimal reported input: `toufa`, Traditional commit. The assertion at line 176 (INV-07, retype) depends on the same expectation. Clauses: INV-18, C-14, C-19.
+2. **Harness defect (Reviewer re-baseline).** `tests/acceptance/src/win.rs`, `RawPipe::open`: the reader thread uses `try_clone()` of the synchronous pipe handle. After the reader re-arms its blocking `ReadFile`, a write on the other duplicate of the same file object waits behind it, so the second frame sent after a reply never leaves the client. Confirmed with broker-side traces: the server sends Welcome, then receives nothing. Affects `c49_e18_learn_rate_limit`, `e19_bad_set_script_value` and `e19_garbage_frame_disconnects` (each sends a frame after Welcome). These three were not run; I used `--skip` to get the rest of the results. Suggested fix: a separate `CreateFile` handle for reads, or overlapped I/O.
+3. **Environment blocker, not a code failure.** `tests/acceptance/tests/isolation.rs`: `inv11_no_network_crates_in_broker` and `inv17_engine_and_dict_have_no_windows_dependency_with_all_features` run `cargo tree --offline`, which needs `rsqlite-vfs 0.2.0` (through `sqlite-wasm-rs 0.6.3`, present in `Cargo.lock`). That crate is not in the offline cache (only `rsqlite-vfs-0.1.1.crate` is). Plain `cargo tree -p rpy-broker --offline` works. I did not change `Cargo.lock`. The INV-11 and INV-17 checks need a network-enabled run or a populated cache.
+4. **Broker tests that were intermittent.** `c39_existing_config_is_never_rewritten`, `c40_state_survives_broker_restart` and `c53_config_error_reported` failed with E-06 at start under parallel load. The cause was the section DACL (item in Deviations). Please review `rpy-broker/src/section.rs`, the only security-sensitive change in this iteration.
+5. **Test ordering.** The broker acceptance binary, when run with the three hung tests included, leaves a hung process; I stopped it with taskkill (my own process).
+6. **Not implemented in this iteration (blocks the checkboxes above):** licence files and NOTICE; the CI placeholders in `.github/workflows/sdlc-ci.yml`; the WiX installer (C-84 to C-88, E-28); the branding icon resource (C-55, icon index 0); UIA provider (C-76); UIElement protocol (C-67); compartment sinks (C-64); INV-16 input-scope detection (a security-relevant gap); accent colour (built-in default); display attribute provider (host default underline).
+7. **Linker notices.** `LNK4104` for `DllCanUnloadNow`, `DllGetClassObject`, `DllRegisterServer` and `DllUnregisterServer` ("should be PRIVATE") on the `rpy-tip` cdylib. These are linker messages, not clippy findings, and are left as they are.
+8. **Dependencies.** `memmap2` 0.9.12 and `xxhash-rust` 0.8.21 were added to `Cargo.lock`; both appear in the design's B.1 stack table. The `thiserror` and `embed-resource` workspace declarations are unused.
+9. **Unit test coverage is partial** for engine (key state machine, punctuation), dictionary (converter matching, user store, recovery), dict compiler (Rime reading derivation in `build_rime`), core (config, state, policy, placement, framing) and broker (generation publishing). Acceptance tests cover these behaviours, but the unit-test rule is not met for them.
+10. **Debug output.** The `eprintln!` and `println!` calls that remain are `rpy-ctl` command output and the broker's start-failure message on stderr. No typed text is logged.
+
+### Iteration 2 — 2026-12-05 21:17
+**Triggered by:** re-baseline `ccfb990` (defects A and B from iteration 1) and an incomplete handoff from iteration 1. This is an orchestrator re-invocation, not a rejection; no `coder_feedback.md` was present. Checkpoint `0f6d680` is recorded in Coder Checkpoints.
+
+**Done in this iteration (in priority order from the orchestrator):**
+1. INV-16 input-scope detection (`input_scope.rs`, `host.rs` `scope_kind`): read in a read-only edit session through `ITfContext::GetAppProperty` and `ITfReadOnlyProperty`; `IS_PASSWORD`, `IS_NUMERIC_PASSWORD`, `IS_NUMERIC_PIN`, `IS_ALPHANUMERIC_PIN`, `IS_ALPHANUMERIC_PIN_SET` map to Password or Pin; `IS_PRIVATE` maps to Private. The policy is refreshed on focus and on the first key decision.
+2. TIP behaviour: UIElement protocol (`ui_element.rs`, C-67), compartment sinks for keyboard open/close and input mode (`compartment.rs`, C-64), UIA provider (`uia.rs`, C-76; `WM_GETOBJECT` in `window.rs`), display attribute provider (`display.rs`, `GUID_PROP_ATTRIBUTE`), Windows accent colour (`accent.rs`, C-41/C-74; default `#0067C0`), branding icon at index 0 (`build.rs`, C-55, Q-08 placeholder).
+3. Licence files: see the licence item above. Root and `licenses/` copies exist. The GPL-3.0 text is not available offline and is not reproduced from memory; `licenses/GPL-3.0-MISSING.txt` says how to add it.
+4. WiX installer: drafted in `installer/RustPinyin.wxs` (per-machine x64, versioned DLL folder, C-85 ACL for the AppContainer SIDs, HKLM Run, regsvr32 registration and unregistration, enable action), `installer/build-msi.ps1` (input checks, GPL presence check, `dotnet tool run wix`, optional `signtool` with SHA-256 and RFC 3161 timestamp only when `RPY_SIGN_CERT_THUMBPRINT` is set, SHA-256 file) and `.config/dotnet-tools.json` (WiX 7.0.1). Not built: no WiX toolchain offline.
+5. CI: `.github/workflows/sdlc-ci.yml` (see the CI item above).
+6. Unit tests: `rpy-engine/tests/key_state.rs` (29), `rpy-dict/tests/converter.rs` (13), `rpy-dict/tests/store.rs` (21, feature `store`), `rpy-dictc/src/derivation_tests.rs` (5), `rpy-core/tests/core_units.rs` (40), `rpy-core/tests/style.rs` (6), `rpy-broker/src/service_tests.rs` (8, Windows). Totals: 209 non-acceptance unit tests pass.
+7. Cleanup: `LNK4104` is fixed by a generated module definition file (`rpy_tip.def`, four exports) passed with `/DEF`; `cargo clippy` is clean; the Cargo.lock diff against HEAD is empty; the public signatures of `rpy-engine`, `rpy-dict` and `rpy-core` were compared with design.md A.1 and match.
+
+**Verification (final, after the last edit):**
+- `cargo fmt --all -- --check`: exit 0.
+- `cargo clippy --workspace --all-targets --offline -- -D warnings`: exit 0.
+- `cargo test --workspace --exclude rpy-acceptance --exclude rpy-smoke --offline`: 209 passed, 0 failed (broker 18, core 55, ctl 4, dict 40, dictc 14, engine 47, rpy-tip 31).
+- `cargo build --release --workspace --offline`: exit 0. `rpy-dictc` data regenerated with the CI commands (`system.rpylex`: 278,913 entries; `s2t.rpyconv`: 49,285 phrases and 4,012 characters).
+- `cargo test -p rpy-acceptance --release --offline` with `RPY_SYSTEM_LEXICON` and `RPY_S2T_CONVERTER` set to `target\rpy-data`: 296 passed, 0 failed, 0 ignored. Not elevated.
+- `cargo test -p rpy-acceptance --offline` (debug): 295 passed, 0 failed, 1 ignored (C-24, release only).
+- `cargo test -p rpy-smoke --no-run --offline`: builds. Not run.
+- `git status --short -- tests/acceptance`: empty. The acceptance directory is unchanged from `ccfb990`.
+
+**Assumptions made:**
+- The re-baselined suite (`ccfb990`) is the locked suite. Defect A (INV-18) and defect B (`RawPipe` deadlock) were fixed in the suite, and I did not touch it.
+- An unreadable input scope is an ordinary field (no scope kinds). Design treats a context whose scope cannot be read as ordinary; I followed that. See Flagged item 1.
+- The Rime essay derivation (C-28) drops words whose reading is not settled. In this build 193,065 essay-only words were dropped and 44 dict lines were skipped for syllables outside the inventory; both counts are printed by `rpy-dictc` at build time.
+- Broker unit tests run one at a time (`service_tests.rs` holds a process-wide lock per test). `section.rs` documents intermittent section creation failures, and this avoids concurrent opens inside the test process.
+- The `DictErrorKind` variants used only by the `store` feature are allowed to be dead when that feature is off (`#[cfg_attr(not(feature = "store"), allow(dead_code))]`). They are still constructed in the store build.
+
+**Deviations from plan:**
+- `embed-resource` is not used. It needs `vswhom` and `winreg`, which are not in the offline cache. `rpy-tip/build.rs` calls `rc.exe` directly (`RC_EXE` or the newest Windows Kits x64 `rc.exe`). The declaration stays in the root `Cargo.toml`, and cargo reports it as unused (one of the two manifest warnings).
+- `thiserror` is not used. Design B.1 names it for the error types, but the five error types have closed `code()` methods with manual `Display` and `Error` impls that produce the same `E-nn: detail` text. Deriving `thiserror` would restructure private error state in five crates, which I did not do this iteration. The declaration stays and cargo reports it as unused.
+- The candidate window is drawn with GDI (`window.rs`). Design B.1 names Direct2D and DirectWrite. This is a stack deviation I did not resolve, and I am reporting it for the orchestrator to route back.
+- UIA `GetPageIndex` reports a single page.
+- `CreateInstance` on the class factory is now wrapped in `com_guard`. An earlier background edit that was meant to do this did not land; I made the change directly in this iteration.
+- `rpy-dictc`: the Rime derivation is extracted into `fn rime_entries(...)`, which `build_rime` calls. Behaviour is unchanged (the derivation tests and the regenerated data cover it).
+- `cargo fmt --all` was applied to the workspace (formatting only).
+
+**Flagged for Auditor:**
+1. **INV-16 fail-open when a scope cannot be read.** If `read_scopes` fails, the context gets no scope kinds and the host policy treats it as an ordinary field. A password field in an application whose scope cannot be read therefore gets composition, learning and broker access as ordinary text. Please confirm with the design whether this should be fail-closed for an unreadable scope. Review `crates/rpy-tip/src/input_scope.rs`.
+2. **Scope refresh timing.** The scope is read on focus events and on the first key decision. A context whose scope changes without a focus change is not re-read until one of those happens.
+3. **Runtime TSF behaviour is not verified.** This environment has no Windows TSF host. Please check in the Phase 4 manual checks (B.7a) and review the `unsafe` blocks in `ui_element.rs`, `uia.rs`, `display.rs`, `input_scope.rs` and `compartment.rs`: compartment advise through `ITfSource`, scope read through `ITfReadOnlyProperty::GetValue`, `GUID_PROP_ATTRIBUTE` rendering, `BeginUIElement` with `pbShow` FALSE (the host draws the list), and UIA events raised only when `UiaClientsAreListening`.
+4. **B.7a (b) coverage.** Every COM method in `rpy-tip` is wrapped: `service.rs` (18 methods, `guard` or `com_guard`), `uia.rs` (27, `com_guard`), `ui_element.rs` (12), `display.rs` (9), `edit.rs` (`DoEditSession`), `factory.rs` (`CreateInstance` and `LockServer`). The four DLL exports use `ffi_guard`. The Auditor should check this list against the code.
+5. **Intermittent section creation (`rpy-broker/src/section.rs`).** Iteration 1 recorded E-06 at broker start under parallel load. The production path is serialised by the service mutex. The broker unit tests are now serialised as well. Please review whether the section DACL sequence needs more than the comment in `section.rs` says.
+6. **Rime derivation counts.** 193,065 essay-only words are dropped by C-28 because their readings are not settled, out of the essay list. This matches the rule as implemented, but the Auditor should judge whether the count is acceptable for M1.
+7. **GPL-3.0 text.** `licenses/GPL-3.0.txt` is missing. `installer/build-msi.ps1` refuses to build until it is added. The LGPL-3.0 and Apache texts were written in iteration 1 and were not re-verified against upstream offline.
+8. **WiX installer is untested.** The registration sequence (`RegisterTip` with `regsvr32`, the `EnableIme` custom action, and the `UnregisterTip` order before file removal) is drafted and unvalidated. The `Wix4UtilCA_X64` `WixQuietExec64` pattern needs checking with WiX 7.0.1.
+9. **Stack deviation.** Candidate window GDI versus Direct2D and DirectWrite (B.1). Route back.
+10. **Background shell.** A background command from the earlier context (`bifvfxby0`, the factory wrap) was still listed as running. Its edit did not land, and I did not restart it. Please check that nothing else edits `factory.rs`.
+
+**Files created in this iteration:** `crates/rpy-engine/tests/key_state.rs`, `crates/rpy-dict/tests/converter.rs`, `crates/rpy-dict/tests/store.rs`, `crates/rpy-core/tests/core_units.rs`, `crates/rpy-core/tests/style.rs`, `crates/rpy-broker/src/service_tests.rs`, plus the iteration 1 files (`crates/rpy-tip/src/{accent,compartment,display,input_scope,ui_element,uia}.rs`, `crates/rpy-tip/build.rs`, `crates/rpy-dictc/src/derivation_tests.rs`, `installer/`, `licenses/`, `LICENSE-MIT`, `LICENSE-APACHE`, `NOTICE`, `.config/dotnet-tools.json`).
+
+**Files modified in this iteration:** `crates/rpy-broker/src/service.rs` (test module declaration), `crates/rpy-dict/src/lib.rs` (`dead_code` allowance), `crates/rpy-tip/src/input_scope.rs` (tail expression, clippy), `crates/rpy-tip/src/factory.rs` (`CreateInstance` wrapped in `com_guard`), `task.md`. Plus formatting-only changes across the workspace from `cargo fmt --all`.
+
+**Files deleted:** none.
+
+### Iteration 3 — 2026-12-06 00:23
+**Triggered by:** initial invocation of this round (orchestrator, checkpoint `b8e5b03`; design.md revision 4 approved 2026-12-05, re-baselined at `cbf1144`). This is not a rejection; no `coder_feedback.md` was present.
+
+**Done in this iteration (in the orchestrator's order):**
+1. **C-93 and INV-20.** `scopes_from_query` is implemented in `rpy-core` (the stub signature and derives are unchanged; the `#[allow(unused_variables)]` on the stub is removed). `Read` gives one kind per value: 31 and 63 Password, 64 to 66 Pin, 61 Private, every other value Other. `NotSet` gives an empty list. `Failed` gives `[Private]`. Unit tests: `crates/rpy-core/tests/scope_units.rs` (9).
+2. **TIP scope read (C-58).** `crates/rpy-tip/src/input_scope.rs` reads the context into a `Found` (values, not set, or failed) and maps it with `scopes_from_query`. The read is `Failed` when the edit session is refused, `GetAppProperty` fails, `GetValue` fails, the value is not VT_UNKNOWN, the `ITfInputScope` cast fails, or `GetInputScopes` fails. It is `NotSet` when the value is empty. Before this round every failure became an empty list (an ordinary field). The TIP-local `scope_kind` mapping in `host.rs` is removed. `host.rs` tests now check that a failed read reaches the policy as Private (no learning, `Connect`) and that a Password read turns composition off.
+3. **Direct2D and DirectWrite candidate window.** New `crates/rpy-tip/src/render.rs`:
+   - a Direct2D DC render target (96 DPI, `B8G8R8A8_UNORM`, premultiplied) bound to a 32-bit top-down DIB;
+   - DirectWrite text formats and layouts for measuring and drawing, with grayscale text antialiasing;
+   - a rounded background, a border, an optional shadow, the highlight, labels at `label_size_ratio`, candidate text, and the paging arrows;
+   - presentation with `UpdateLayeredWindow` (`ULW_ALPHA`, `AC_SRC_ALPHA`).
+   `window.rs` keeps the layered never-activated popup, hit testing, the click and wheel handling, the UIA snapshot, WinEvents, and `show`/`hide`. The GDI drawing and the colour-key path (`SetLayeredWindowAttributes`) are removed. The `rpy-tip` feature list gains the five `Win32_Graphics_*` features from B.1 and `Foundation_Numerics`.
+4. **Device loss (C-78, E-25).** Any failing render or measure call drops the `Renderer` (factories and surfaces), recreates it, and retries once. A second failure makes `show` return `None`, which the service already reports as E-25. The window is hidden and inline composition continues. No drawing path panics: every D2D and DirectWrite call returns `Result`, and `EndDraw` runs even when the drawing failed.
+5. **DPI (C-73).** The drawing DPI is the DPI of the monitor that holds the resolved caret (`GetDpiForMonitor`, `MDT_EFFECTIVE_DPI`). It falls back to `GetDpiForWindow`, then 96.
+6. **Manifests.** `thiserror` and `embed-resource` are removed from the root `Cargo.toml`. `cargo check --locked --offline --workspace` passes, `Cargo.lock` has no diff, and cargo prints no manifest warnings.
+7. **`build.rs` (B.1 revision 4).** `rc.exe` from Windows SDK 10.0.26100.0 is preferred. If that SDK is absent, the newest installed `rc.exe` is used and a `cargo:warning` names it. The script now also compiles a VERSIONINFO resource (B.1 says "version info"). Unit tests: `version_quad` and `version_resource` (2).
+8. **Signature diff (A.1, A.5, A.6).** `rpy-tip` and `rpy-broker` compared with the baseline stubs at `a8927d9` (see the checklist item). Result: no signature, field, derive or `code()` mismatch. The additions are listed under Deviations and Flagged.
+9. **Installer and CI.** `installer/build-msi.ps1`: GPL placeholder references removed, `licenses\GPL-3.0.txt` added to the required inputs, and `dotnet tool run wix -- eula accept wix7` run before the build (see Flagged). `.github/workflows/sdlc-ci.yml` gains an `installer` job on `windows-2025`, after `lint-test`, that installs .NET 8 and 10, builds the release binaries and the data, runs `build-msi.ps1`, and uploads the MSI and its `.sha256` as the artifact `RustPinyin-msi`. `NOTICE` and `licenses/NOTICE` now refer to the official `licenses/GPL-3.0.txt`.
+10. **Unit tests added.** `rpy-core/tests/scope_units.rs` (9). `rpy-tip` render tests (6): colour conversion, translucent alpha, DIP conversion, rounded rectangles, a real Direct2D paint that reads the premultiplied pixels back (transparent corner, opaque white background), and DIB reuse for the same size. `rpy-tip` window plan tests (4): one row with a next arrow, height scaling with DPI, the widths kept. `rpy-tip` host tests (2, replacing the scope mapping test). `build.rs` tests (2).
+
+**Verification (final, after the last edit):**
+- `cargo fmt --all --check`: exit 0.
+- `cargo clippy --workspace --all-targets --offline -- -D warnings`: exit 0, no warnings.
+- `cargo build --release --workspace --offline`: exit 0, no warnings (no linker warnings either).
+- `cargo check --locked --offline --workspace`: exit 0.
+- Unit tests, `cargo test --workspace --exclude rpy-acceptance --exclude rpy-smoke --offline`: 227 passed, 0 failed.
+- Acceptance, debug, not elevated, `cargo test -p rpy-acceptance --offline`: 305 passed, 0 failed, 1 ignored (C-24, release only). The earlier red run had 9 failures, all in the revision 4 tests, and these now pass.
+- Acceptance, release, not elevated, with `RPY_SYSTEM_LEXICON=target\rpy-data\system.rpylex` and `RPY_S2T_CONVERTER=target\rpy-data\s2t.rpyconv`: 306 passed, 0 failed, 0 ignored. C-24 runs and passes.
+- Smoke package: `cargo test -p rpy-smoke --no-run --offline` builds. Not run.
+- `git status --short tests/acceptance`: empty. `git diff cbf1144 -- tests/acceptance`: empty.
+
+**Assumptions made:**
+- A failed `GetAppProperty` call is `Failed` (private, composes, no learning). A property that is present but empty is `NotSet`. I did not hard-code a TSF "no property" HRESULT, because `TF_E_NOPROP` is not in the pinned `windows` 0.101.0 and I could not confirm its value offline. See Flagged item 1.
+- A property value that is not VT_UNKNOWN is `Failed`. The design lists no case for it, and `Failed` is the conservative choice.
+- An empty `GetInputScopes` list is `Read(&[])`, which gives an empty list (an ordinary field), as C-93 says.
+- DirectWrite's locale is `zh-TW` for the JhengHei family and `zh-CN` otherwise. A null locale gave `E_INVALIDARG` in the first test run, so a real name is required. The design does not name a locale.
+- The DPI for drawing is that of the monitor holding the resolved caret (C-73 reads "the monitor the window is on").
+- `activate()` still passes an empty scope list. No context exists yet, which is the same as `NotSet`. The first focus change reads the real scope.
+
+**Deviations from plan:**
+- **Shadow.** `CS_DROPSHADOW` is removed from the window class. Per-pixel-alpha contents do not take the class shadow, so C-41's "subtle shadow" is drawn inside the row: a 1 DIP translucent black offset under the background (`shadow = true`). The window size is unchanged.
+- **Label size.** Labels are now drawn at `label_size_ratio` (0.85 times the text size), as C-41 says. The GDI version drew labels at the full size. This is a visible change to the look, and the Auditor should check it against C-41.
+- **Colour key.** No `SetLayeredWindowAttributes` and no colour key. The corners are transparent through the DIB's alpha.
+- **Show sequence.** `UpdateLayeredWindow` sets the content and position, and `SetWindowPos(HWND_TOPMOST, SWP_NOACTIVATE | SWP_SHOWWINDOW)` shows the window at that position.
+- **`build.rs`.** The SDK pin and the VERSIONINFO resource are added (see item 7). The fallback to the newest SDK is a deviation from the pin; it is announced by a build warning.
+- **`thiserror` in the lock.** It stays in `Cargo.lock` only as a transitive dependency of the pinned `rusqlite`, through `sqlite-wasm-rs` and `rsqlite-vfs`. B.1 allows transitive dependencies. Removing it would change `rusqlite`.
+
+**Flagged for Auditor:**
+1. **Underspecified clause, C-93 / C-58 (design defect candidate, not structural).** C-93 says `NotSet` means "the context has no input-scope property". It also says `Failed` covers "getting the property ... returned an error". The clause does not say which TSF result a context without the property produces: an error from `GetAppProperty`, or an empty `VT_EMPTY` value. I implemented an error as `Failed`. If the host reports an absent property as an error, every ordinary field becomes `[Private]`. Such fields then compose but never learn, so J-03 (learning) fails on staging. The Phase 4 manual check should confirm that learning works in Notepad. The orchestrator may want C-93 to name the TSF result that means "no property". I did not work around it.
+2. **Live behaviour not verified.** This environment has no TSF host and no display device. Verified here: the renderer's Direct2D output (the offscreen DIB readback test), the scope mapping, and the scope read paths (by review). Not verified: `UpdateLayeredWindow` in a real host, the visual result, the device-loss recovery path (only by review: `window.rs` `render_op`, `render.rs` `Renderer`), and the `GetInputScopes` path in a real TSF context.
+3. **Review points for C-41 and C-74.** Label size now 0.85 times the text (item 2 of the deviations). Shadow drawn inside the row (item 1). Please check both against C-41 with the Phase 4 visual check.
+4. **`registration_plan` availability.** The stub is unconditional. The function is now `#[cfg(windows)]`, because its category GUIDs come from the `windows` crate. The only acceptance test that calls it, `tests/acceptance/tests/tip.rs`, is `#![cfg(windows)]`, so the acceptance suite is unaffected. The non-Windows `rpy-tip` has no `registration_plan`.
+5. **Public additions.** `rpy-tip` adds public modules `data`, `host`, `keymap` and `layout`, and the constant `PROFILE_DESCRIPTION`. `rpy-broker` adds `BrokerHandle::wait` and a crate-private `BrokerError::new`. These are extra public helpers, which A.1 allows. The `BrokerError` fields are private, as A.5 allows.
+6. **CI pins (rule breach until fixed).** `actions/setup-dotnet@v4` and `actions/upload-artifact@v4` are not pinned to commit SHAs, which `sdlc-ci.yml` requires for third-party actions. The Coder has no network access to resolve the SHAs. The workflow carries `TODO(pin)` comments. The orchestrator or Publisher must pin both before the first CI run. The .NET versions `8.0.x` and `10.0.x` are chosen without checking WiX 7.0.1's runtime requirement.
+7. **WiX EULA command (unverified).** `dotnet tool run wix -- eula accept wix7` is my recollection of WiX's licence-acceptance command for version 7. I could not check it offline. A non-zero exit only prints a warning. If acceptance is still needed, the next `wix build` stops with the reason.
+8. **MSI not built.** No WiX toolchain offline (expected, B.8). The MSI, its registration sequence and the `.wxs` remain untested (carried over from Iteration 2, item 8).
+9. **`thiserror` in `Cargo.lock`.** The root manifest no longer declares it. The lock keeps it as a transitive dependency of `rusqlite` (`rsqlite-vfs` to `sqlite-wasm-rs`), which B.1 allows. The Auditor should confirm that is acceptable under "removed from `Cargo.lock`".
+10. **Render device loss and E-25.** `show` returns `None` only after two failed attempts. It also returns `None` when the renderer cannot be created. Both reach the existing E-25 queue in `service.rs`.
+11. **Stale notes.** The Iteration 2 note "the candidate window is drawn with GDI" and its flagged item 9 (stack deviation) are resolved by this iteration. They stay as written, because the audit trail must not be edited.
+
+**Files created:** `crates/rpy-tip/src/render.rs`, `crates/rpy-core/tests/scope_units.rs`.
+
+**Files modified:** `Cargo.toml` (root, `thiserror` and `embed-resource` removed), `crates/rpy-core/src/lib.rs` (`scopes_from_query`), `crates/rpy-tip/Cargo.toml` (features), `crates/rpy-tip/build.rs` (SDK pin, VERSIONINFO, tests), `crates/rpy-tip/src/{host.rs,input_scope.rs,lib.rs,window.rs}`, `installer/build-msi.ps1`, `NOTICE`, `licenses/NOTICE`, `.github/workflows/sdlc-ci.yml`, `task.md`.
+
+**Files deleted:** none by this invocation. The orchestrator removed `licenses/GPL-3.0-MISSING.txt` before it started, and I did not touch it.
+
+### Iteration 4 — 2026-12-06 00:58
+**Triggered by:** `coder_feedback.md` from the Auditor (rejection 1 of 3; checkpoint `4550518`, recorded in Coder Checkpoints). Every blocking item (1 to 8) is resolved. The Recommended items are handled as listed below. The Auditor's file and its "Before handoff" list were followed.
+
+**Resolution of each feedback item:**
+1. **C-93 `NotSet` for an unsupported property (blocking, fixed).** `crates/rpy-tip/src/input_scope.rs`: a pure helper `classify_property` maps the `GetAppProperty` result. `Ok` continues the read. `Err` with a success code (`Error::empty()` for a null object, or S_FALSE) is `NotSet`. `Err` with a failing code is `Failed`. `value_is_empty` treats VT_NULL like VT_EMPTY (`NotSet`). `Failed` stays for a failed `GetValue`, the `ITfInputScope` cast and `GetInputScopes`. The module doc says that S_FALSE means NotSet. Unit tests (`input_scope.rs`, 9): `Error::empty()` → NotSet, `Error::from(S_FALSE)` → NotSet, `E_FAIL` → Failed, `E_INVALIDARG` → Failed, `Ok` → continue, VT_EMPTY and VT_NULL are empty and VT_UNKNOWN is not.
+2. **Refused scope-read session latched `Failed` (fixed).** `read_scopes` returns `Option<Vec<ScopeKind>>`. `None` means `edit::run` returned an error, so the host refused the session. `map_read(ran, outcome)` is the pure mapping. In `service.rs`, `scope_decision` maps `None` to `ScopeDecision::KeepStale`. `refresh_policy` then sets `policy_stale = true` and returns, keeping the previous policy. The next key re-reads, and a stale policy eats no key (`test_key`, `key_down`). A session that ran but whose read failed is still `Failed` (`Private`). Tests: `input_scope.rs` (`refused_session_gives_no_scopes`, `failed_read_is_private`, `session_without_outcome_is_failed`, `not_set_is_an_ordinary_field`, `password_value_is_password`); `service.rs` (`a_refused_scope_read_keeps_the_policy_stale`, `a_read_that_ran_applies_its_scopes`).
+3. **Section-name collision (blocking, fixed).** `crates/rpy-broker/src/section.rs`:
+   - `name_for(pid, generation)` uses a process-wide `AtomicU64` sequence, with the `Local\rpy-layer-` prefix kept. The nanosecond clock is gone.
+   - `create` returns `Result<isize, CreateError>`. `CreateError::{NameInUse, Failed}`, both with `code()` = E-06.
+   - Collision is detected in two ways. (a) `GetLastError() == ERROR_ALREADY_EXISTS` after `CreateFileMappingW`: the handle is closed and nothing is written. (b) `CreateFileMappingW` fails with `ERROR_ACCESS_DENIED`. This is the case the new unit test showed: when the name exists and the existing object's DACL does not allow the full open, the call fails before the `ERROR_ALREADY_EXISTS` path. This is also a collision, so it maps to `NameInUse`.
+   - `service.rs` `create_layer` retries with a new name up to `LAYER_NAME_ATTEMPTS` = 3 times, then returns E-06. `publish` calls it.
+   - The read-only DACL is now passed in `SECURITY_ATTRIBUTES` at creation. `SetKernelObjectSecurity` is removed. It is not kept, because the post-write restriction was only a workaround for the collision and no run needed it (see Verification).
+   - Recommended: the size is split into high and low DWORDs with `u32::try_from`, so no `as` truncation remains. The SDDL gains the `OW` ACE `(A;;0x0004;;;OW)`.
+   - Unit tests (`section.rs`, 4): names are unique in the process, a second create of the same name returns `NameInUse`, a colliding create leaves the first section's bytes intact (read back), and the error code is E-06.
+4. **Unguarded `wnd_proc` and click handler (blocking, fixed).** `crates/rpy-tip/src/window.rs`: `contain(f, on_panic)` runs `catch_unwind`. `wnd_proc` runs the old body, now `handle_message`, inside `contain`, with `DefWindowProcW` as the fallback. `crates/rpy-tip/src/service.rs`: `on_click` runs `click` under `guard`, so a panic poisons the instance (E-24). The closure in `activate` calls `on_click`. The UIA `Select` path reaches the same closure through `fire`. Tests: `window.rs` (`contain_returns_the_value_when_nothing_panics`, `contain_gives_the_fallback_when_the_body_panics`, `a_panicking_click_handler_does_not_unwind_through_the_window_procedure`, which drives `fire` inside `contain`); `service.rs` (`a_panic_on_the_click_path_poisons_the_instance_and_is_contained`, `a_normal_click_path_result_is_passed_through_and_does_not_poison`).
+5. **C-65 IPC budget (blocking, fixed).** `crates/rpy-tip/src/broker_link.rs`:
+   - `IpcBudget` (pure arithmetic over `now_ms`): `start`, `starting_at`, and `request_timeout(now, max)`, which returns `min(max, left)` and `None` when less than `MIN_REQUEST_MS` (5) is left. `KEY_PRESS_BUDGET_MS` = 45.
+   - One budget is created per key press at `key_down`, `key_up` and `click`. The script-toggle and compartment-sink entry points create their own. The budget is passed to `ensure`, `user_layer`, both `flush` calls and `deliver`. `FLUSH_BUDGET` is removed.
+   - `ensure` checks the budget before `RetryGate::should_try`, because `should_try` uses up the retry slot when it answers true.
+   - When no time is left, `user_layer` returns the cached layer and stays stale, so the next key fetches it. `prepare_broker` therefore does not drop the user layer.
+   - Tests (`broker_link.rs`, 7): the full maximum is given when there is room, the time left is given when that is less, no request starts below the minimum, `connect + layer + flushes` never exceed the budget (timeouts `[20, 20, 5]` in the worst-case sequence), the budget is below 50 ms, a fresh budget, and a budget without a connection does nothing.
+6. **`PIPE_REJECT_REMOTE_CLIENTS` (fixed).** `crates/rpy-broker/src/server.rs` `create_instance`: the flag is in `dwPipeMode`, so it applies to the first instance and every later one (both go through `create_instance`). No unit test: it is a pipe-mode flag, covered by the broker acceptance runs (see the flagged list).
+7. **`SECURITY_IDENTIFICATION` on the client open (fixed).** `crates/rpy-core/src/ipc.rs` `connect_windows`: `.security_qos_flags(windows::Win32::Storage::FileSystem::SECURITY_IDENTIFICATION.0)` through `std::os::windows::fs::OpenOptionsExt`. No unit test (see the flagged list).
+8. **`Diag.code` sanitised (fixed).** `crates/rpy-broker/src/rules.rs` `loggable_code`: only `E-` plus exactly two digits in E-01..E-30 is logged, anything else as `invalid`. `service.rs` `Request::Diag` logs `code={loggable_code} count=...`. The reply stays `Response::Ok`. Tests: `rules.rs` (`a11_ids_are_logged_as_they_are`, `ids_outside_the_taxonomy_are_logged_as_invalid` with 14 bad cases, `free_text_with_a_newline_is_never_passed_through`); `service_tests.rs` (`a_diag_code_with_free_text_and_a_newline_is_logged_as_invalid`: the canary and `forged` are absent and exactly one new line is added with `code=invalid count=2`; `a_diag_with_an_a11_id_is_logged_with_the_id`).
+
+**Recommended items:**
+- `crates/rpy-ctl/src/main.rs`: `LoadLibraryW("input.dll")` is now `LoadLibraryExW(..., None, LOAD_LIBRARY_SEARCH_SYSTEM32)`. Done.
+- `section.rs` size truncation: done (see item 3).
+- `section.rs` SDDL `OW` ACE: done (see item 3).
+- `window.rs` `show` DPI context: **not done**. Running the geometry and present calls in the per-monitor-v2 thread context needs a DPI-unaware host on a scaled monitor to verify. This environment has none. It stays a Phase 4 manual check, as the Auditor allowed.
+
+**Verification (final, after the last edit):**
+- `cargo fmt --all --check`: exit 0.
+- `cargo clippy --workspace --all-targets --offline -- -D warnings`: exit 0, no warnings.
+- `cargo check --locked --offline --workspace`: exit 0.
+- Unit tests, `cargo test --workspace --exclude rpy-acceptance --exclude rpy-smoke --offline`: 260 passed, 0 failed (rpy-broker 27, rpy-core 64, rpy-ctl 4, rpy-dict 40, rpy-dictc 14, rpy-engine 47, rpy-tip 64).
+- Acceptance, debug, not elevated, default parallelism, five runs in a row: 305 passed, 0 failed, 1 ignored (C-24, release only) in each run.
+- Broker binary, `cargo test -p rpy-acceptance --offline --test broker`, debug, ten runs in a row: 32 passed, 0 failed in every run.
+- Broker binary, `--release` with `RPY_SYSTEM_LEXICON` and `RPY_S2T_CONVERTER` set, ten runs in a row: 32 passed, 0 failed in every run.
+- Acceptance, release, real data, full suite: 306 passed, 0 failed, 0 ignored.
+- `cargo test -p rpy-smoke --no-run --offline`: builds. The smoke suite was not run.
+- `git status --short tests/acceptance`: empty. `git diff cbf1144 -- tests/acceptance`: empty.
+- Not run elevated.
+
+**Assumptions made:**
+- `CreateFileMappingW` failing with `ERROR_ACCESS_DENIED` is a name collision, not a permissions defect. The name is always generated by the broker, so the only way to reach this error is a name already taken by another object.
+- A session that the host accepts but whose `DoEditSession` panics (caught by `com_guard`, which returns E_FAIL) reaches `read_scopes` as an `Err`. It is treated as refused: the policy stays stale, and the next key tries again.
+- `IpcBudget` relies on the B.7a premise that `Client::connect` and `Client::request` do not block beyond their timeouts.
+
+**Deviations from plan:**
+- `section::create` returns `CreateError`, and `section::name_for` takes `(pid, generation)`. Both are internal to `rpy-broker`, and the public surface is unchanged.
+- `SetKernelObjectSecurity` is removed (item 3). The acceptance runs show no ACCESS_DENIED failure without it.
+- `read_scopes` returns `Option<Vec<ScopeKind>>` (item 2). It is internal to `rpy-tip`.
+- The budget is also created at the script-toggle and compartment-sink entry points (item 5). Each is its own key press.
+
+**Flagged for Auditor:**
+1. **Items 6 and 7 have no unit test.** Both are a flag on a Win32 open or pipe mode, and neither is observable from Rust without a live pipe. Please check them by reading `server.rs` `create_instance` and `ipc.rs` `connect_windows`.
+2. **Item 7 relies on std's `security_qos_flags` behaviour.** I expect std to set `SECURITY_SQOS_PRESENT` itself when the flags are non-zero. I could not confirm this here, because `rust-src` is not installed in the toolchain. Please confirm it against the std source for 1.100.1 (`sys/fs/windows.rs`). If std does not set it, the flag has no effect.
+3. **Item 4: the click path is tested through `guard`, not through `on_click` itself.** `on_click` needs a live session and context to reach a panic. Its panic path is the same `guard` code that the tests cover.
+4. **Item 4: the `wnd_proc` fallback does not poison the instance.** `window.rs` has no access to `Core`. A panic in a paint or UIA message is contained and the default procedure runs, but the instance is not reset. The click path, the one the Auditor named, does poison.
+5. **Item 5: two blocking points remain outside the budget.** `poll_notification` calls `read_frame(None)`, which returns at once with fewer than 4 bytes but then reads the rest of a frame untimed. This is safe only while the broker writes whole frames in one `WriteFile`. `ConnectOrLaunch` spawns the broker process on the UI thread. That is a process launch, not IPC, so it is outside C-65, and it was not changed here.
+6. **Item 3: the read-only DACL is set at creation, with no restrict step after it.** Both collision paths (`ERROR_ALREADY_EXISTS` and `ERROR_ACCESS_DENIED`) are covered by the unit tests. The broker acceptance binary passed 20 of 20 runs (10 debug, 10 release with real data) with the new code. Please check the security reasoning in the `section.rs` comments.
+7. **Recommended DPI item not done** (see the recommended list). Phase 4 manual check.
+8. **No new dependency was added.** The C-93 underspecification from iteration 3 (Flagged item 1) is unchanged, and the Coder did not decide it.
+
+**Files created:** none.
+
+**Files modified:** `crates/rpy-tip/src/input_scope.rs`, `crates/rpy-tip/src/service.rs`, `crates/rpy-tip/src/window.rs`, `crates/rpy-tip/src/broker_link.rs`, `crates/rpy-broker/src/section.rs`, `crates/rpy-broker/src/service.rs`, `crates/rpy-broker/src/service_tests.rs`, `crates/rpy-broker/src/rules.rs`, `crates/rpy-broker/src/server.rs`, `crates/rpy-core/src/ipc.rs`, `crates/rpy-ctl/src/main.rs`, `task.md`. Formatting changes from `cargo fmt --all` are inside these files only.
+
+**Files deleted:** `coder_feedback.md` (the Auditor's rejection file, deleted once its blocking items 1 to 8 were resolved, as the Coder rules require. The Recommended DPI item is recorded above as not done).
+
+### Iteration 5 — 2026-12-06 10:41
+**Triggered by:** CI failure on PR #1 (rejection 2 of 3): the `installer` job, step "Build the MSI (WiX 7.0.1, dotnet tool)", `wix build` error WIX0230 at `installer/RustPinyin.wxs(45)` (`InstallFolderAcl`, `Guid="*"` with a CreateFolder keypath). Checkpoint `701251b` is recorded in Coder checkpoints. No `coder_feedback.md` existed. No WiX toolset, .NET package cache or network is available here, so nothing was built. Every item below was found by reading the sources against WiX 4+ conventions (the `v4/wxs` namespace used by WiX 7), not by running WiX.
+
+**Problems found and fixed (`installer/RustPinyin.wxs` unless noted):**
+1. **WIX0230 (the reported error).** `InstallFolderAcl` had `Guid="*"` with a CreateFolder keypath. Fixed GUID `9999210B-ACEC-49FE-8E1A-A3A970B5C1AC`.
+2. **Other automatic GUIDs.** The file-keyed and registry-keyed components also had `Guid="*"`. WiX 7 accepts those, but a build-time GUID changes on every build. All 16 components now have fixed GUIDs (checked: 16 unique, none is `*`).
+3. **`Permission User="S-1-15-2-1"`.** The core `Permission` element writes LockPermissions, which takes account names, not SIDs. Replaced with `util:PermissionEx Sddl="D:(A;OICI;GRGX;;;S-1-15-2-1)(A;OICI;GRGX;;;S-1-15-2-2)(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464)"`. C-85 meaning: Read and Execute for the two AppContainer SIDs, inherited by files and folders (OICI). The SDDL is not protected (no `P`), so the Program Files inherited ACEs still apply. The explicit SYSTEM, Administrators and TrustedInstaller Full Control ACEs repeat what is inherited, so the result is the same whether Windows Installer merges the entries or replaces the DACL.
+4. **`[SystemFolder64]` is not a standard MSI property.** It is now `[System64Folder]` in `RegisterTipCmd` and `UnregisterTipCmd`. Without this, the regsvr32 path would expand to an empty string.
+5. **SetProperty Ids did not match their custom actions.** `RegisterTipCmd`, `UnregisterTipCmd` and `EnableImeCmd` fed `RegisterTip`, `UnregisterTip` and `EnableIme`. Windows Installer takes the data of a deferred custom action from the property with the same name, so the actions would have run with empty data. Each SetProperty Id now equals the Id of the custom action it feeds.
+6. **Duplicate Ids.** `RpyTipDll`, `SystemLexicon`, `S2TConverter`, `LicMit`, `LicApache`, `LicNotice`, `LicGpl`, `RimeLgpl`, `RimeYaml`, `RimeEssay`, `RimeSources` and `OpenCCLicence` were used for both a Component and its File. The File Ids now have a `File` suffix.
+7. **`ComponentGroup/@Directory` relied on.** Each Component now names its own `Directory`.
+8. **Util namespace and extension.** `util:PermissionEx` and the `Wix4UtilCA_X64` binary come from the Util extension. Added `xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util"`. `installer/build-msi.ps1` now passes `-ext "WixToolset.Util.wixext/7.0.1"` (same version as the pinned toolset).
+9. **Preprocessor guards.** `BinDir`, `DataDir` and `RepoDir` have `<?ifndef?>`/`<?error?>` guards like `Version`.
+10. **`installer/build-msi.ps1`:** `Resolve-Path` returned a PathInfo object. It is now `(Resolve-Path ...).Path`.
+
+**Checked and left unchanged:** `Launch` with `VersionNT64 AND WindowsBuild >= 22000`; `MajorUpgrade` with `Schedule="afterInstallInitialize"`; `Package` attributes (`Scope`, `InstallerVersion="500"`, `Language="2052"`, `UpgradeCode` format); `StandardDirectory Id="ProgramFiles64Folder"`; the Run key `RegistryValue` (the value is the KeyPath); the `InstallExecuteSequence` order (UnregisterTip before RemoveFiles only when REMOVE=ALL and not an upgrade; RegisterTip after InstallFiles; EnableIme after RegisterTip). Every bracketed property (`INSTALLFOLDER`, `TipVersionFolder`, `System64Folder`) is defined. Every source file the `.wxs` names exists on disk. `rpy-ctl` has the `enable` subcommand that `EnableIme` runs. `Cargo.toml` `version = "0.1.0"` is a valid MSI version.
+
+**Unsure whether WiX 7 accepts (read these against the next CI log):**
+- `util:PermissionEx` with `Sddl` under `CreateFolder`. I believe the element is in the Util extension (namespace `v4/wxs/util`), but I could not check it. If the next error is "unexpected element PermissionEx", WiX 7 has it in the core namespace and the prefix must change.
+- The `Launch` element name for a package launch condition (WiX 4+ uses `Launch`).
+- A SetProperty with the same Id as a CustomAction (`RegisterTip`, `UnregisterTip`, `EnableIme`). It is the usual pattern for deferred data. If WiX reports a duplicate identifier, the data property needs another name.
+- `-ext WixToolset.Util.wixext/7.0.1`: assumes the extension version matches the toolset version. If the restore fails, the error names the package.
+- `dotnet tool run wix -- eula accept wix7` and the `--` before `build`. Both are unchanged from iteration 3. A non-zero EULA exit only prints a warning; `--` could be passed to WiX as an argument.
+- Runtime, not build: `EnableIme` is deferred with `Impersonate="yes"`, which I read as running as the installing user. The Windows Installer rule for deferred actions and impersonation is not verified here. If the profile is not enabled after install, look here first.
+- Runtime, not build: whether `LockPermissionsEx` merges or replaces the DACL. The explicit SY, BA and TrustedInstaller ACEs make both cases give the C-85 result.
+
+**Flagged for Auditor:**
+- Content gap, not changed. C-84 lists "the OpenCC Apache-2.0 text and NOTICE". The repository has `licenses/opencc/LICENSE-APACHE-2.0` (installed) and `data/sources/opencc/LICENSE` (the same text), but no OpenCC NOTICE file. The installer does not invent one.
+- The SDDL includes the TrustedInstaller SID `S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464` (`NT SERVICE\TrustedInstaller`). I wrote it from memory and could not check it offline.
+- Dependency note: the Util extension (`WixToolset.Util.wixext`) is new in the build command. It is a WiX extension of the pinned toolset, not a separate tool. The earlier draft already used `Wix4UtilCA_X64`, which comes from that extension, so the design already depends on it. The orchestrator should confirm this reading of the "no new dependencies" rule.
+- `.config/dotnet-tools.json` and the `installer` job in `.github/workflows/sdlc-ci.yml` did not change.
+
+**Verification:**
+- XML is well-formed (parsed). 16 components, 0 automatic GUIDs, 0 duplicate GUIDs. The Id scan shows only intended repeats (ComponentGroupRef and ComponentRef reuse the group and component Ids; SetProperty and CustomAction share the Id of each deferred action).
+- `cargo fmt --all --check`: exit 0. `cargo clippy --workspace --all-targets --offline -- -D warnings`: exit 0. No Rust was changed, so the unit and acceptance suites were not rerun.
+- `git status`: only `installer/RustPinyin.wxs`, `installer/build-msi.ps1` and `task.md` changed. Nothing under `tests/acceptance/`.
+
+**Confidence that `wix build` passes on the next CI run:** low to moderate (about 40%). WIX0230 is fixed and the structure is cleaner. The most likely remaining failures are the PermissionEx namespace and the SetProperty/CustomAction Id pattern. Either would show as one error at the first CI run, naming the element.
+
+**Files created:** none. **Files modified:** `installer/RustPinyin.wxs`, `installer/build-msi.ps1`, `task.md` (this block only). **Files deleted:** none.
+
+### Iteration 6 — 2026-12-06 10:47
+**Triggered by:** `coder_feedback.md` from the Auditor (rejection 3 of 3, the last full round; checkpoint `03b7494`, recorded in Coder checkpoints). The single blocking item is resolved. The non-blocking item (the OpenCC NOTICE wording) needs no action this round and was not touched. No NOTICE file was created.
+
+**Resolution of each feedback item:**
+1. **Blocking, `installer/RustPinyin.wxs`: `util:PermissionEx` has no `Sddl` attribute (fixed).** The element in `InstallFolderAcl`/`CreateFolder` is now the core `<PermissionEx Sddl="...">` in the default `http://wixtoolset.org/schemas/v4/wxs` namespace. It writes the `MsiLockPermissionsEx` table (Windows Installer 5.0; the package already has `InstallerVersion="500"`). It has no `Id`, because WiX did not ask for one. The SDDL string is unchanged: a grep for the full string finds exactly one match, and the string is byte-identical to the Iteration 5 value.
+2. **`xmlns:util` (fixed).** It had no other use: the only `util:` element was the one replaced. The `Wix4UtilCA_X64` references are `BinaryRef` strings, not namespace uses, so the namespace declaration is removed. The root element is `<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">`.
+3. **`-ext "WixToolset.Util.wixext/7.0.1"` (kept).** `installer/build-msi.ps1` line 53 is unchanged. The extension is still needed for the `Wix4UtilCA_X64` binary used by `RegisterTip`, `UnregisterTip` and `EnableIme`.
+4. **Comments (fixed).** `RustPinyin.wxs` line 5 no longer says the Util extension provides PermissionEx. The C-85 comment above `InstallFolderAcl` now says that the core `PermissionEx` takes the SDDL and that Windows Installer writes it to `MsiLockPermissionsEx`. `build-msi.ps1` line 50 no longer names `util:PermissionEx`. The SDDL meaning (C-85) is unchanged, and the new sentence is a comment only.
+5. **Iteration 6 block (this block) and deletion of `coder_feedback.md`.** The feedback file was deleted once its blocking item was resolved. It existed before this invocation and it names itself, so the deletion is allowed. It is recorded here as required.
+
+**Deviations from plan:** none. The only addition beyond the feedback list is the one-sentence comment in the C-85 block, which the feedback asked for under item 3 ("the header comments ... so they no longer say the extension provides PermissionEx" and "the ACE is written by Windows Installer's `MsiLockPermissionsEx`").
+
+**Verification:**
+- The `.wxs` is well-formed XML. It was parsed with the .NET `XmlDocument` (`[xml]`). The root is `Wix` in the `http://wixtoolset.org/schemas/v4/wxs` namespace, and the document contains one `PermissionEx` element.
+- `git status` shows only `installer/RustPinyin.wxs`, `installer/build-msi.ps1` and `task.md` changed, plus the deleted `coder_feedback.md`. No `*.rs`, `*.toml` or `Cargo.lock` file changed, and nothing under `tests/acceptance/` or `.github/` changed.
+- `cargo fmt --all -- --check`: exit 0.
+- `cargo clippy --workspace --all-targets --offline -- -D warnings`: exit 0, no warnings. No Rust was changed, so the unit and acceptance suites were not rerun.
+- WiX was not run. No WiX toolchain is available offline, and the MSI is built in CI only (B.8, revision 4).
+
+**Assumptions made:**
+- The core `PermissionEx` element is a valid child of `CreateFolder` in the WiX 7.0.1 v4 schema. I believe it is (the core `CreateFolder` takes `Permission` and `PermissionEx` children), but I could not check the schema offline.
+- A `PermissionEx` with no `Id` is valid, because the feedback said to add an `Id` only if WiX asks for one.
+
+**Flagged for Auditor:**
+1. **The core `PermissionEx` under `CreateFolder` is not yet built.** If the next `installer` job fails on this element, the first thing to check is the parent element, `CreateFolder`, and the namespace of `PermissionEx`. The change itself is small: one element name and one namespace prefix.
+2. **The Iteration 5 notes still say `util:PermissionEx`.** They are the audit trail and stay as written. This block supersedes them for the element.
+3. **Unchanged open items from Iteration 5.** The TrustedInstaller SID in the SDDL is still written from memory and could not be checked offline. Whether `MsiLockPermissionsEx` merges or replaces the DACL at install time is a runtime question. The explicit SY, BA and TrustedInstaller ACEs make both cases give the C-85 result.
+
+**Files created:** none. **Files modified:** `installer/RustPinyin.wxs`, `installer/build-msi.ps1`, `task.md` (this block only). **Files deleted:** `coder_feedback.md` (the Auditor's rejection file, deleted once its single blocking item was resolved, as the Coder rules require).
+
+### Iteration 7 — 2026-12-06 12:05
+**Triggered by:** the orchestrator, invocation 7 (no `coder_feedback.md` existed). It followed CI failure WIX0144 on PR #1 (`wix.exe : error WIX0144: The extension 'WixToolset.Util.wixext/7.0.1' could not be found`). The user approved this round past the rejection limit, accepted the WiX 7 OSMF EULA for this non-commercial open-source project, and asked for a local MSI build with the same script CI runs. Checkpoint `af2a45f` (recorded in Coder checkpoints). Unlike Iterations 5 and 6, WiX ran on this PC, so every item below was checked by building and reading the MSI tables.
+
+**Environment:** .NET SDK 11.0.100 at `C:\Program Files\dotnet\dotnet.exe` (put on PATH for the session). WiX 7.0.1 restored by `dotnet tool restore`. Runtimes: Microsoft.NETCore.App 10.0.12 and 11.0.0. The WiX tool targets `net8.0` with `rollForward: Major` (read from the NuGet package `wix/7.0.1` runtimeconfig), so it runs on the .NET 8 or 10 runtime that `sdlc-ci.yml` installs. No network was used.
+
+**Commands and output summary (all run from the worktree root):**
+1. `dotnet tool restore` → `Tool 'wix' (version '7.0.1') was restored`, `Restore was successful.`
+2. `dotnet tool run wix -- --version` → `7.0.1+642f1a0`.
+3. `dotnet tool run wix -- eula accept wix7` → exit 0, no output.
+4. `dotnet tool run wix -- extension add -g WixToolset.Util.wixext/7.0.1` → exit 0 (already in the global cache, so idempotent). `dotnet tool run wix -- extension list -g` → `WixToolset.Util.wixext 7.0.1`.
+5. `cargo build --release --workspace` → `Finished release profile` (no rebuild needed; cached).
+6. `cargo run --release -p rpy-dictc -- rime --dict data/sources/rime-luna-pinyin/luna_pinyin.dict.yaml --essay data/sources/rime-essay/essay.txt --out target/rpy-data/system.rpylex --source "rime-luna-pinyin@84685a7 + rime-essay@d95eeae"` → `wrote 278913 entries to target/rpy-data/system.rpylex; skipped 44 dict lines with a syllable outside the inventory; dropped 193065 essay-only words whose reading is not settled`. Exit 0. (The skip and drop counts are the converter's documented behaviour; they were not changed.)
+7. `cargo run --release -p rpy-dictc -- opencc --phrases data/sources/opencc/STPhrases.txt --chars data/sources/opencc/STCharacters.txt --out target/rpy-data/s2t.rpyconv --source "OpenCC@f850085"` → `wrote 49285 phrases and 4012 characters to target/rpy-data/s2t.rpyconv`. Exit 0.
+8. `powershell.exe -NoProfile -ExecutionPolicy Bypass -File installer\build-msi.ps1` (Windows PowerShell 5.1; `pwsh` is not installed here):
+   - Run 1: the `wix extension add` step passed, the EULA step passed, and `wix build` failed with `RustPinyin.wxs(64) : error WIX0267: Found orphaned Component 'InstallFolderAcl'`. Fixed (item 2 below).
+   - Run 2: `No signing certificate configured: the MSI stays unsigned (C-88).` / `Built ...\target\installer\RustPinyin-0.1.0-x64.msi`. Exit 0, no WiX warnings.
+   - Run 3 (final, same script, used for the hash below): same output, exit 0. This confirms the extension and EULA steps are idempotent.
+9. `dotnet tool run wix -- msi decompile -o <scratchpad>\decompiled.wxs target\installer\RustPinyin-0.1.0-x64.msi` → exit 0; 108 lines.
+10. Read-only inspection with the `WindowsInstaller.Installer` COM object, `OpenDatabase(path, 0)` (read-only mode, nothing installed).
+
+**Result:**
+- MSI: `target\installer\RustPinyin-0.1.0-x64.msi`, **8,933,376 bytes**, **SHA-256 `4f74125a408199b57d96297557bfbb9522dd209dcd4feb355adfa190889d6aa1`** (final build; `RustPinyin-0.1.0-x64.msi.sha256` contains the same hash and name). The `.wixpdb` is also in `target\installer` and is not part of the CI upload.
+- The MSI is not signed (C-88). It was not installed on this machine.
+
+**Changes this iteration:**
+1. **`installer/build-msi.ps1` (CI fix).** Added `dotnet tool run wix -- extension add -g "WixToolset.Util.wixext/7.0.1"` before `wix build`, with a `throw` on a non-zero exit. The comment explains that WiX 4+ resolves `-ext Name/version` only from the global cache. The EULA step is unchanged (`wix eula accept wix7`; a failure is still a warning). The `--` separator works as written: `dotnet tool run` consumes it (`dotnet tool run wix --version` and `dotnet tool run wix -- --version` both print the version, and `dotnet tool run wix -- build --help` shows the build help). It was kept, not changed.
+2. **`installer/RustPinyin.wxs` (WIX0267).** `InstallFolderAcl` had no parent feature. Added `<ComponentRef Id="InstallFolderAcl" />` to `Feature Id="Main"`. No other source change except the header comment at the top, which said the MSI was not built offline; it now says it is built by CI and locally with the same script. The SDDL, the install layout and every GUID are unchanged.
+3. **`.github/workflows/sdlc-ci.yml`: not changed.** The extension step lives in `build-msi.ps1`, which the `installer` job already runs, so the job needs no new step. The `.NET` setup (8.0.x and 10.0.x) covers the runtime WiX needs. No action SHA was touched.
+4. **No Rust changed.** `cargo fmt --all --check` → exit 0. `cargo clippy --workspace --all-targets -- -D warnings` → exit 0, no warnings. The unit and acceptance suites were not rerun, because no Rust changed and the instruction was to rerun them only if Rust changed. The smoke suite was not run.
+5. **Files created:** none in the repository. Scratchpad only: the build logs, `inspect-msi.ps1` (a read-only COM inspection script), `msi-tables.txt` and `decompiled.wxs`. **Files deleted:** none. **Files modified:** `installer/build-msi.ps1`, `installer/RustPinyin.wxs`, `task.md` (this block only).
+
+**MSI tables and structure (read-only, from the COM inspection and the decompile):**
+- **LockPermissionsEx.** `MsiLockPermissionsEx` has one row: `LockObject` `INSTALLFOLDER`, `Table` `CreateFolder`, component `InstallFolderAcl`, and the SDDL `D:(A;OICI;GRGX;;;S-1-15-2-1)(A;OICI;GRGX;;;S-1-15-2-2)(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464)`. This is the string in the `.wxs`. The TrustedInstaller SID was checked on this PC with a local `NTAccount.Translate` (no network): `NT SERVICE\TrustedInstaller` = `S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464`. That closes the Iteration 5 and 6 "from memory" flag for the TrustedInstaller SID. The AppContainer SIDs `S-1-15-2-1` and `S-1-15-2-2` are the documented well-known values and were not translated.
+- **Custom actions (type bits from the CustomAction table):**
+  - `SetRegisterTip` (type 51, property set) → `RegisterTip` = `"[System64Folder]regsvr32.exe" /s "[TipVersionFolder]rpy_tip.dll"`. `RegisterTip` (type 3073: DLL in Binary, deferred, no impersonate, Return check) → `Wix4UtilCA_X64` / `WixQuietExec64`.
+  - `SetUnregisterTip` → `UnregisterTip` = `"[System64Folder]regsvr32.exe" /s /u "[TipVersionFolder]rpy_tip.dll"`. `UnregisterTip` (type 3137: deferred, no impersonate, Return ignore).
+  - `SetEnableIme` → `EnableIme` = `"[INSTALLFOLDER]rpy-ctl.exe" enable`. `EnableIme` (type 1089: deferred, impersonation allowed, which is the default bit, Return ignore).
+- **InstallExecuteSequence.** `SetUnregisterTip` 3498 → `UnregisterTip` 3499 (condition `REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE`) → `RemoveFiles` 3500. `SetRegisterTip` 4001 → `RegisterTip` 4002 (condition `NOT REMOVE`), after `InstallFiles` 4000 and before `InstallFinalize` 6600. `SetEnableIme` 4003 → `EnableIme` 4004 (condition `NOT REMOVE AND ENABLE_FOR_USER = 1`). `RemoveExistingProducts` is at 1501, after `InstallInitialize` 1500.
+- **Run key.** `BrokerRunKey`: HKLM, `Software\Microsoft\Windows\CurrentVersion\Run`, name `RustPinyinBroker`, value `"[INSTALLFOLDER]rpy-broker.exe"` (quoted), KeyPath.
+- **Licence files (all present, in `FeatureComponents` of `Main`).** `licenses\LICENSE-MIT`, `licenses\LICENSE-APACHE`, `licenses\NOTICE`, `licenses\GPL-3.0.txt`, `licenses\rime\LICENSE-LGPL-3.0`, `licenses\opencc\LICENSE-APACHE-2.0`, plus the Rime sources `licenses\rime\luna_pinyin.dict.yaml`, `licenses\rime\essay.txt` and `licenses\rime\SOURCES.toml`.
+- **Versioned TIP folder.** `TipVersionFolder` = `bin\0.1.0`, so `rpy_tip.dll` (2,756,608 bytes) is installed at `INSTALLFOLDER\bin\0.1.0\rpy_tip.dll` (C-87).
+- **Other files.** `rpy-broker.exe` (2,534,400 bytes) and `rpy-ctl.exe` (2,340,864 bytes) in `INSTALLFOLDER`; `data\system.rpylex` (8,214,250 bytes) and `data\s2t.rpyconv` (1,192,709 bytes). The `Binary` table holds `Wix4UtilCA_X64`. The `LaunchCondition` rows are `VersionNT64 AND WindowsBuild >= 22000` and the downgrade check. The `Upgrade` table has the `UpgradeCode` `{88C338F3-1FAF-4733-BD88-34636F91EAF2}`.
+
+**Deviations from plan:** none in the design. The `ProductCode` is generated for each build (WiX default `Package Id="*"`; this build is `{4670AB5A-8114-468B-A870-3E7B51294235}`, the earlier local build `{18D5A46F-E55F-44E0-86C4-804AAEBFA0BB}`). That is normal for a MajorUpgrade package, which is keyed on the `UpgradeCode`. It also means the MSI bytes and the SHA-256 change on every build, so the release SHA is only meaningful for the build that is uploaded. I did not pin the ProductCode, because the design does not specify it and pinning would be a product decision.
+
+**Assumptions made:**
+- The decompile reports `MajorUpgrade Schedule="afterInstallFinalize"`, but the source says `afterInstallInitialize`. The MSI table is the authority: `RemoveExistingProducts` is at sequence 1501 (after `InstallInitialize`), which is what `afterInstallInitialize` produces. I read the decompile label as a decompiler quirk.
+- The `WindowsInstaller` COM inspection, the decompile and the Windows PowerShell 5.1 run are enough to show the tables. They do not show runtime behaviour.
+
+**Could not verify without installing (not done, as instructed):**
+- That `regsvr32` registration and unregistration run successfully, and that the COM registration points to `bin\0.1.0\rpy_tip.dll`.
+- That `EnableIme` runs as the installing user and that `rpy-ctl enable` succeeds there. The `Impersonate` default is set in the table, but the runtime behaviour is not checked.
+- That `InstallFolderAcl` is applied to `INSTALLFOLDER` at install time, and that the files inherit it (`icacls` after install). That also covers the merge-or-replace question from Iteration 5.
+- The upgrade path (`RemoveExistingProducts`, `UnregisterTip` being skipped on upgrade, the old DLL folder removal, C-87) and uninstall (C-86).
+- The package in a Windows 11 VM with a non-admin AppContainer host.
+- The `pwsh` (PowerShell 7) run used by the CI runner. Only Windows PowerShell 5.1 was run here.
+
+**Flagged for Auditor:**
+1. `installer/build-msi.ps1` now runs `extension add -g` on every build. On this PC it is a no-op. On CI it downloads the Util extension from NuGet, so the CI job needs network access to NuGet. That is already true for `dotnet tool restore`.
+2. The `ProductCode` changes on each build (see Deviations). The SHA-256 is per build.
+3. The `.wixpdb` is written to `target\installer` beside the MSI. The CI upload (`target/installer/*.msi` and `*.msi.sha256`) does not include it.
+4. The `EULA` step only warns on failure. The `extension add` and `wix build` steps throw.
+
+**Confidence that the CI `installer` job now passes:** high for the WiX steps, because the same script ran here to a complete build with the same WiX version and the same extension version. The CI-only differences are the PowerShell version (7 on the runner, 5.1 here), the NuGet download for the extension, and the EULA acceptance on a fresh profile.
+
+### Iteration 8 — 2026-12-06 12:30
+**Triggered by:** `coder_feedback.md` from the Auditor (re-check of invocation 7, checkpoint `af2a45f`; verdict FAIL, one blocking finding). Checkpoint `de36820` is recorded in Coder checkpoints. The user approved round 8 past the rejection limit ("Approve round 8"), and asked to stay with WiX.
+
+**Resolution of the blocking finding (C-84, E-28):** `msiexec` reports `WindowsBuild` = 9600 on Windows 10 and 11, so `WindowsBuild >= 22000` was always false. The Auditor's probe (`probe.log`, Iteration 7 feedback) shows this.
+1. **`installer/RustPinyin.wxs`: the build number comes from the registry.** A `Property Id="RPY_OSBUILD" Secure="yes"` holds a `RegistrySearch` (`RPY_OSBUILD_Search`): `Root="HKLM"`, `Key="SOFTWARE\Microsoft\Windows NT\CurrentVersion"`, `Name="CurrentBuildNumber"`, `Type="raw"`, `Bitness="always64"`. The raw REG_SZ value is a string.
+2. **The launch condition is `VersionNT64 AND RPY_OSBUILD >= 22000`.** The literal 22000, `VersionNT64` and the E-28 message are kept. The smoke test (`smoke.rs:549`) still finds "22000" and "VersionNT64" in the LaunchCondition table.
+3. **Numeric comparison (checked by probe, not assumed).** The string `"9600"` is false against 22000, so the comparison is numeric and not lexical. Windows Installer compares it as a number here.
+4. **Advisory (optional, done):** `ENABLE_FOR_USER` is `Secure="yes"`. The SecureCustomProperties row is now `ENABLE_FOR_USER;RPY_OSBUILD;WIX_DOWNGRADE_DETECTED;WIX_UPGRADE_DETECTED`.
+
+**Build (`installer/build-msi.ps1`, WiX 7.0.1, run from the worktree with `C:\Program Files\dotnet` first on PATH):** exit 0, no warnings or errors in the log (0 matches for warning/error). Built `target\installer\RustPinyin-0.1.0-x64.msi`, 8,933,376 bytes. The MSI was built twice: once before a comment-only edit, and once more from the final source. The final MSI is the one reported.
+- Tables (read-only COM `OpenDatabase`, nothing installed): `AppSearch` row `RPY_OSBUILD | RPY_OSBUILD_Search` (sequence 50 in `InstallExecuteSequence` and `InstallUISequence`). `LaunchConditions` is at sequence 100 in both. `RegLocator`: `RPY_OSBUILD_Search | 2 | SOFTWARE\Microsoft\Windows NT\CurrentVersion | CurrentBuildNumber | 18` (2 = HKLM, 18 = raw value with the 64-bit flag). `LaunchCondition`: `VersionNT64 AND RPY_OSBUILD >= 22000`, with the E-28 message.
+
+**Probe evidence (throwaway MSIs in `C:\Users\hebe1\AppData\Local\Temp\claude\s\617783499962\scratchpad\probe8\`; nothing installed; the real RustPinyin MSI was never run):**
+- Probe design. The LaunchCondition table is stored sorted by condition text, so a stopper row `0` always fires first and hides the real condition. Two rows were therefore used, A = the real condition and B = `NOT (VersionNT64 AND RPY_OSBUILD >= 22000)`. Exactly one of them fails whatever the order. A failing means the condition is false, and B failing means it is true. The first two probe attempts, with a `0` stopper, were discarded for this reason.
+- `probe_real.msi` (same RegistrySearch as the real package) under `msiexec /i ... /qn /l*v`, log `v2_real.log`: `AppSearch` logs `PROPERTY CHANGE: Adding RPY_OSBUILD property. Its value is '26300'`. The log then shows `PROBE RESULT: real condition TRUE (row B), LaunchConditions passed, stopping deliberately. RPY_OSBUILD=26300 VersionNT64=603 WindowsBuild=9600` and `Action ended ... LaunchConditions. Return value 3`. Result: the condition is TRUE on this PC (Windows 11 build 26300). `msiexec` returned 1603, which is the expected result of the deliberate stop.
+- `probe_fake.msi` (same condition; `RPY_OSBUILD` given on the command line, no RegistrySearch), logs `v2_fake_<value>.log`:
+  - 19045: row A FALSE (`PROBE RESULT: real condition FALSE (row A)`), LaunchConditions return 3.
+  - 9600: FALSE (a lexical comparison would give TRUE).
+  - 21999: FALSE.
+  - 22000: TRUE (row B).
+- Probe product check (`check-products.ps1`, COM `ProductInfo` and the Uninstall keys in HKLM, WOW6432Node and HKCU): NONE. No probe product and no RustPinyin product is registered.
+
+**Verification:**
+- `cargo fmt --all --check`: exit 0.
+- `cargo clippy --workspace --all-targets --offline -- -D warnings`: exit 0, no warnings.
+- No Rust was changed, so the unit and acceptance suites were not rerun. `tests/acceptance` is unchanged (`git status` shows only `installer/RustPinyin.wxs`, `task.md` and the deleted `coder_feedback.md`).
+- MSI SHA-256 (`certutil -hashfile`, same as `RustPinyin-0.1.0-x64.msi.sha256`): `9c4fe8bc9f4f418ce73198855f5deffe4347e66ed4333caf2ca092ec7b88333a`.
+
+**Assumptions made:**
+- The Windows Installer rule for comparing a string with an integer literal is numeric when both sides are integers. The probes confirm it for the values tested (19045, 9600, 21999, 22000, 26300).
+- The `NOT (...)` complement row is an accurate stand-in for the real condition's truth value. Row A is the real condition verbatim.
+
+**Deviations from plan:**
+- No probe stopper with a fixed row order (see the probe design above). The first two probe builds were not used as evidence.
+
+**Flagged for Auditor:**
+1. The probes test the same expression as the real package, but not a real Windows 10 host. The Windows 10 and 11 build numbers are 19045 (Windows 10 22H2) and 22000 and above (Windows 11). Only the build 26300 read was taken from this PC. The fake values stand in for Windows 10.
+2. The MSI bytes and SHA-256 change on every build (per-build ProductCode, Iteration 7). The SHA above is for the MSI built at 12:24 from the final source.
+3. The real MSI was not run, and nothing was installed. Installing it on a Windows 10 or 11 VM is still a Phase 4 check.
+4. `coder_feedback.md` existed before this invocation and names itself, so deleting it is allowed. It is deleted at the end of this round.
+
+**Files created:** none in the repository. Scratchpad only: the probe WXS and MSI files, the logs, `run-probe.ps1`, `inspect8*.ps1`, `check-products.ps1`. **Files modified:** `installer/RustPinyin.wxs`, `task.md` (this block only). **Files deleted:** `coder_feedback.md` (the Auditor's feedback file, deleted once resolved).
+
+### Iteration 9 — 2026-12-08 18:10
+**Triggered by:** initial invocation of the Fix path (Coder step), not a `coder_feedback.md`. The fix note was approved by the user ("Approve fix note"). Checkpoint `0fb536d`, fix baseline `3337bd4`. No `coder_feedback.md` existed at the start of this invocation.
+
+**Red before the change:** `cargo test -p rpy-acceptance --test install_acl` at the checkpoint. `c85_c84_install_folder_sddl_grants_users_read` FAILED with "no inherited (OI CI) Allow Read & Execute ACE for BUILTIN\Users (BU)". `c85_sddl_rule_accepts_fix_note_sddl_and_rejects_reported_one` passed (it tests the rule itself). `c85_built_msi_lock_permissions_grant_users_read` is ignored unless `RPY_SMOKE_MSI` is set.
+
+**Changes:**
+1. `installer/RustPinyin.wxs`, `InstallFolderAcl`: the SDDL is now `D:(A;OICI;GRGX;;;BU)(A;OICI;GRGX;;;S-1-15-2-1)(A;OICI;GRGX;;;S-1-15-2-2)(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464)`, as fix_note.md §3. The only new ACE is BU, and the other five are unchanged and in the same order. The comment above the component is corrected: Windows Installer replaces the DACL (it does not merge), so every grant must be listed, and BU is the grant lost unless it is listed. The old "merge or replace gives the same result" claim is removed.
+2. `.github/workflows/sdlc-ci.yml`, `installer` job: one new step, "Check the built MSI's install folder ACL (C-85, CI only)", placed after "Build the MSI" and before "Upload the MSI". It is `shell: pwsh`. It requires exactly one `target/installer/RustPinyin-*.msi`, sets `RPY_SMOKE_MSI` to its full path, runs `cargo test -p rpy-acceptance --test install_acl -- --ignored`, and throws if the exit code is non-zero. No action SHA changed and no other step changed. The file keeps its CRLF line endings (all 181 lines).
+3. No files were created or deleted in the repository.
+
+**Build:** `installer/build-msi.ps1` was run from the worktree with `C:\Program Files\dotnet` prepended to PATH. It ran under Windows PowerShell 5.1 because pwsh 7 is not installed on this PC (CI uses pwsh 7). Exit 0, with "Built ...\target\installer\RustPinyin-0.1.0-x64.msi". The log is `C:\Users\hebe1\AppData\Local\Temp\claude\s\617783499962\scratchpad\build-msi-fix.log`. No Rust source changed in this iteration. `cargo build --release --workspace` was run first and was up to date. The `target/rpy-data` files were reused from the 2026-12-06 build, since the vendored sources are unchanged.
+
+**New MSI:** `E:\Project\RustPinyin\.claude\worktrees\m1-pinyin-ime\target\installer\RustPinyin-0.1.0-x64.msi`, 8,933,376 bytes. SHA-256 `2fca80258fdfa0dd1a6bfd07af831cc04422b4a1caa381b448edfd21700f6168` (certutil, matches the `.sha256` file written by the script).
+
+**Test results (nothing installed; no msiexec; smoke suite not run):**
+- `install_acl` portable: 2 passed, 0 failed, 1 ignored (the CI-only test). The rule test and `c85_c84_install_folder_sddl_grants_users_read` both pass.
+- `install_acl` CI-only with `RPY_SMOKE_MSI` set to the new MSI: `c85_built_msi_lock_permissions_grant_users_read` passes.
+- Full debug acceptance, `cargo test -p rpy-acceptance`: 307 passed, 0 failed, 2 ignored (`engine_latency` C-24, release only; the CI-only MSI test).
+- Unit tests, `cargo test --workspace --exclude rpy-acceptance --exclude rpy-smoke`: every crate passes, 0 failed.
+- `cargo fmt --all --check`: exit 0.
+- `cargo clippy --workspace --all-targets -- -D warnings`: exit 0, zero warning or error lines in the log.
+
+**Assumptions made:**
+- The `installer` job already has a Rust toolchain. Its `cargo build --release` step runs before the new step, and rustup installs the toolchain pinned in `rust-toolchain.toml` on first use, as in the other jobs.
+- `build-msi.ps1` behaves the same under Windows PowerShell 5.1 and pwsh 7. It uses only basic cmdlets, and the build succeeded under 5.1.
+
+**Deviations from plan:**
+- The task's scope item ("the diff stays within `installer/RustPinyin.wxs`") is not met as written. The CI step was requested in the orchestrator's instructions, and it is what fix_note.md §6 test 2 needs. fix_note.md §4 said the CI workflow does not change. I followed the orchestrator's instruction, left that scope item unticked, and left the decision to the Auditor.
+
+**Flagged for Auditor:**
+1. Scope (see Deviations). The diff touches `.github/workflows/sdlc-ci.yml` (one step) and `task.md`. The Auditor should decide whether to accept the step or ask for the fix note to be amended.
+2. The CI step has not run on GitHub Actions. It was run locally with the same command and the same `RPY_SMOKE_MSI` value. The YAML was checked by reading it, not parsed by a tool, because PyYAML is not installed here. Check the first CI run of the `installer` job.
+3. The MSI was built locally under Windows PowerShell 5.1. The CI build (pwsh 7) will produce a different MSI and SHA-256, since WiX gives each build its own ProductCode. The SHA above is for the local build only.
+4. The MSI keeps ProductVersion 0.1.0, as fix_note.md §3 requires. A same-version install over the broken 0.1.0 is blocked by MajorUpgrade, so the user must uninstall 0.1.0 first. That is an installer behaviour check for Phase 4 and was not tested here.
+5. The non-elevated smoke test `c84_j01_standard_user_can_use_install` and the rest of the smoke suite were not run, as instructed. They are Phase 4 items.
+
+**Files created:** none in the repository. Scratchpad only: `build-msi-fix.log` and `clippy-fix.log`.
+**Files modified:** `installer/RustPinyin.wxs` (SDDL and comment), `.github/workflows/sdlc-ci.yml` (one step), `task.md` (ticks in the Fix section and this block).
+**Files deleted:** none.
+
+### Iteration 10 — 2026-12-09 17:03
+**Triggered by:** initial invocation of the Fix path (Coder step) for "candidate window after a DLL reload", not a `coder_feedback.md`. Checkpoint `c173e4f`; fix baseline `913ad5b`; fix note approved by the user ("Approve fix note"). The session was interrupted by a network drop; it was resumed after a check of the working tree, and the edits were intact.
+
+**Done (fix_note.md §4 items 1 to 4, §6 seam):**
+- Item 1 (class name and window creation): `window.rs` `wide()` now appends the NUL (fix_note.md §11). The class name is held in a `LazyLock`, and the name stays `RustPinyin.CandidateWindow`.
+- Item 2 (class removed on unload): `lib.rs` adds the module entry point `DllMain`. On `DLL_PROCESS_DETACH` with a null `lpReserved` it calls `window::unregister_class`, which removes the class. The class is also removed before each registration in a load (fix §3.2), so a stale class at the same base cannot block a reload.
+- Item 3 (`DllCanUnloadNow` tells the truth): `register.rs` adds an `Alive` guard. Every COM object type holds one: `TextService` (its manual counter is replaced), `ClassFactory`, `KeySink`, `ThreadSink`, `CompSink`, `CompartmentSink`, `CandidateList`, `Info`, `Enumerator` (and its `Clone` copy), `EditSession`, `ListProvider`, `ItemProvider`. `LockServer(TRUE/FALSE)` is counted, saturating at zero. Candidate windows are counted at WM_NCCREATE and uncounted at WM_NCDESTROY, so a window that cannot be destroyed keeps the DLL loaded. `DllCanUnloadNow` returns S_FALSE when any of these is non-zero (`register::in_use`).
+- UIA (fix §4 item 3, "no UIA provider held on its behalf"): the window keeps one root provider (`Shared.uia_root`, made on the first WM_GETOBJECT and reused). `CandidateWindow::drop` calls `UiaDisconnectProvider` on it before `DestroyWindow`.
+- Item 4 (retry): `register_class` is no longer a `Once`. It runs per attempt under a mutex, and a failed attempt is retried on the next `show`, which already recreates the window. E-25 is unchanged.
+- Seam (fix §6): `seam.rs` (feature `test-seam` only) exports `RpyTestShowCandidateWindow` and `RpyTestDestroyCandidateWindow` with the pinned signatures. Shown windows are owned by a per-thread list; destroying one drops its `CandidateWindow`, the same path as deactivation. `Cargo.toml` adds the feature. `build.rs` lists the two seam names in the DEF file only when `CARGO_FEATURE_TEST_SEAM` is set. The release DLL keeps exactly the four A.6 exports (test `a6_release_dll_has_no_test_seam` passes).
+- No CI edit by me: the seam step from the Reviewer (fix §11) is already in `sdlc-ci.yml`.
+
+**Files:** modified `crates/rpy-tip/Cargo.toml`, `build.rs`, `src/display.rs`, `src/edit.rs`, `src/factory.rs`, `src/lib.rs`, `src/register.rs`, `src/service.rs`, `src/ui_element.rs`, `src/uia.rs`, `src/window.rs`; created `crates/rpy-tip/src/seam.rs`; `task.md` (this block and the five fix ticks). Deleted: none. No file under `tests/acceptance` was touched. Nothing was committed, installed, registered or elevated.
+
+**Assumptions made:**
+- A window of this DLL counts from WM_NCCREATE to WM_NCDESTROY, and the system sends NCDESTROY once for every window whose NCCREATE succeeded, so the count balances even when creation fails.
+- `UiaDisconnectProvider` on the stored root is enough for "no provider held on the window's behalf". Item providers that a UIA client keeps are not disconnected (see Flagged item 2).
+- Unit tests that touch the process-wide window class share one test lock (`window::CLASS_TESTS`), so they do not race.
+
+**Deviations from plan:**
+- The fix §3.4 counting was done in full (every COM type listed there), not cut back. This is the recommended scope in fix §9 point 2; the user approved it with the note.
+- The reproducing tests were not run red by me before the change. The Reviewer's §11 records the red state (test 1 and the same-base reload failed; test 2 failed at DllCanUnloadNow), and I checked the green state after the change only.
+- `TextService` lost its manual `object_created`/`object_dropped` calls and its `Drop` impl, in favour of the `Alive` field. The behaviour is the same.
+
+**Verification (final tree, 2026-12-09 17:00 to 17:20):**
+- `cargo fmt --all --check`: exit 0.
+- `cargo clippy --workspace --all-targets --offline --locked -- -D warnings`: exit 0.
+- `cargo clippy -p rpy-tip --features test-seam --all-targets --offline --locked -- -D warnings`: exit 0.
+- Seam DLL: `cargo build -p rpy-tip --release --features test-seam --target-dir target/seam --offline --locked`: exit 0.
+- `RPY_SEAM_DLL=<worktree>/target/seam/release/rpy_tip.dll cargo test -p rpy-acceptance --release --test tip_unload -- --ignored`: `c71_c68_candidate_window_after_dll_reload` and `c68_dllcanunloadnow_false_while_a_window_exists` pass. Run 13 times in total: 12 pass, 1 is inconclusive (see Flagged item 1).
+- Release acceptance, CI form (`cargo test -p rpy-acceptance --release`, with `RPY_SEAM_DLL`, `RPY_SYSTEM_LEXICON`, `RPY_S2T_CONVERTER`): 310 passed, 0 failed, 2 ignored (the seam tests, run above).
+- Debug acceptance (`cargo test -p rpy-acceptance`): 309 passed, 0 failed.
+- Unit tests, `cargo test --workspace --exclude rpy-acceptance --exclude rpy-smoke --offline --locked`: 264 passed, 0 failed. `cargo test -p rpy-tip` with and without `--features test-seam`: 68 and 71 passed, 0 failed, repeated three times.
+- New unit tests: `register.rs` (`an_alive_guard_counts_while_it_lives`, `a_server_lock_is_counted_and_a_release_without_a_lock_does_nothing`); `window.rs` (`the_class_name_is_nul_terminated_utf16`, `the_window_class_is_registered_once_per_load_and_is_removed_on_unload`); `seam.rs`, with the seam feature only (`the_sample_model_has_two_candidates_with_the_first_highlighted`, `destroying_an_unknown_handle_fails_with_invalid_argument`, `a_shown_window_is_destroyed_once_and_the_second_destroy_fails`).
+- Release acceptance run without `--include-ignored` is the CI form. A run with `--include-ignored` also runs `install_acl`'s C-85 MSI test, which needs a built MSI (CI only). It failed locally for that reason, as expected; that is not part of this fix.
+- The smoke suite was not run (staging only, per the Coder rules).
+
+**Flagged for Auditor:**
+1. Locked test `c71_c68_candidate_window_after_dll_reload` has a probabilistic precondition. It retries the reload 10 times and reports "inconclusive" if the base never repeats. In 1 of 13 runs the base did not repeat, so the test failed with `C-71: inconclusive ... the reload never mapped at the same base`. No product assertion failed in that run, and the other 12 runs passed. I did not edit the test; the Reviewer may want more retries or a different strategy.
+2. UIA item providers (`ListProvider`, `ItemProvider`) that a client keeps after the window is destroyed are counted, so they keep the DLL loaded (safe, S_FALSE). Only the window's root provider is disconnected. Manual test §6 test 6 covers the UIA behaviour; I could not observe provider lifetime in a test.
+3. `DllMain` calls `UnregisterClassW` under the loader lock. It is not expected to load a library. If a window of the class still exists on another thread, the class stays registered; `DllCanUnloadNow` is meant to keep the DLL loaded in that case (§3.3).
+4. `window.rs` `wide()` now has the NUL. Every `PCWSTR` for the class is built from the one static `CLASS_NAME`.
+5. The seam's `windows_alive() == 0` check in one seam unit test reads a process-wide count. It is serialised with the class tests, but other tests that create windows would affect it.
+
+## Coder checkpoints after the history rewrite
+- **Checkpoint SHA:** `701251b` — 2026-12-06 — invocation 5 — rejected by CI on PR #1 (rejection 2 of 3): installer job, `wix build` error WIX0230 at installer/RustPinyin.wxs:45
+- **Checkpoint SHA:** `03b7494` — 2026-12-06 — invocation 6 — rejected by Auditor (rejection 3 of 3; last full round): util:PermissionEx has no Sddl attribute
+- **Checkpoint SHA:** `e4e9393` — 2026-12-06 — invocation 7 — rejected by CI on PR #1 (WIX0144: Util extension not found) — round 7 approved by the user past the rejection limit, who chose "Install .NET SDK here" (installed .NET SDK 11.0.100, the user asked for the latest) and accepted the WiX v7 OSMF EULA for this non-commercial open-source project ("use the option 1 first, If I need, I will switch to Inno setup"). The Util extension 7.0.1 is pre-cached locally.
+- **Checkpoint SHA:** `de36820` — 2026-12-06 — invocation 8 — rejected by Auditor (the LaunchCondition is always false under msiexec) — round 8 approved by the user ("Approve round 8", then "OK"; stay with WiX, no Inno Setup)
+- **Checkpoint SHA:** `0fb536d` — 2026-12-08 — invocation 9 — Fix path (C-85 install-folder ACL; fix note approved by the user "Approve fix note"; fix baseline 3337bd4)
+- **Checkpoint SHA:** `c173e4f` — 2026-12-09 — invocation 10 — Fix path (candidate window after a DLL reload, plus the missing NUL in the class name found by the Reviewer, fix note §11; fix note approved by the user "Approve fix note"; fix baseline 913ad5b)
+- **Checkpoint SHA:** the commit that adds this line — 2026-12-09 — invocation 11 — rejected by Auditor (rejection 1 of 3 for this fix): the release DLL exports DllMain (five exports; A.6 allows four); see coder_feedback.md
+
+## History rewrite (orchestrator, 2026-12-06)
+Before the first push, the author/committer email on every commit was changed to the GitHub noreply address (user's choice). Trees are unchanged; SHAs recorded above refer to the pre-rewrite commits. Map (old → new):
+- a8927d9 → 6459127 (Phase 1.5 baseline)
+- bf94da6 → 9409dc0 (baseline SHA record; `main` starts here)
+- efea4ca → 3a4b55c (checkpoint, invocation 1)
+- ccfb990 → 96e5e55 (re-baseline, defects A/B)
+- 0f6d680 → 3a29741 (checkpoint, invocation 2)
+- 61d5ba9 → ed7583e (round 2 + revision 4)
+- cbf1144 → c90beb2 (re-baseline, revision 4); current acceptance baseline
+- b8e5b03 → a2650c9 (checkpoint, invocation 3)
+- 4550518 → d84aa84 (checkpoint, invocation 4)
+- 4c817c5 → 4f296cd (round 4, Phase 3 re-audit PASS)
+
+### Iteration 11 — 2026-12-09 17:16
+**Triggered by:** coder_feedback.md from the Auditor (Standard Fix path, rejection 1 of 3 for "candidate window after a DLL reload"). Checkpoint `ec00330`; fix baseline `913ad5b`. Blocking finding 1: the release `rpy_tip.dll` exported `DllMain` (five exports; A.6 allows four). Both advisories were also taken (`UiaReturnRawElementProvider` on WM_DESTROY, and the `LazyLock` under the loader lock). Both are small and inside `crates/rpy-tip`.
+
+**Export table before this iteration (checkpoint `ec00330`, read with `python -I` on the scratchpad `exports.py`):**
+- `target/release/rpy_tip.dll`: DllCanUnloadNow, DllGetClassObject, DllMain, DllRegisterServer, DllUnregisterServer
+- `target/seam/release/rpy_tip.dll`: the same five, plus RpyTestDestroyCandidateWindow, RpyTestShowCandidateWindow
+
+**Change (how):**
+- `src/lib.rs`: the body of `DllMain` is now a private `extern "system" fn dll_main`. It is not `no_mangle`, so rustc does not export it. The symbol `DllMain` that the CRT entry calls is a `global_asm!` trampoline (`.globl DllMain`, then `jmp dll_main` on x86_64 or `b dll_main` on aarch64; a `compile_error!` on any other Windows architecture). The trampoline is a plain global symbol that no export list names, so the CRT still finds it by name at link time. The linker entry point is unchanged: build.rs passes no `/ENTRY`, so `_DllMainCRTStartup` still runs the CRT initialisation and teardown and calls `DllMain`. No dependency added.
+- `src/window.rs`: `CLASS_NAME` is a compile-time `static [u16; 27]` (`class_name_units`, a `const fn`), not a `LazyLock`, so `DllMain` allocates nothing under the loader lock. `wide()` is `#[cfg(test)]`, because only the unit tests use it now. New unit test `the_compile_time_class_name_matches_the_runtime_encoding`.
+- `src/window.rs` advisory: `WM_DESTROY` calls `UiaReturnRawElementProvider(hwnd, 0, 0, None)` before `DefWindowProcW`. `CandidateWindow::drop` already disconnects the root provider, so this only releases any provider UIA still holds for the window.
+- `rustfmt` was applied to `crates/rpy-tip` only (`cargo fmt -p rpy-tip`). No other file was touched.
+- `coder_feedback.md` deleted, because every item in it is resolved.
+
+**Export table after this iteration (read with `python -I` on the freshly built DLLs):**
+- `target/release/rpy_tip.dll` (`cargo build --release --workspace --offline --locked`):
+  ```
+  DllCanUnloadNow
+  DllGetClassObject
+  DllRegisterServer
+  DllUnregisterServer
+  ```
+- `target/seam/release/rpy_tip.dll` (`cargo build -p rpy-tip --release --features test-seam --target-dir target/seam --offline --locked`):
+  ```
+  DllCanUnloadNow
+  DllGetClassObject
+  DllRegisterServer
+  DllUnregisterServer
+  RpyTestDestroyCandidateWindow
+  RpyTestShowCandidateWindow
+  ```
+
+**Verification (final tree, 2026-12-09 17:05 to 17:16):**
+- `cargo fmt --all -- --check`: exit 0.
+- `cargo clippy --workspace --all-targets --offline --locked -- -D warnings`: exit 0.
+- `cargo clippy -p rpy-tip --features test-seam --all-targets --offline --locked -- -D warnings`: exit 0.
+- Unit tests, `cargo test --workspace --exclude rpy-acceptance --exclude rpy-smoke --offline --locked`: 265 passed, 0 failed (264 before, plus the one new test).
+- Unit tests, `cargo test -p rpy-tip --features test-seam --offline --locked`: 72 passed, 0 failed.
+- Debug acceptance, `cargo test -p rpy-acceptance --offline --locked`: 309 passed, 0 failed (the same as before).
+- Release acceptance, CI form (`RPY_SYSTEM_LEXICON` and `RPY_S2T_CONVERTER` set to `target/rpy-data`, `cargo test -p rpy-acceptance --release --offline --locked`): 310 passed, 0 failed, 3 ignored. The release-DLL tests `a6_release_dll_has_no_test_seam` and `c68_dllcanunloadnow_counts_factory_and_locks` are among them.
+- Seam, `RPY_SEAM_DLL=<worktree>/target/seam/release/rpy_tip.dll cargo test -p rpy-acceptance --release --test tip_unload --offline --locked -- --ignored`, 6 runs: each run 2 passed, 0 failed (`c68_dllcanunloadnow_false_while_a_window_exists`, `c71_c68_candidate_window_after_dll_reload`). The class-gone assertion after `FreeLibrary` passed in every run, which shows `DllMain` still runs on `DLL_PROCESS_DETACH` through the trampoline.
+- The acceptance directory compared with the fix baseline `913ad5b` (diff stat and porcelain status): both empty.
+
+**Assumptions made:**
+- A non-exported global symbol named `DllMain` is enough, because the CRT entry is the only thing that names it.
+- The Windows x64 and ARM64 calling conventions pass the three `DllMain` arguments in registers, so a tail jump passes them unchanged, and the stack is untouched.
+- A `UiaReturnRawElementProvider` call with a null provider and zero arguments is the documented way to release a window's providers. The code uses no value it returns.
+
+**Deviations from plan:**
+- None against `coder_feedback.md`. The `/ENTRY` option the Auditor mentioned was not used: it would move the entry point off the CRT, so the CRT would not initialise. The trampoline keeps the CRT entry.
+
+**Flagged for Auditor:**
+1. The export proof is the reader script output above. No `dumpbin` is installed on this PC, so the export tables were not read with it.
+2. The Auditor's earlier note "`tip_unload -- --ignored`: 25/25" does not match this file. `tests/acceptance/tests/tip_unload.rs` has 4 tests, 2 of them `#[ignore]`, and the `--ignored` run executes 2. The 25 probably came from a different count. The 2 ignored tests passed in 6 of 6 runs here.
+3. `DllMain` is now only a symbol the CRT finds by name. The unregister still runs on `DLL_PROCESS_DETACH` (the class-gone assertion in the locked test passes). `DllMain` is not in either DLL's export table.
+4. The `global_asm!` trampoline is per architecture (x86_64 and aarch64). Any other Windows target is a `compile_error!`. The workspace builds on x86_64 only.
+5. The pre-existing §3.3 issue (a window destroyed on a foreign thread) is not touched, as the Auditor asked.
