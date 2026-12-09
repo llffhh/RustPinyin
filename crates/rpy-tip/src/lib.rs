@@ -146,13 +146,17 @@ pub unsafe extern "system" fn DllGetClassObject(
     }))
 }
 
-/// The module entry point (not an export). When the image is unmapped (`DLL_PROCESS_DETACH` with a null
+/// The module entry body (fix_note.md §4 item 2). When the image is unmapped (`DLL_PROCESS_DETACH` with a null
 /// `lpReserved`), the window class this image registered is removed, so no later load of the DLL finds a class whose
-/// window procedure lies in unmapped code (C-68, fix_note.md §4 item 2). Attaching and the thread notifications
-/// change nothing (INV-15), so they are ignored. Process termination (`lpReserved` not null) is left to the OS.
+/// window procedure lies in unmapped code (C-68). Attaching and the thread notifications change nothing (INV-15), so
+/// they are ignored. Process termination (`lpReserved` not null) is left to the OS.
+///
+/// This function is deliberately not `#[no_mangle]`. rustc exports every `no_mangle` item of a cdylib, which would
+/// add `DllMain` to the export table; A.6 allows exactly four exports. The CRT entry (`_DllMainCRTStartup`) finds the
+/// symbol `DllMain` by name at link time, and `DllMain` is the trampoline below, a plain global symbol that no export
+/// list names. The linker entry point is unchanged, so the CRT initialisation and teardown run as before.
 #[cfg(windows)]
-#[unsafe(no_mangle)]
-pub extern "system" fn DllMain(
+extern "system" fn dll_main(
     hinst: windows::Win32::Foundation::HINSTANCE,
     reason: u32,
     reserved: *mut std::ffi::c_void,
@@ -165,6 +169,32 @@ pub extern "system" fn DllMain(
     }
     windows_core::BOOL(1)
 }
+
+// The symbol `DllMain` for the CRT entry (not an export): a tail jump to `dll_main`. The Windows x64 and ARM64
+// calling conventions pass the three arguments in registers, so a jump forwards them unchanged, and the stack is
+// left as the CRT built it.
+#[cfg(all(windows, target_arch = "x86_64"))]
+core::arch::global_asm!(
+    ".text",
+    ".globl DllMain",
+    "DllMain:",
+    "jmp {entry}",
+    entry = sym dll_main,
+);
+
+#[cfg(all(windows, target_arch = "aarch64"))]
+core::arch::global_asm!(
+    ".text",
+    ".globl DllMain",
+    "DllMain:",
+    "b {entry}",
+    entry = sym dll_main,
+);
+
+#[cfg(all(windows, not(any(target_arch = "x86_64", target_arch = "aarch64"))))]
+compile_error!(
+    "rpy-tip supports x86_64 and aarch64 Windows targets (the DllMain trampoline is per architecture)"
+);
 
 /// Exported: S_OK when no object of this DLL is alive, no server lock is held and no candidate window exists (A.6,
 /// C-68). Otherwise S_FALSE, so COM keeps the DLL loaded (fix_note.md §4 item 3).

@@ -174,6 +174,18 @@
 - [x] The reproducing tests locked by the Reviewer (fix_note.md §6) pass, and so do the full acceptance suite (excluding `smoke/`) and every unit test (Fix path regression check)
 - [x] The diff stays within the components named in fix_note.md §5, plus the CI step that builds the seam DLL and sets `RPY_SEAM_DLL` (Fix path scope check)
 - **Reviewer notes (step 2, 2026-12-09):** the locked tests and the CI wiring are described in fix_note.md §11. Run the seam tests locally with `cargo build -p rpy-tip --release --features test-seam --target-dir target/seam`, then `RPY_SEAM_DLL=<worktree>/target/seam/release/rpy_tip.dll cargo test -p rpy-acceptance --release --test tip_unload -- --ignored`. Read the §11 finding first: `window.rs` passes a class name with no terminating NUL to `RegisterClassExW` and `CreateWindowExW`, which makes window creation fail even on a first load in the test process.
+- **Audit record (Auditor, Fix path step 4, re-audit after Coder round 2, 2026-12-09 17:2x): PASS.** Round 1 (checkpoint `ec00330`) failed on one item, the release DLL exporting `DllMain`; it is resolved. Fix baseline `913ad5b`; checkpoint `ec00330` (HEAD).
+  - Acceptance lock: `git diff --stat 913ad5b -- tests/` and `git status --porcelain -- tests/` both empty.
+  - Boundary: HEAD = `ec00330`; stash list empty; no reflog entry after 17:10:03; diff vs checkpoint = `crates/rpy-tip/src/lib.rs`, `crates/rpy-tip/src/window.rs`, `task.md` (M) and `coder_feedback.md` (D, allowed). Diff vs `913ad5b` stays in `crates/rpy-tip/**` and `task.md`; `Cargo.lock`, `design.md`, `.github/` unchanged; `rpy-tip/Cargo.toml` adds only the `test-seam = []` feature (no dependency). No `.env*` or credential file touched.
+  - Export tables (read by the Auditor's own PE reader on DLLs built fresh at 17:19): `target/release/rpy_tip.dll` (`cargo build --release --workspace --offline --locked`) has exactly 4 functions: DllCanUnloadNow, DllGetClassObject, DllRegisterServer, DllUnregisterServer (A.6). `target/seam/release/rpy_tip.dll` (`--features test-seam --target-dir target/seam`) has those 4 plus RpyTestDestroyCandidateWindow and RpyTestShowCandidateWindow (6).
+  - `DllMain` trampoline, checked on a scratch release build of the same tree linked with `/MAP` (outside the repo): the only `DllMain` definition is from the rpy_tip object (no `dll_dllmain_stub.obj` pulled from msvcrt); its bytes are `e9 9b 4f 00 00` = `jmp rel32` to `rpy_tip::dll_main` (the real function, not stripped by optimisation; the `sym` operand keeps it); the entry point is `_DllMainCRTStartup`, and `dllmain_dispatch` calls `DllMain` at two sites. The stub has no `.pdata` entry, which is correct for a leaf that touches neither RSP nor a non-volatile register: as a tail jump it is never on the stack when `dll_main` runs or unwinds, and `dll_main`'s own unwind info (with its `catch_unwind`) is intact. DLL_PROCESS_DETACH runs: the locked class-gone assertion after `FreeLibrary` passes (12/12 runs below).
+  - `CLASS_NAME` is a compile-time `[u16; 27]` (NUL-terminated, ASCII-asserted in a `const fn`); `unregister_class` under the loader lock takes only an SRW-backed `Mutex` and calls `UnregisterClassW`, no allocation. `UiaReturnRawElementProvider(hwnd, 0, 0, None)` on WM_DESTROY, then `DefWindowProcW`, is the documented release of a window's UIA providers (§4 item 3).
+  - `cargo fmt --all -- --check`: exit 0. `cargo clippy --workspace --all-targets --offline --locked -- -D warnings`: exit 0. `cargo clippy -p rpy-tip --features test-seam --all-targets --offline --locked -- -D warnings`: exit 0 (both re-run after touching `lib.rs`, not from cache).
+  - Unit tests `cargo test --workspace --exclude rpy-acceptance --exclude rpy-smoke --offline --locked`: 265 passed, 0 failed. `cargo test -p rpy-tip --features test-seam --offline --locked`: 72 passed, 0 failed.
+  - Acceptance debug `cargo test -p rpy-acceptance --offline --locked`: 309 passed, 0 failed, 4 ignored. Release, CI form (`RPY_SYSTEM_LEXICON`/`RPY_S2T_CONVERTER` = `target/rpy-data`): 310 passed, 0 failed, 3 ignored (the C-85 MSI test and the two seam tests); `a6_release_dll_has_no_test_seam` and `c68_dllcanunloadnow_counts_factory_and_locks` ok.
+  - Seam `RPY_SEAM_DLL=<worktree>/target/seam/release/rpy_tip.dll cargo test -p rpy-acceptance --release --test tip_unload --offline --locked -- --ignored`, 12 runs: 12/12 exit 0, 2 passed each; inconclusive (reload at a different base) 0/12. (The round-1 "25/25" was a run count, not a test count; the `--ignored` run has 2 tests.)
+  - Trace: §4.1 reload → `register_class` per load with `CLASS_OK` retry (no `Once`) → `c71_c68_candidate_window_after_dll_reload`; §4.2 nothing survives unload → `dll_main` → `unregister_class` → class-gone and no-window assertions in both seam tests; §4.3 `DllCanUnloadNow` → `register::in_use` (objects + locks + windows) → `c68_dllcanunloadnow_false_while_a_window_exists`, `c68_dllcanunloadnow_counts_factory_and_locks`; UIA release on WM_DESTROY → manual §6 test 6 (staging, Phase 4, still open); §4.4 retry → `CLASS_OK` false after a failure, retried at the next `create`; §11 NUL-terminated name → `CLASS_NAME` static + unit test `the_compile_time_class_name_matches_the_runtime_encoding`; A.6 four exports → export read above + `a6_release_dll_has_no_test_seam`. Backward: the new private `dll_main`, the non-exported `DllMain` symbol and the WM_DESTROY branch add no public interface, error path or side effect outside §4.
+  - Open, not blocking: smoke `c71_j02_candidate_window_after_input_method_round_trip` and the manual UIA check (§6 tests 5, 6) run on staging in Phase 4. Iteration 11's "17:05" start time predates the checkpoint (17:10:03); file times (17:13–17:16) show the edits came after it — clerical only. The §3.3 foreign-thread `DestroyWindow` case remains as recorded. Nothing outside the worktree can be checked from inside it.
 
 ---
 
@@ -686,3 +698,61 @@ Before the first push, the author/committer email on every commit was changed to
 - b8e5b03 → a2650c9 (checkpoint, invocation 3)
 - 4550518 → d84aa84 (checkpoint, invocation 4)
 - 4c817c5 → 4f296cd (round 4, Phase 3 re-audit PASS)
+
+### Iteration 11 — 2026-12-09 17:16
+**Triggered by:** coder_feedback.md from the Auditor (Standard Fix path, rejection 1 of 3 for "candidate window after a DLL reload"). Checkpoint `ec00330`; fix baseline `913ad5b`. Blocking finding 1: the release `rpy_tip.dll` exported `DllMain` (five exports; A.6 allows four). Both advisories were also taken (`UiaReturnRawElementProvider` on WM_DESTROY, and the `LazyLock` under the loader lock). Both are small and inside `crates/rpy-tip`.
+
+**Export table before this iteration (checkpoint `ec00330`, read with `python -I` on the scratchpad `exports.py`):**
+- `target/release/rpy_tip.dll`: DllCanUnloadNow, DllGetClassObject, DllMain, DllRegisterServer, DllUnregisterServer
+- `target/seam/release/rpy_tip.dll`: the same five, plus RpyTestDestroyCandidateWindow, RpyTestShowCandidateWindow
+
+**Change (how):**
+- `src/lib.rs`: the body of `DllMain` is now a private `extern "system" fn dll_main`. It is not `no_mangle`, so rustc does not export it. The symbol `DllMain` that the CRT entry calls is a `global_asm!` trampoline (`.globl DllMain`, then `jmp dll_main` on x86_64 or `b dll_main` on aarch64; a `compile_error!` on any other Windows architecture). The trampoline is a plain global symbol that no export list names, so the CRT still finds it by name at link time. The linker entry point is unchanged: build.rs passes no `/ENTRY`, so `_DllMainCRTStartup` still runs the CRT initialisation and teardown and calls `DllMain`. No dependency added.
+- `src/window.rs`: `CLASS_NAME` is a compile-time `static [u16; 27]` (`class_name_units`, a `const fn`), not a `LazyLock`, so `DllMain` allocates nothing under the loader lock. `wide()` is `#[cfg(test)]`, because only the unit tests use it now. New unit test `the_compile_time_class_name_matches_the_runtime_encoding`.
+- `src/window.rs` advisory: `WM_DESTROY` calls `UiaReturnRawElementProvider(hwnd, 0, 0, None)` before `DefWindowProcW`. `CandidateWindow::drop` already disconnects the root provider, so this only releases any provider UIA still holds for the window.
+- `rustfmt` was applied to `crates/rpy-tip` only (`cargo fmt -p rpy-tip`). No other file was touched.
+- `coder_feedback.md` deleted, because every item in it is resolved.
+
+**Export table after this iteration (read with `python -I` on the freshly built DLLs):**
+- `target/release/rpy_tip.dll` (`cargo build --release --workspace --offline --locked`):
+  ```
+  DllCanUnloadNow
+  DllGetClassObject
+  DllRegisterServer
+  DllUnregisterServer
+  ```
+- `target/seam/release/rpy_tip.dll` (`cargo build -p rpy-tip --release --features test-seam --target-dir target/seam --offline --locked`):
+  ```
+  DllCanUnloadNow
+  DllGetClassObject
+  DllRegisterServer
+  DllUnregisterServer
+  RpyTestDestroyCandidateWindow
+  RpyTestShowCandidateWindow
+  ```
+
+**Verification (final tree, 2026-12-09 17:05 to 17:16):**
+- `cargo fmt --all -- --check`: exit 0.
+- `cargo clippy --workspace --all-targets --offline --locked -- -D warnings`: exit 0.
+- `cargo clippy -p rpy-tip --features test-seam --all-targets --offline --locked -- -D warnings`: exit 0.
+- Unit tests, `cargo test --workspace --exclude rpy-acceptance --exclude rpy-smoke --offline --locked`: 265 passed, 0 failed (264 before, plus the one new test).
+- Unit tests, `cargo test -p rpy-tip --features test-seam --offline --locked`: 72 passed, 0 failed.
+- Debug acceptance, `cargo test -p rpy-acceptance --offline --locked`: 309 passed, 0 failed (the same as before).
+- Release acceptance, CI form (`RPY_SYSTEM_LEXICON` and `RPY_S2T_CONVERTER` set to `target/rpy-data`, `cargo test -p rpy-acceptance --release --offline --locked`): 310 passed, 0 failed, 3 ignored. The release-DLL tests `a6_release_dll_has_no_test_seam` and `c68_dllcanunloadnow_counts_factory_and_locks` are among them.
+- Seam, `RPY_SEAM_DLL=<worktree>/target/seam/release/rpy_tip.dll cargo test -p rpy-acceptance --release --test tip_unload --offline --locked -- --ignored`, 6 runs: each run 2 passed, 0 failed (`c68_dllcanunloadnow_false_while_a_window_exists`, `c71_c68_candidate_window_after_dll_reload`). The class-gone assertion after `FreeLibrary` passed in every run, which shows `DllMain` still runs on `DLL_PROCESS_DETACH` through the trampoline.
+- The acceptance directory compared with the fix baseline `913ad5b` (diff stat and porcelain status): both empty.
+
+**Assumptions made:**
+- A non-exported global symbol named `DllMain` is enough, because the CRT entry is the only thing that names it.
+- The Windows x64 and ARM64 calling conventions pass the three `DllMain` arguments in registers, so a tail jump passes them unchanged, and the stack is untouched.
+- A `UiaReturnRawElementProvider` call with a null provider and zero arguments is the documented way to release a window's providers. The code uses no value it returns.
+
+**Deviations from plan:**
+- None against `coder_feedback.md`. The `/ENTRY` option the Auditor mentioned was not used: it would move the entry point off the CRT, so the CRT would not initialise. The trampoline keeps the CRT entry.
+
+**Flagged for Auditor:**
+1. The export proof is the reader script output above. No `dumpbin` is installed on this PC, so the export tables were not read with it.
+2. The Auditor's earlier note "`tip_unload -- --ignored`: 25/25" does not match this file. `tests/acceptance/tests/tip_unload.rs` has 4 tests, 2 of them `#[ignore]`, and the `--ignored` run executes 2. The 25 probably came from a different count. The 2 ignored tests passed in 6 of 6 runs here.
+3. `DllMain` is now only a symbol the CRT finds by name. The unregister still runs on `DLL_PROCESS_DETACH` (the class-gone assertion in the locked test passes). `DllMain` is not in either DLL's export table.
+4. The `global_asm!` trampoline is per architecture (x86_64 and aarch64). Any other Windows target is a `compile_error!`. The workspace builds on x86_64 only.
+5. The pre-existing §3.3 issue (a window destroyed on a foreign thread) is not touched, as the Auditor asked.

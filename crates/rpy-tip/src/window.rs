@@ -4,7 +4,7 @@
 
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{LazyLock, Mutex, MutexGuard};
+use std::sync::{Mutex, MutexGuard};
 
 use rpy_core::{CaretSource, RectPx, SizePx, Style, place_candidate_window, resolve_caret};
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -14,7 +14,7 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::UI::Accessibility::{
     IRawElementProviderSimple, NotifyWinEvent, UIA_MenuClosedEventId, UIA_MenuOpenedEventId,
-    UiaDisconnectProvider,
+    UiaDisconnectProvider, UiaReturnRawElementProvider,
 };
 use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForMonitor, GetDpiForWindow,
@@ -24,9 +24,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CREATESTRUCTW, CreateWindowExW, DefWindowProcW, DestroyWindow, EVENT_OBJECT_IME_CHANGE,
     EVENT_OBJECT_IME_HIDE, EVENT_OBJECT_IME_SHOW, GWLP_USERDATA, GetClientRect, GetWindowLongPtrW,
     GetWindowRect, HWND_TOPMOST, IsWindowVisible, RegisterClassExW, SW_HIDE, SWP_NOACTIVATE,
-    SWP_SHOWWINDOW, SetWindowLongPtrW, SetWindowPos, ShowWindow, UnregisterClassW, WM_GETOBJECT,
-    WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEWHEEL, WM_NCCREATE, WM_NCDESTROY, WNDCLASSEXW,
-    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    SWP_SHOWWINDOW, SetWindowLongPtrW, SetWindowPos, ShowWindow, UnregisterClassW, WM_DESTROY,
+    WM_GETOBJECT, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEWHEEL, WM_NCCREATE, WM_NCDESTROY,
+    WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 use windows::core::{BOOL, PCWSTR};
 
@@ -113,7 +113,9 @@ fn text_height(style: &Style, dpi: u32) -> i32 {
 }
 
 /// UTF-16 with a terminating NUL, as the Win32 string parameters require. Without the NUL, the system reads past
-/// the buffer for the class name, so registration and creation can use different names (fix_note.md §11).
+/// the buffer for the class name, so registration and creation can use different names (fix_note.md §11). The class
+/// name itself is the compile-time static `CLASS_NAME`; this runtime form is used by the unit tests only.
+#[cfg(test)]
 fn wide(s: &str) -> Vec<u16> {
     let mut v: Vec<u16> = s.encode_utf16().collect();
     v.push(0);
@@ -334,6 +336,21 @@ unsafe fn handle_message(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESUL
             let _ = WINDOWS.try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1));
             LRESULT(0)
         }
+        WM_DESTROY => {
+            // UI Automation drops every provider it holds for this window (fix_note.md §4 item 3, the Microsoft
+            // guidance for a window that hosts a provider). A null provider with zero arguments releases them.
+            // SAFETY: the window handle and zero arguments with no provider; UIA reads them and keeps no pointer.
+            let _ = unsafe {
+                UiaReturnRawElementProvider(
+                    hwnd,
+                    WPARAM(0),
+                    LPARAM(0),
+                    None::<&IRawElementProviderSimple>,
+                )
+            };
+            // SAFETY: forwards the unchanged arguments to the default procedure.
+            unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
+        }
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE),
         WM_LBUTTONUP => {
             let (x, y) = (signed_low(lp.0), signed_high(lp.0));
@@ -462,8 +479,24 @@ fn fire(shared: &Shared, click: Click) {
     }
 }
 
-/// The class name as a NUL-terminated UTF-16 string, built once per load of the DLL.
-static CLASS_NAME: LazyLock<Vec<u16>> = LazyLock::new(|| wide(WINDOW_CLASS));
+/// The number of UTF-16 units of the class name, with its terminating NUL.
+const CLASS_NAME_UNITS: usize = WINDOW_CLASS.len() + 1;
+
+/// The class name as NUL-terminated UTF-16, encoded at compile time (the name is ASCII). It is a static, not a lazily
+/// built value: `DllMain` reads it under the loader lock, where the DLL must not allocate or load other modules.
+const fn class_name_units(s: &str) -> [u16; CLASS_NAME_UNITS] {
+    let bytes = s.as_bytes();
+    let mut out = [0u16; CLASS_NAME_UNITS];
+    let mut i = 0;
+    while i < bytes.len() {
+        assert!(bytes[i] < 0x80, "the class name is ASCII");
+        out[i] = bytes[i] as u16;
+        i += 1;
+    }
+    out
+}
+
+static CLASS_NAME: [u16; CLASS_NAME_UNITS] = class_name_units(WINDOW_CLASS);
 /// Serialises registration and removal of the class: several threads of one host may create windows.
 static CLASS_LOCK: Mutex<()> = Mutex::new(());
 /// True once this load of the DLL has registered the class. Each load starts false, so a reload registers again
@@ -849,6 +882,13 @@ mod tests {
             WINDOW_CLASS, "RustPinyin.CandidateWindow",
             "the locked tests find the class by this name"
         );
+    }
+
+    #[test]
+    fn the_compile_time_class_name_matches_the_runtime_encoding() {
+        // DllMain reads CLASS_NAME without allocating, so the static must be the same string as `wide`.
+        assert_eq!(CLASS_NAME.to_vec(), wide(WINDOW_CLASS));
+        assert_eq!(CLASS_NAME[CLASS_NAME.len() - 1], 0);
     }
 
     /// True when the class is registered for `hinst` (an application-local class).
