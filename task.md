@@ -627,6 +627,7 @@
 - **Checkpoint SHA:** `e4e9393` — 2026-12-06 — invocation 7 — rejected by CI on PR #1 (WIX0144: Util extension not found) — round 7 approved by the user past the rejection limit, who chose "Install .NET SDK here" (installed .NET SDK 11.0.100, the user asked for the latest) and accepted the WiX v7 OSMF EULA for this non-commercial open-source project ("use the option 1 first, If I need, I will switch to Inno setup"). The Util extension 7.0.1 is pre-cached locally.
 - **Checkpoint SHA:** `de36820` — 2026-12-06 — invocation 8 — rejected by Auditor (the LaunchCondition is always false under msiexec) — round 8 approved by the user ("Approve round 8", then "OK"; stay with WiX, no Inno Setup)
 - **Checkpoint SHA:** `0fb536d` — 2026-12-08 — invocation 9 — Fix path (C-85 install-folder ACL; fix note approved by the user "Approve fix note"; fix baseline 3337bd4)
+- **Checkpoint SHA:** the commit that adds this line (filled in after the Coder returns) — 2026-12-09 — invocation 10 — Fix path (candidate window after a DLL reload, plus the missing NUL in the class name found by the Reviewer, fix note §11; fix note approved by the user "Approve fix note"; fix baseline 913ad5b)
 
 ## History rewrite (orchestrator, 2026-12-06)
 Before the first push, the author/committer email on every commit was changed to the GitHub noreply address (user's choice). Trees are unchanged; SHAs recorded above refer to the pre-rewrite commits. Map (old → new):
