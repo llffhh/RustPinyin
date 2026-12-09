@@ -29,6 +29,7 @@ pub fn input_attribute() -> TF_DISPLAYATTRIBUTE {
 #[implement(ITfDisplayAttributeInfo)]
 pub struct Info {
     attr: RefCell<TF_DISPLAYATTRIBUTE>,
+    _alive: crate::register::Alive,
 }
 
 apartment_bound!(Info);
@@ -37,6 +38,7 @@ impl Info {
     pub fn new() -> Info {
         Info {
             attr: RefCell::new(input_attribute()),
+            _alive: crate::register::Alive::new(),
         }
     }
 }
@@ -84,13 +86,17 @@ impl ITfDisplayAttributeInfo_Impl for Info_Impl {
 #[implement(IEnumTfDisplayAttributeInfo)]
 pub struct Enumerator {
     next: Cell<usize>,
+    _alive: crate::register::Alive,
 }
 
 apartment_bound!(Enumerator);
 
 impl Enumerator {
     pub fn new() -> Enumerator {
-        Enumerator { next: Cell::new(0) }
+        Enumerator {
+            next: Cell::new(0),
+            _alive: crate::register::Alive::new(),
+        }
     }
 }
 
@@ -105,6 +111,7 @@ impl IEnumTfDisplayAttributeInfo_Impl for Enumerator_Impl {
         com_guard(|| {
             let copy = Enumerator {
                 next: Cell::new(self.next.get()),
+                _alive: crate::register::Alive::new(),
             };
             Ok(copy.into())
         })

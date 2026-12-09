@@ -26,20 +26,60 @@ use windows::core::{GUID, HSTRING, PCWSTR};
 
 use crate::{CLSID_TEXT_SERVICE, PROFILE_DESCRIPTION, RegistrationPlan, registration_plan};
 
-/// Objects of this DLL that are alive (for `DllCanUnloadNow`).
+/// Objects of this DLL that are alive (for `DllCanUnloadNow`). Every COM object type of the DLL holds an `Alive`.
 static LIVE: AtomicUsize = AtomicUsize::new(0);
+/// Server locks taken through `IClassFactory::LockServer(TRUE)` and not yet released (fix_note.md §4 item 3).
+static LOCKS: AtomicUsize = AtomicUsize::new(0);
 
 pub fn live_objects() -> usize {
     LIVE.load(Ordering::SeqCst)
 }
 
-/// Counts an object of this DLL while it is alive.
-pub fn object_created() {
-    LIVE.fetch_add(1, Ordering::SeqCst);
+pub fn server_locks() -> usize {
+    LOCKS.load(Ordering::SeqCst)
 }
 
-pub fn object_dropped() {
-    LIVE.fetch_sub(1, Ordering::SeqCst);
+/// True while anything of this DLL is in use: a COM object, a server lock or a candidate window (fix_note.md §4
+/// item 3). `DllCanUnloadNow` returns S_FALSE then, so COM does not unload the DLL under a live reference.
+pub fn in_use() -> bool {
+    live_objects() + server_locks() + crate::window::windows_alive() != 0
+}
+
+/// Counts one object of this DLL for as long as the guard lives. A COM object type keeps one in a field, so the
+/// count falls when the object is freed, that is, at its last `Release`.
+#[derive(Debug)]
+pub struct Alive(&'static AtomicUsize);
+
+impl Alive {
+    /// Counts one live COM object of this DLL.
+    pub fn new() -> Alive {
+        Alive::on(&LIVE)
+    }
+
+    fn on(counter: &'static AtomicUsize) -> Alive {
+        counter.fetch_add(1, Ordering::SeqCst);
+        Alive(counter)
+    }
+}
+
+impl Drop for Alive {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// `IClassFactory::LockServer`: a lock keeps the server loaded until it is released with `lock == false`.
+pub fn server_lock(lock: bool) {
+    lock_on(&LOCKS, lock);
+}
+
+/// Takes or releases one lock on `counter`. A release without a matching lock does nothing.
+fn lock_on(counter: &AtomicUsize, lock: bool) {
+    if lock {
+        counter.fetch_add(1, Ordering::SeqCst);
+    } else {
+        let _ = counter.try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1));
+    }
 }
 
 /// `ERROR_FILE_NOT_FOUND`.
@@ -317,3 +357,37 @@ pub fn module_handle() -> HMODULE {
 pub const CLASS_E_CLASSNOTAVAILABLE: i32 = 0x8004_0111u32 as i32;
 /// `E_POINTER`, for a null out pointer.
 pub const E_POINTER: i32 = 0x8000_4003u32 as i32;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Each test has its own counter, so the tests do not race on the DLL's global counts.
+    static ALIVE_COUNT: AtomicUsize = AtomicUsize::new(0);
+    static LOCK_COUNT: AtomicUsize = AtomicUsize::new(0);
+
+    #[test]
+    fn an_alive_guard_counts_while_it_lives() {
+        let first = Alive::on(&ALIVE_COUNT);
+        assert_eq!(ALIVE_COUNT.load(Ordering::SeqCst), 1);
+        let second = Alive::on(&ALIVE_COUNT);
+        assert_eq!(ALIVE_COUNT.load(Ordering::SeqCst), 2);
+        drop(first);
+        assert_eq!(ALIVE_COUNT.load(Ordering::SeqCst), 1);
+        drop(second);
+        assert_eq!(ALIVE_COUNT.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn a_server_lock_is_counted_and_a_release_without_a_lock_does_nothing() {
+        lock_on(&LOCK_COUNT, false);
+        assert_eq!(LOCK_COUNT.load(Ordering::SeqCst), 0, "no underflow");
+        lock_on(&LOCK_COUNT, true);
+        lock_on(&LOCK_COUNT, true);
+        assert_eq!(LOCK_COUNT.load(Ordering::SeqCst), 2);
+        lock_on(&LOCK_COUNT, false);
+        lock_on(&LOCK_COUNT, false);
+        lock_on(&LOCK_COUNT, false);
+        assert_eq!(LOCK_COUNT.load(Ordering::SeqCst), 0);
+    }
+}

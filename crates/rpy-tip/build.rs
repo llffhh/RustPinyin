@@ -47,18 +47,27 @@ fn main() {
     // The four COM exports are listed in a module definition file, so the linker does not have to infer them
     // (LNK4104 "should be PRIVATE" otherwise).
     let def = out.join("rpy_tip.def");
-    fs::write(&def, DEF_FILE).expect("write the module definition file");
+    fs::write(&def, def_file()).expect("write the module definition file");
     println!("cargo:rustc-cdylib-link-arg=/DEF:{}", def.display());
 }
 
-/// The exports of `rpy_tip.dll` (A.6). Nothing else is exported.
-const DEF_FILE: &str = "LIBRARY rpy_tip
+/// The exports of `rpy_tip.dll` (A.6). Nothing else is exported. The two test-seam exports (fix_note.md §6) are listed
+/// only when the `test-seam` feature is on, so the release DLL never has them.
+fn def_file() -> String {
+    let mut def = String::from(
+        "LIBRARY rpy_tip
 EXPORTS
     DllGetClassObject
     DllCanUnloadNow
     DllRegisterServer
     DllUnregisterServer
-";
+",
+    );
+    if env::var_os("CARGO_FEATURE_TEST_SEAM").is_some() {
+        def.push_str("    RpyTestShowCandidateWindow\n    RpyTestDestroyCandidateWindow\n");
+    }
+    def
+}
 
 /// The four-part version for the VERSIONINFO resource, from `major.minor.patch`.
 fn version_quad(version: &str) -> String {

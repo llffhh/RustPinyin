@@ -5,6 +5,8 @@
 //! The providers hold only the window handle and, for items, the index. Every call reads the window's current
 //! snapshot (`window::uia_snapshot`), so nothing here can go stale or touch the session.
 
+use std::cell::RefCell;
+
 use windows::Win32::Foundation::{E_NOTIMPL, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::Com::SAFEARRAY;
 use windows::Win32::System::Ole::{SafeArrayCreateVector, SafeArrayPutElement};
@@ -26,6 +28,7 @@ use windows::Win32::UI::Accessibility::{
 use windows::core::{BOOL, Error, IUnknown, Interface, Result, implement};
 
 use crate::compartment::variant_i4;
+use crate::register::Alive;
 use crate::window::{UiaSnapshot, select_candidate, uia_snapshot};
 
 /// The AutomationId of the candidate list (C-76).
@@ -39,6 +42,7 @@ pub const LIST_AUTOMATION_ID: &str = "IME_Candidate_Window";
 )]
 pub struct ListProvider {
     hwnd: HWND,
+    _alive: Alive,
 }
 
 /// One candidate of the list.
@@ -50,16 +54,24 @@ pub struct ListProvider {
 pub struct ItemProvider {
     hwnd: HWND,
     index: usize,
+    _alive: Alive,
 }
 
 apartment_bound!(ListProvider, ItemProvider);
 
 fn list_of(hwnd: HWND) -> ListProvider {
-    ListProvider { hwnd }
+    ListProvider {
+        hwnd,
+        _alive: Alive::new(),
+    }
 }
 
 fn item_of(hwnd: HWND, index: usize) -> ItemProvider {
-    ItemProvider { hwnd, index }
+    ItemProvider {
+        hwnd,
+        index,
+        _alive: Alive::new(),
+    }
 }
 
 /// A `VT_BOOL` variant.
@@ -370,11 +382,21 @@ impl ISelectionItemProvider_Impl for ItemProvider_Impl {
 }
 
 /// `WM_GETOBJECT` for the window: returns the list element when UI Automation asks for the root object (C-76).
-pub fn answer_get_object(hwnd: HWND, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
+/// The root provider is made once per window and kept in `root_slot` until the window is torn down, when
+/// `CandidateWindow::drop` disconnects it. The provider only reads the window, so one object serves every request.
+pub fn answer_get_object(
+    hwnd: HWND,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    root_slot: &RefCell<Option<IRawElementProviderSimple>>,
+) -> Option<LRESULT> {
     if lparam.0 as i32 != windows::Win32::UI::Accessibility::UiaRootObjectId {
         return None;
     }
-    let root: IRawElementProviderSimple = list_of(hwnd).into();
+    let root = root_slot
+        .borrow_mut()
+        .get_or_insert_with(|| list_of(hwnd).into())
+        .clone();
     // SAFETY: the window is the one receiving WM_GETOBJECT; the provider is a live COM object.
     Some(unsafe { UiaReturnRawElementProvider(hwnd, wparam, lparam, &root) })
 }

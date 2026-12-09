@@ -165,16 +165,18 @@ struct UiList {
 )]
 pub struct TextService {
     core: Rc<Core>,
+    /// Counts this instance for `DllCanUnloadNow` while it lives (fix_note.md §4 item 3).
+    _alive: register::Alive,
 }
 
 impl TextService {
     pub fn new() -> TextService {
-        register::object_created();
         TextService {
             core: Rc::new(Core {
                 poisoned: Cell::new(false),
                 state: RefCell::new(Session::new()),
             }),
+            _alive: register::Alive::new(),
         }
     }
 }
@@ -182,12 +184,6 @@ impl TextService {
 impl Default for TextService {
     fn default() -> Self {
         Self::new()
-    }
-}
-
-impl Drop for TextService {
-    fn drop(&mut self) {
-        register::object_dropped();
     }
 }
 
@@ -313,10 +309,12 @@ fn activate(core: &Rc<Core>, ptim: &ITfThreadMgr, tid: u32) -> Result<()> {
     let keystroke: ITfKeystrokeMgr = ptim.cast()?;
     let key_sink: ITfKeyEventSink = KeySink {
         core: Rc::downgrade(core),
+        _alive: register::Alive::new(),
     }
     .into();
     let comp_sink: ITfCompositionSink = CompSink {
         core: Rc::downgrade(core),
+        _alive: register::Alive::new(),
     }
     .into();
     // SAFETY: the sink stays referenced by TSF until UnadviseKeyEventSink in deactivate.
@@ -324,6 +322,7 @@ fn activate(core: &Rc<Core>, ptim: &ITfThreadMgr, tid: u32) -> Result<()> {
     let source: ITfSource = ptim.cast()?;
     let thread_sink: ITfThreadMgrEventSink = ThreadSink {
         core: Rc::downgrade(core),
+        _alive: register::Alive::new(),
     }
     .into();
     // SAFETY: the interface id and the sink are valid for the call.
@@ -332,6 +331,7 @@ fn activate(core: &Rc<Core>, ptim: &ITfThreadMgr, tid: u32) -> Result<()> {
     // because the engine does not exist yet.
     let compartment_sink: ITfCompartmentEventSink = CompartmentSink {
         core: Rc::downgrade(core),
+        _alive: register::Alive::new(),
     }
     .into();
     let compartments = compartment::advise(ptim, tid, &compartment_sink).ok();
@@ -932,6 +932,7 @@ fn publish_list(s: &mut Session, model: &Model) -> bool {
     let element: ITfCandidateListUIElement = CandidateList {
         model: shared.clone(),
         shown: Cell::new(false),
+        _alive: register::Alive::new(),
     }
     .into();
     let Ok(ui): Result<ITfUIElement> = element.cast() else {
@@ -1048,6 +1049,7 @@ impl ITfTextInputProcessorEx_Impl for TextService_Impl {
 #[implement(ITfKeyEventSink)]
 pub struct KeySink {
     core: Weak<Core>,
+    _alive: register::Alive,
 }
 
 impl KeySink {
@@ -1132,6 +1134,7 @@ impl ITfKeyEventSink_Impl for KeySink_Impl {
 #[implement(ITfThreadMgrEventSink)]
 pub struct ThreadSink {
     core: Weak<Core>,
+    _alive: register::Alive,
 }
 
 impl ITfThreadMgrEventSink_Impl for ThreadSink_Impl {
@@ -1176,6 +1179,7 @@ impl ITfThreadMgrEventSink_Impl for ThreadSink_Impl {
 #[implement(ITfCompositionSink)]
 pub struct CompSink {
     core: Weak<Core>,
+    _alive: register::Alive,
 }
 
 impl ITfCompositionSink_Impl for CompSink_Impl {
@@ -1200,6 +1204,7 @@ impl ITfCompositionSink_Impl for CompSink_Impl {
 #[implement(ITfCompartmentEventSink)]
 pub struct CompartmentSink {
     core: Weak<Core>,
+    _alive: register::Alive,
 }
 
 impl ITfCompartmentEventSink_Impl for CompartmentSink_Impl {

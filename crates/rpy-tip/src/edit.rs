@@ -21,6 +21,7 @@ pub type EditFn = Box<dyn FnOnce(u32) -> Result<()>>;
 #[implement(ITfEditSession)]
 pub struct EditSession {
     f: RefCell<Option<EditFn>>,
+    _alive: crate::register::Alive,
 }
 
 apartment_bound!(EditSession);
@@ -56,6 +57,7 @@ pub fn run(
 ) -> Result<()> {
     let session: ITfEditSession = EditSession {
         f: RefCell::new(Some(Box::new(f))),
+        _alive: crate::register::Alive::new(),
     }
     .into();
     // SAFETY: the session object stays alive for the call; TSF calls DoEditSession before RequestEditSession

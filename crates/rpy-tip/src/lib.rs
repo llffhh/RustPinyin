@@ -51,6 +51,10 @@ mod uia;
 #[cfg(windows)]
 mod window;
 
+/// The test seam (fix_note.md §6). Compiled only with the `test-seam` feature, so the release DLL has no such export.
+#[cfg(all(windows, feature = "test-seam"))]
+mod seam;
+
 use windows_core::GUID;
 
 /// C-55: the text service class id.
@@ -142,11 +146,32 @@ pub unsafe extern "system" fn DllGetClassObject(
     }))
 }
 
-/// Exported: S_OK when no object of this DLL is alive (A.6).
+/// The module entry point (not an export). When the image is unmapped (`DLL_PROCESS_DETACH` with a null
+/// `lpReserved`), the window class this image registered is removed, so no later load of the DLL finds a class whose
+/// window procedure lies in unmapped code (C-68, fix_note.md §4 item 2). Attaching and the thread notifications
+/// change nothing (INV-15), so they are ignored. Process termination (`lpReserved` not null) is left to the OS.
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+pub extern "system" fn DllMain(
+    hinst: windows::Win32::Foundation::HINSTANCE,
+    reason: u32,
+    reserved: *mut std::ffi::c_void,
+) -> windows_core::BOOL {
+    const DLL_PROCESS_DETACH: u32 = 0;
+    if reason == DLL_PROCESS_DETACH && reserved.is_null() {
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            window::unregister_class(hinst)
+        }));
+    }
+    windows_core::BOOL(1)
+}
+
+/// Exported: S_OK when no object of this DLL is alive, no server lock is held and no candidate window exists (A.6,
+/// C-68). Otherwise S_FALSE, so COM keeps the DLL loaded (fix_note.md §4 item 3).
 #[cfg(windows)]
 #[unsafe(no_mangle)]
 pub extern "system" fn DllCanUnloadNow() -> i32 {
-    rpy_core::ffi_guard(|| if register::live_objects() == 0 { 0 } else { 1 })
+    rpy_core::ffi_guard(|| if register::in_use() { 1 } else { 0 })
 }
 
 /// Exported: C-56. Registers the COM class and the TSF profile and categories, or rolls back and returns a

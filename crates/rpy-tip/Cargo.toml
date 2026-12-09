@@ -9,6 +9,11 @@ publish.workspace = true
 name = "rpy_tip"
 crate-type = ["cdylib", "rlib"]
 
+[features]
+# Test seam for the locked reload tests (fix_note.md §6). Adds two test-only exports. Never enabled for the release
+# DLL, the MSI or the CI release artifact; CI builds it in its own target directory.
+test-seam = []
+
 [dependencies]
 rpy-core.workspace = true
 rpy-engine.workspace = true

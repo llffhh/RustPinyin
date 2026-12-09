@@ -3,17 +3,18 @@
 //! created only while candidates exist (C-71), and it never takes focus or activation.
 
 use std::cell::RefCell;
-use std::sync::Once;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{LazyLock, Mutex, MutexGuard};
 
 use rpy_core::{CaretSource, RectPx, SizePx, Style, place_candidate_window, resolve_caret};
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO,
     MonitorFromRect,
 };
 use windows::Win32::UI::Accessibility::{
-    NotifyWinEvent, UIA_MenuClosedEventId, UIA_MenuOpenedEventId,
+    IRawElementProviderSimple, NotifyWinEvent, UIA_MenuClosedEventId, UIA_MenuOpenedEventId,
+    UiaDisconnectProvider,
 };
 use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForMonitor, GetDpiForWindow,
@@ -23,9 +24,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CREATESTRUCTW, CreateWindowExW, DefWindowProcW, DestroyWindow, EVENT_OBJECT_IME_CHANGE,
     EVENT_OBJECT_IME_HIDE, EVENT_OBJECT_IME_SHOW, GWLP_USERDATA, GetClientRect, GetWindowLongPtrW,
     GetWindowRect, HWND_TOPMOST, IsWindowVisible, RegisterClassExW, SW_HIDE, SWP_NOACTIVATE,
-    SWP_SHOWWINDOW, SetWindowLongPtrW, SetWindowPos, ShowWindow, WM_GETOBJECT, WM_LBUTTONUP,
-    WM_MOUSEACTIVATE, WM_MOUSEWHEEL, WM_NCCREATE, WM_NCDESTROY, WNDCLASSEXW, WS_EX_LAYERED,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    SWP_SHOWWINDOW, SetWindowLongPtrW, SetWindowPos, ShowWindow, UnregisterClassW, WM_GETOBJECT,
+    WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEWHEEL, WM_NCCREATE, WM_NCDESTROY, WNDCLASSEXW,
+    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 use windows::core::{BOOL, PCWSTR};
 
@@ -61,6 +62,9 @@ const WINDOW_CLASS: &str = "RustPinyin.CandidateWindow";
 struct Shared {
     painted: RefCell<Option<Painted>>,
     on_click: RefCell<Option<ClickHandler>>,
+    /// The UI Automation root provider this window handed out, if any. Kept so that teardown can disconnect it
+    /// (C-76, fix_note.md §4 item 3).
+    uia_root: RefCell<Option<IRawElementProviderSimple>>,
 }
 
 /// The mouse-click callback installed by the text service.
@@ -108,8 +112,12 @@ fn text_height(style: &Style, dpi: u32) -> i32 {
     (style.font_size_pt * dpi as f32 / 72.0 * 1.5).round() as i32
 }
 
+/// UTF-16 with a terminating NUL, as the Win32 string parameters require. Without the NUL, the system reads past
+/// the buffer for the class name, so registration and creation can use different names (fix_note.md §11).
 fn wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().collect()
+    let mut v: Vec<u16> = s.encode_utf16().collect();
+    v.push(0);
+    v
 }
 
 /// Computes the full paint plan for a model from its measured widths: spans, height, hit rectangles and arrow
@@ -313,6 +321,9 @@ unsafe fn handle_message(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESUL
                 let cs = &*(lp.0 as *const CREATESTRUCTW);
                 SetWindowLongPtrW(hwnd, GWLP_USERDATA, cs.lpCreateParams as isize);
             }
+            // The window counts from here until WM_NCDESTROY. The system sends WM_NCDESTROY once for every window
+            // whose WM_NCCREATE returned TRUE, even when creation fails later, so the count always balances.
+            WINDOWS.fetch_add(1, Ordering::SeqCst);
             LRESULT(1)
         }
         WM_NCDESTROY => {
@@ -320,6 +331,7 @@ unsafe fn handle_message(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESUL
             unsafe {
                 SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
             }
+            let _ = WINDOWS.try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1));
             LRESULT(0)
         }
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE),
@@ -340,11 +352,16 @@ unsafe fn handle_message(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESUL
             }
             LRESULT(0)
         }
-        WM_GETOBJECT => match crate::uia::answer_get_object(hwnd, wp, lp) {
-            Some(r) => r,
-            // SAFETY: forwards the unchanged arguments to the default procedure.
-            None => unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
-        },
+        WM_GETOBJECT => {
+            // SAFETY: see WM_LBUTTONUP.
+            let answer = unsafe { shared_of(hwnd) }
+                .and_then(|shared| crate::uia::answer_get_object(hwnd, wp, lp, &shared.uia_root));
+            match answer {
+                Some(r) => r,
+                // SAFETY: forwards the unchanged arguments to the default procedure.
+                None => unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
+            }
+        }
         // SAFETY: forwards the unchanged arguments to the default procedure. The contents are presented with
         // UpdateLayeredWindow, so no WM_PAINT drawing happens here.
         _ => unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
@@ -445,26 +462,65 @@ fn fire(shared: &Shared, click: Click) {
     }
 }
 
-static REGISTER: Once = Once::new();
+/// The class name as a NUL-terminated UTF-16 string, built once per load of the DLL.
+static CLASS_NAME: LazyLock<Vec<u16>> = LazyLock::new(|| wide(WINDOW_CLASS));
+/// Serialises registration and removal of the class: several threads of one host may create windows.
+static CLASS_LOCK: Mutex<()> = Mutex::new(());
+/// True once this load of the DLL has registered the class. Each load starts false, so a reload registers again
+/// (fix_note.md §3.2). A failed attempt leaves it false, and the next attempt tries again (fix_note.md §4 item 4).
 static CLASS_OK: AtomicBool = AtomicBool::new(false);
+/// Candidate windows of this DLL that exist (fix_note.md §4 item 3). Counted at WM_NCCREATE, uncounted at
+/// WM_NCDESTROY, so a window that cannot be destroyed keeps the DLL loaded.
+static WINDOWS: AtomicUsize = AtomicUsize::new(0);
 
-/// Registers the window class once for this process. The class has no shadow style: the shadow is drawn in the
-/// row itself (C-41), because the contents are per-pixel alpha.
+/// Serialises the unit tests that register, remove or show the window class: the class is per process, and the
+/// tests run on parallel threads.
+#[cfg(test)]
+pub(crate) static CLASS_TESTS: Mutex<()> = Mutex::new(());
+
+/// The number of candidate windows of this DLL that exist, for `DllCanUnloadNow`.
+pub fn windows_alive() -> usize {
+    WINDOWS.load(Ordering::SeqCst)
+}
+
+fn lock_class() -> MutexGuard<'static, ()> {
+    CLASS_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Registers the window class for this load of the DLL, unless this load has registered it already. The class has
+/// no shadow style: the shadow is drawn in the row itself (C-41), because the contents are per-pixel alpha.
 fn register_class() -> bool {
-    REGISTER.call_once(|| {
-        let class: &'static [u16] = Box::leak(wide(WINDOW_CLASS).into_boxed_slice());
-        let wc = WNDCLASSEXW {
-            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
-            lpfnWndProc: Some(wnd_proc),
-            hInstance: crate::register::module_handle().into(),
-            lpszClassName: PCWSTR(class.as_ptr()),
-            ..Default::default()
-        };
-        // SAFETY: the class name and procedure live for the program; the module handle is this DLL's.
-        let atom = unsafe { RegisterClassExW(&wc) };
-        CLASS_OK.store(atom != 0, Ordering::SeqCst);
-    });
-    CLASS_OK.load(Ordering::SeqCst)
+    let _lock = lock_class();
+    if CLASS_OK.load(Ordering::SeqCst) {
+        return true;
+    }
+    let hinst: HINSTANCE = crate::register::module_handle().into();
+    // A class of this name that is still registered for this module handle was left by an earlier load at the same
+    // base address, and its window procedure lies in an image that is gone (fix_note.md §3.1, §3.2). Remove it
+    // first. This fails harmlessly when there is no such class.
+    // SAFETY: the class name is a static NUL-terminated string; the module handle is this DLL's.
+    let _ = unsafe { UnregisterClassW(PCWSTR(CLASS_NAME.as_ptr()), Some(hinst)) };
+    let wc = WNDCLASSEXW {
+        cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+        lpfnWndProc: Some(wnd_proc),
+        hInstance: hinst,
+        lpszClassName: PCWSTR(CLASS_NAME.as_ptr()),
+        ..Default::default()
+    };
+    // SAFETY: the class name and procedure live for the program; the module handle is this DLL's.
+    let atom = unsafe { RegisterClassExW(&wc) };
+    CLASS_OK.store(atom != 0, Ordering::SeqCst);
+    atom != 0
+}
+
+/// Removes the window class of this DLL image. Called when the image is unmapped (DLL_PROCESS_DETACH in lib.rs), so
+/// the process keeps no class whose window procedure lies in unmapped code (C-68, fix_note.md §4 item 2). A class that
+/// still has windows cannot be removed; `DllCanUnloadNow` keeps the DLL loaded while such a window exists.
+pub(crate) fn unregister_class(hinst: HINSTANCE) {
+    let _lock = lock_class();
+    // SAFETY: the class name is a static NUL-terminated string; `hinst` is this DLL's module handle.
+    let _ = unsafe { UnregisterClassW(PCWSTR(CLASS_NAME.as_ptr()), Some(hinst)) };
+    CLASS_OK.store(false, Ordering::SeqCst);
 }
 
 impl CandidateWindow {
@@ -474,6 +530,7 @@ impl CandidateWindow {
             shared: Box::new(Shared {
                 painted: RefCell::new(None),
                 on_click: RefCell::new(None),
+                uia_root: RefCell::new(None),
             }),
             visible: false,
             renderer: None,
@@ -485,11 +542,16 @@ impl CandidateWindow {
         *self.shared.on_click.borrow_mut() = Some(f);
     }
 
+    /// The window this object owns, once it has created one. The test seam reads it.
+    #[cfg(feature = "test-seam")]
+    pub fn window_handle(&self) -> Option<HWND> {
+        self.hwnd
+    }
+
     fn create(&mut self, owner: HWND) -> Option<HWND> {
         if !register_class() {
             return None;
         }
-        let class = wide(WINDOW_CLASS);
         // C-73: the window is created under the per-monitor-v2 context of this thread; the previous context
         // is restored straight away, so the process awareness is never changed (INV-15).
         // SAFETY: the context switch is paired with the restore below.
@@ -500,7 +562,7 @@ impl CandidateWindow {
         let hwnd = unsafe {
             CreateWindowExW(
                 WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST,
-                PCWSTR(class.as_ptr()),
+                PCWSTR(CLASS_NAME.as_ptr()),
                 PCWSTR::null(),
                 WS_POPUP,
                 0,
@@ -676,6 +738,13 @@ fn client_rect_on_screen(owner: HWND) -> RectPx {
 impl Drop for CandidateWindow {
     fn drop(&mut self) {
         if let Some(hwnd) = self.hwnd.take() {
+            // C-76, fix_note.md §4 item 3: UI Automation releases the root provider before the window goes, so no
+            // provider of this window is held on its behalf afterwards.
+            let root = self.shared.uia_root.borrow_mut().take();
+            if let Some(root) = root {
+                // SAFETY: `root` is a live provider this window handed out; disconnecting it is a UIA system call.
+                let _ = unsafe { UiaDisconnectProvider(&root) };
+            }
             // SAFETY: destroys the window this object created; WM_NCDESTROY clears its user data pointer.
             unsafe {
                 let _ = DestroyWindow(hwnd);
@@ -690,6 +759,7 @@ mod tests {
     use crate::layout::Item;
     use rpy_core::{Theme, style};
     use rpy_engine::Script;
+    use windows::Win32::UI::WindowsAndMessaging::GetClassInfoExW;
 
     fn sample_model(has_next: bool) -> Model {
         Model {
@@ -769,6 +839,53 @@ mod tests {
     }
 
     #[test]
+    fn the_class_name_is_nul_terminated_utf16() {
+        // fix_note.md §11: without the NUL the system reads past the buffer for the class name.
+        let w = wide(WINDOW_CLASS);
+        assert_eq!(w.last(), Some(&0));
+        assert_eq!(w.len(), WINDOW_CLASS.len() + 1);
+        assert_eq!(String::from_utf16_lossy(&w[..w.len() - 1]), WINDOW_CLASS);
+        assert_eq!(
+            WINDOW_CLASS, "RustPinyin.CandidateWindow",
+            "the locked tests find the class by this name"
+        );
+    }
+
+    /// True when the class is registered for `hinst` (an application-local class).
+    fn class_registered_for(hinst: HINSTANCE) -> bool {
+        let mut wc = WNDCLASSEXW {
+            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: `wc` is a valid out structure; the class name is the static NUL-terminated name.
+        unsafe { GetClassInfoExW(Some(hinst), PCWSTR(CLASS_NAME.as_ptr()), &mut wc) }.is_ok()
+    }
+
+    #[test]
+    fn the_window_class_is_registered_once_per_load_and_is_removed_on_unload() {
+        // fix_note.md §4 items 1 and 2: registration is repeatable, and unloading the image removes the class.
+        let _serial = CLASS_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let hinst: HINSTANCE = crate::register::module_handle().into();
+        assert!(register_class(), "the class registers");
+        assert!(
+            register_class(),
+            "a second call finds the class registered by this load"
+        );
+        assert!(class_registered_for(hinst));
+        unregister_class(hinst);
+        assert!(
+            !class_registered_for(hinst),
+            "unregistering removes the class"
+        );
+        assert!(
+            register_class(),
+            "registration works again after the class was removed"
+        );
+        unregister_class(hinst);
+        assert!(!class_registered_for(hinst));
+    }
+
+    #[test]
     fn contain_returns_the_value_when_nothing_panics() {
         assert_eq!(contain(|| 5, || 7), 5);
     }
@@ -785,6 +902,7 @@ mod tests {
         let shared = Shared {
             painted: RefCell::new(None),
             on_click: RefCell::new(Some(Box::new(|_| panic!("handler fails")))),
+            uia_root: RefCell::new(None),
         };
         let result = contain(
             || {

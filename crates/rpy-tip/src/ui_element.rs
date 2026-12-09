@@ -25,6 +25,8 @@ pub struct CandidateList {
     pub model: Rc<RefCell<Model>>,
     /// Whether the host has the list on screen (ITfUIElement::Show, IsShown).
     pub shown: Cell<bool>,
+    /// Counts the element for `DllCanUnloadNow` while the UI-element manager or the host holds it (fix_note.md §3.4).
+    pub _alive: crate::register::Alive,
 }
 
 apartment_bound!(CandidateList);
