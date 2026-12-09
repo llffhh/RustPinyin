@@ -112,6 +112,18 @@ jobs:
           RPY_SYSTEM_LEXICON: ${{ github.workspace }}/target/rpy-data/system.rpylex
           RPY_S2T_CONVERTER: ${{ github.workspace }}/target/rpy-data/s2t.rpyconv
         run: cargo test -p rpy-acceptance --release
+      # C-71, C-68 (fix_note.md §6 tests 1-2): the locked reload tests load a DLL built with the test-only
+      # `test-seam` feature. It is built in its own target directory, so the release DLL above (tests 3-4, and the
+      # one the installer job ships) never contains the seam. Test wiring only: no install, no registration,
+      # nothing that needs elevation.
+      - name: Candidate window after a DLL reload (C-71, C-68; seam DLL, test only)
+        shell: pwsh
+        run: |
+          cargo build -p rpy-tip --release --features test-seam --target-dir target/seam
+          if ($LASTEXITCODE -ne 0) { throw 'Could not build the seam DLL (rpy-tip --features test-seam).' }
+          $env:RPY_SEAM_DLL = Join-Path $env:GITHUB_WORKSPACE 'target/seam/release/rpy_tip.dll'
+          cargo test -p rpy-acceptance --release --test tip_unload -- --ignored
+          if ($LASTEXITCODE -ne 0) { throw 'C-71/C-68: the candidate window does not survive a DLL reload, or DllCanUnloadNow is wrong.' }
       - name: Smoke tests compile (not run; they run on staging in Phase 4)
         run: cargo test -p rpy-smoke --no-run
 

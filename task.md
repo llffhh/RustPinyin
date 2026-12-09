@@ -162,6 +162,17 @@
 - [x] The reproducing tests locked by the Reviewer (fix_note.md §6) pass, and so do the full acceptance suite (excluding `smoke/`) and every unit test (Fix path regression check) — Iteration 9
 - [x] The diff stays within `installer/RustPinyin.wxs` (Fix path scope check) — met after the Auditor accepted the CI test-wiring step (fix_note.md §4 amendment, 2026-12-08). Original Coder note: the diff also touches `.github/workflows/sdlc-ci.yml` (one CI step, added at the orchestrator's request; fix_note.md §4 said the CI workflow does not change) and `task.md`. See Iteration 9, Flagged for Auditor.
 - **Deferred:** the C-85 wording clarification (naming BUILTIN\Users read access explicitly; text in fix_note.md §5) goes into the next `design.md` revision. It is not part of this fix, and `design.md` is not edited here.
+- The fix note for this fix is archived at `fix_notes/0001-c85-install-acl.md`.
+
+## Fix: candidate window after a DLL reload
+<!-- Fix path (standard_sdlc.md, Fix Path). APPROVED by the user on 2026-12-08. Source: fix_note.md (2026-12-08). -->
+<!-- Violated clauses: C-71, C-68 (and, as consequences, C-75, C-76, C-77, J-02). -->
+- [ ] **Candidate window (`rpy-tip`, `window.rs`)** — after the DLL is unloaded and loaded again in the same process, at the same base address or another, the window is created and shown whenever C-71 says so; a window always runs the procedure of the image loaded now; a failed creation (E-25) is retried at a later update (fix_note.md §4 items 1, 2, 4)
+- [ ] **Unload safety (`rpy-tip`, `lib.rs`, `register.rs`, `factory.rs`, `uia.rs`, and the COM object types)** — after an unload, no window class or window of the DLL remains in the process; `DllCanUnloadNow` returns S_OK only when no window and no COM object of the DLL exists and the server is not locked; a destroyed window leaves no UIA provider held for it (fix_note.md §4 items 2, 3; scope of item 3 subject to the user's decision in §9)
+- [ ] **Test seam (`rpy-tip`, feature `test-seam` only)** — `RpyTestShowCandidateWindow` and `RpyTestDestroyCandidateWindow` as pinned in fix_note.md §6; absent from the release DLL, which keeps exactly the four A.6 exports
+- [ ] The reproducing tests locked by the Reviewer (fix_note.md §6) pass, and so do the full acceptance suite (excluding `smoke/`) and every unit test (Fix path regression check)
+- [ ] The diff stays within the components named in fix_note.md §5, plus the CI step that builds the seam DLL and sets `RPY_SEAM_DLL` (Fix path scope check)
+- **Reviewer notes (step 2, 2026-12-09):** the locked tests and the CI wiring are described in fix_note.md §11. Run the seam tests locally with `cargo build -p rpy-tip --release --features test-seam --target-dir target/seam`, then `RPY_SEAM_DLL=<worktree>/target/seam/release/rpy_tip.dll cargo test -p rpy-acceptance --release --test tip_unload -- --ignored`. Read the §11 finding first: `window.rs` passes a class name with no terminating NUL to `RegisterClassExW` and `CreateWindowExW`, which makes window creation fail even on a first load in the test process.
 
 ---
 

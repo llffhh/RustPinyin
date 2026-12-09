@@ -971,3 +971,124 @@ fn c84_j01_standard_user_can_use_install() {
         out_text(&o)
     );
 }
+
+// ----------------------------------------------------------------------------- Fix path: candidate window after a DLL reload
+
+/// How long TSF may take to free an unused `rpy_tip.dll`. COM frees an apartment DLL about ten minutes after
+/// `DllCanUnloadNow` first returns S_OK, so the wait covers one full delay.
+const TIP_UNLOAD_WAIT: std::time::Duration = std::time::Duration::from_secs(11 * 60);
+
+fn tip_loaded_in(pid: u32) -> bool {
+    modules_of(pid).iter().any(|m| m == "rpy_tip.dll")
+}
+
+/// Asks the window's thread to switch its input language to the keyboard layout id `klid` (`"00000409"`,
+/// `"00000804"`). The window's default procedure handles WM_INPUTLANGCHANGEREQUEST. With zh-CN this activates
+/// the language's current input profile, which on the staging VM is RustPinyin.
+fn request_input_language(w: Win, klid: &str) {
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::UI::Input::KeyboardAndMouse::{ACTIVATE_KEYBOARD_LAYOUT_FLAGS, LoadKeyboardLayoutW};
+    use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_INPUTLANGCHANGEREQUEST};
+    let hkl = unsafe { LoadKeyboardLayoutW(&windows::core::HSTRING::from(klid), ACTIVATE_KEYBOARD_LAYOUT_FLAGS(0)) }
+        .unwrap_or_else(|e| panic!("load keyboard layout {klid}: {e}"));
+    unsafe {
+        PostMessageW(
+            Some(w.hwnd()),
+            WM_INPUTLANGCHANGEREQUEST,
+            WPARAM(0),
+            LPARAM(hkl.0 as isize),
+        )
+    }
+    .unwrap_or_else(|e| panic!("request input language {klid}: {e}"));
+    pause(1500);
+}
+
+/// Waits until `rpy_tip.dll` leaves the process. If it never does, the run is inconclusive, never passed.
+fn wait_tip_unloaded(pid: u32, after: &str) {
+    assert!(
+        wait_until(TIP_UNLOAD_WAIT, || !tip_loaded_in(pid)),
+        "C-71: INCONCLUSIVE, NOT PASSED: rpy_tip.dll stayed loaded in Notepad (pid {pid}) for {}s after {after}; \
+         TSF frees unused DLLs on its own schedule. Re-run, or do the round trip by hand (fix_note.md §6 test 5)",
+        TIP_UNLOAD_WAIT.as_secs()
+    );
+}
+
+/// Types `shi` and requires the candidate window, then runs J-02's paging and selection.
+fn shi_shows_list_and_selects(doc: &uiautomation::UIElement, when: &str) {
+    type_keys("shi");
+    let list =
+        wait_candidate_window(3 * SEC).unwrap_or_else(|| panic!("C-71/J-02: IME_Candidate_Window appears {when}"));
+    assert!(!candidate_items(&list).is_empty(), "C-76: the list has items {when}");
+    tap(vk_for('='));
+    pause(400);
+    let list = wait_candidate_window(2 * SEC).unwrap_or_else(|| panic!("C-71: still shown after paging {when}"));
+    let page2 = candidate_names(&list);
+    assert!(
+        page2.len() >= 3,
+        "fixture: page 2 of shi has at least 3 items {when}: {page2:?}"
+    );
+    tap(vk_for('3'));
+    assert!(
+        wait_text_ends_with(doc, &page2[2]),
+        "J-02: committed text equals item 3 on page 2 {when} ({:?})",
+        page2[2]
+    );
+}
+
+/// C-71, C-68, J-02 (fix_note.md §6 test 5). In ONE Notepad process, the candidate window still appears after
+/// `rpy_tip.dll` is unloaded and loaded again: first through an input-method round trip, then through an
+/// uninstall and reinstall of the MSI (`RPY_SMOKE_MSI`) while Notepad stays open. If the DLL never leaves
+/// Notepad, the test fails as INCONCLUSIVE (not passed). It leaves RustPinyin installed.
+/// Manual fallback: do the same steps by hand with Win+Space and a Process Explorer DLL view.
+/// The UIA part of fix_note.md §4 item 3 is a manual Phase 4 check (fix_note.md §6 test 6, §11).
+#[test]
+#[ignore = "smoke E2E: staging VM only (needs RPY_SMOKE_MSI; can take over 20 minutes)"]
+fn c71_j02_candidate_window_after_input_method_round_trip() {
+    let msi = env_path("RPY_SMOKE_MSI");
+    let (np, doc) = notepad_ready();
+    let pid = np.pid();
+
+    // 1. As J-02, in a process where the DLL was loaded once.
+    shi_shows_list_and_selects(&doc, "on the first load");
+    assert!(tip_loaded_in(pid), "setup: rpy_tip.dll is loaded in Notepad");
+
+    // 2. Input-method round trip: switch away until TSF frees the DLL, then back.
+    request_input_language(np, "00000409");
+    wait_tip_unloaded(pid, "switching Notepad to another input method");
+    request_input_language(np, "00000804");
+    focus(&doc);
+    assert_eq!(np.pid(), pid, "setup: the same Notepad process");
+    shi_shows_list_and_selects(&doc, "after the input-method round trip reloaded rpy_tip.dll");
+    assert!(
+        tip_loaded_in(pid),
+        "setup: switching back reloaded rpy_tip.dll in the same Notepad"
+    );
+
+    // 3. Uninstall and reinstall while the same Notepad stays open.
+    escape();
+    for code in product_codes() {
+        let s = Command::new("msiexec")
+            .args(["/x", &code, "/qn", "/norestart"])
+            .status()
+            .expect("msiexec /x");
+        assert!(
+            matches!(s.code(), Some(0) | Some(3010)),
+            "setup: uninstall succeeds ({s:?})"
+        );
+    }
+    wait_tip_unloaded(pid, "uninstalling the MSI");
+    let s = Command::new("msiexec")
+        .args(["/i", msi.to_str().unwrap(), "/qn", "/norestart"])
+        .status()
+        .expect("msiexec /i");
+    assert!(
+        matches!(s.code(), Some(0) | Some(3010)),
+        "setup: reinstall succeeds ({s:?})"
+    );
+    select_ime();
+    request_input_language(np, "00000409");
+    request_input_language(np, "00000804");
+    focus(&doc);
+    assert_eq!(np.pid(), pid, "setup: the same Notepad process");
+    shi_shows_list_and_selects(&doc, "after an uninstall and reinstall with Notepad open");
+}
