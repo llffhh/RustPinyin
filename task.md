@@ -758,3 +758,15 @@ Before the first push, the author/committer email on every commit was changed to
 3. `DllMain` is now only a symbol the CRT finds by name. The unregister still runs on `DLL_PROCESS_DETACH` (the class-gone assertion in the locked test passes). `DllMain` is not in either DLL's export table.
 4. The `global_asm!` trampoline is per architecture (x86_64 and aarch64). Any other Windows target is a `compile_error!`. The workspace builds on x86_64 only.
 5. The pre-existing §3.3 issue (a window destroyed on a foreign thread) is not touched, as the Auditor asked.
+
+---
+
+## Phase 4 Publisher record (v0.1.0, 2026-12-13)
+
+- **Branch:** `release/v0.1.0`, from `origin/main` (7775589, merge of PR #1). Not pushed; no PR; no GitHub release, draft or tag created.
+- **CI:** run 49112031239 on main 7775589: all six jobs passed (inv17-portability, secrets, lint-test, sast, dependencies, installer).
+- **CVE scan:** the `dependencies` (osv-scanner) job passed. `cargo audit` is not installed here and was not installed; not run. The serde_json 1.0.157 bump (0bc362c) cleared RUSTSEC-2026-0649, -0650, -0659.
+- **MSI:** `RustPinyin-0.1.0-x64.msi`, 8,945,664 bytes, SHA-256 `b0dd2751756af63d46a6d09bb63f325a5a11c063802d13da97f857f338c55b45`. It matches the `.sha256` CI uploaded. The MSI was not run or installed.
+- **Staging:** none exists (GitHub Release product). Forward/backward migration check: manual checklist, all pass on the user's PC. The staging-VM smoke run is waived by the user ("I think I can test it myself", 2026-12-13; `release_checklist.md` Results). The release is therefore a pre-release.
+- **Docs:** `CHANGELOG.md`, `walkthrough.md`, `README.md` written.
+- **Pending user approval:** push of `release/v0.1.0` and its PR; creating the draft pre-release `v0.1.0` on 777558962624095edb079c67ff60948c8c6cdabb with the MSI and `.sha256`; publishing the draft; the later smoke run on a VM. Phase 7 observation starts after publishing.
