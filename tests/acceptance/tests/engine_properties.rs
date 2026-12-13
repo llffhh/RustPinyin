@@ -239,6 +239,7 @@ proptest! {
         e.set_script(commit_script);
         type_str(&mut e, input);
         let mut shown = String::new();
+        let mut pieces: Vec<String> = Vec::new();
         let mut commit = None;
         let mut learn = None;
         for p in picks.iter().chain(std::iter::repeat_n(&0, 20)) {
@@ -246,6 +247,7 @@ proptest! {
             prop_assert!(!v.candidates.is_empty());
             let i = p % v.candidates.len();
             shown.push_str(&v.candidates[i].text);
+            pieces.push(v.candidates[i].text.clone());
             let o = e.select(i);
             if o.commit.is_some() {
                 commit = o.commit;
@@ -256,11 +258,31 @@ proptest! {
         let commit = commit.expect("selection eventually commits");
         prop_assert_eq!(&commit, &shown, "INV-18: commit equals the concatenation of the selected displayed texts");
         let learn = learn.expect("C-15: a selection commit of lexicon words learns");
-        let expected_display = match commit_script {
-            Script::Simplified => learn.text.clone(),
-            Script::Traditional => conv.to_traditional(&learn.text),
-        };
-        prop_assert_eq!(&expected_display, &commit, "INV-18: learn text is the Simplified source of the commit");
+        // C-14: the learn text is the concatenated Simplified texts of the selected candidates.
+        // C-19: each selected candidate was displayed as to_traditional(its own Simplified text), so
+        // the check is per selected segment, not to_traditional(learn.text) as a whole (a phrase that
+        // spans a segment boundary, such as 头|发 -> 頭發, converts differently as one run: 頭髮).
+        // The fixture converter maps every key to a value of the same length, so the Simplified text
+        // of segment k is the slice of learn.text with the same char span as the displayed piece k.
+        let simplified: Vec<char> = learn.text.chars().collect();
+        let total: usize = pieces.iter().map(|p| p.chars().count()).sum();
+        prop_assert_eq!(simplified.len(), total, "INV-18/C-14: learn text spans exactly the selected segments");
+        let mut at = 0;
+        for piece in &pieces {
+            let n = piece.chars().count();
+            let source: String = simplified[at..at + n].iter().collect();
+            at += n;
+            let displayed = match commit_script {
+                Script::Simplified => source.clone(),
+                Script::Traditional => conv.to_traditional(&source),
+            };
+            prop_assert_eq!(
+                &displayed,
+                piece,
+                "INV-18/C-14/C-19: learn text is the Simplified source of each selected segment ({:?})",
+                &source
+            );
+        }
         e.set_script(retype_script);
         type_str(&mut e, input);
         let want = match retype_script {

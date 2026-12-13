@@ -1,55 +1,64 @@
 //! `rpy-engine` — pure Rust input engine (design.md A.2).
 //!
-//! STUB written by the Phase 1.5 Reviewer so the locked acceptance suite compiles.
-//! Every body is `todo!()`. The Coder implements the bodies and may add private
-//! items and extra public helpers, but must not change or remove the public
-//! signatures below (design.md A.1). Derives on public types are part of the
-//! surface the acceptance tests compile against.
+//! The public surface follows the Phase 1.5 stubs exactly (design.md A.1). Private items
+//! live in `syllable`, `graph` and `engine`.
 
-#![allow(unused_variables)]
-
+use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
+
+mod engine;
+mod graph;
+mod syllable;
+
+pub use engine::Engine;
+pub use graph::syllable_graph;
+pub use syllable::{Syllable, initial_of, initial_spelling};
 
 /// Error type of the engine. Closed taxonomy: E-01 ConfigInvalid, E-02 InvalidPinyin.
 #[derive(Debug)]
 pub struct EngineError {
-    _todo: (),
+    kind: EngineErrorKind,
+    detail: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EngineErrorKind {
+    ConfigInvalid,
+    InvalidPinyin,
 }
 
 impl EngineError {
+    pub(crate) fn config(detail: impl Into<String>) -> EngineError {
+        EngineError {
+            kind: EngineErrorKind::ConfigInvalid,
+            detail: detail.into(),
+        }
+    }
+
+    pub(crate) fn pinyin(detail: impl Into<String>) -> EngineError {
+        EngineError {
+            kind: EngineErrorKind::InvalidPinyin,
+            detail: detail.into(),
+        }
+    }
+
     /// The design.md A.11 ID of this error, for example `"E-01"`.
     pub fn code(&self) -> &'static str {
-        todo!()
+        match self.kind {
+            EngineErrorKind::ConfigInvalid => "E-01",
+            EngineErrorKind::InvalidPinyin => "E-02",
+        }
     }
 }
 
 impl fmt::Display for EngineError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        todo!()
+        write!(f, "{}: {}", self.code(), self.detail)
     }
 }
 
 impl std::error::Error for EngineError {}
-
-/// A toneless pinyin syllable (opaque, Copy, Eq, Ord, Hash).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct Syllable(u16);
-
-impl Syllable {
-    pub fn parse(s: &str) -> Option<Syllable> {
-        todo!()
-    }
-    pub fn as_str(self) -> &'static str {
-        todo!()
-    }
-    pub fn initial(self) -> Initial {
-        todo!()
-    }
-    pub fn all() -> &'static [Syllable] {
-        todo!()
-    }
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Initial {
@@ -103,7 +112,11 @@ pub struct EngineConfig {
 
 impl Default for EngineConfig {
     fn default() -> Self {
-        todo!()
+        EngineConfig {
+            fuzzy: Vec::new(),
+            abbreviation: true,
+            page_size: 5,
+        }
     }
 }
 
@@ -117,7 +130,25 @@ pub struct LexEntry {
 
 impl LexEntry {
     pub fn parse(text: &str, pinyin: &str, weight: u32) -> Result<LexEntry, EngineError> {
-        todo!()
+        if text.is_empty() {
+            return Err(EngineError::pinyin("empty entry text"));
+        }
+        let mut syllables = Vec::new();
+        for token in pinyin.split_whitespace() {
+            match Syllable::parse(token) {
+                Some(s) => syllables.push(s),
+                None => return Err(EngineError::pinyin(format!("unknown syllable {token:?}"))),
+            }
+        }
+        if syllables.is_empty() {
+            return Err(EngineError::pinyin("empty pinyin"));
+        }
+        Ok(LexEntry {
+            text: text.to_string(),
+            syllables,
+            weight,
+            last_used: None,
+        })
     }
 }
 
@@ -127,9 +158,24 @@ pub enum SyllablePattern {
     Initial(Initial),
 }
 
+impl SyllablePattern {
+    /// True when `s` matches this pattern element.
+    pub fn matches(&self, s: Syllable) -> bool {
+        match self {
+            SyllablePattern::AnyOf(v) => v.contains(&s),
+            SyllablePattern::Initial(i) => s.initial() == *i,
+        }
+    }
+}
+
+/// Upper bound on entries considered by one lookup (C-23).
+pub const LOOKUP_LIMIT: usize = 10_000;
+
 pub trait LexiconSource: Send + Sync {
     fn kind(&self) -> SourceKind;
     fn lookup(&self, pattern: &[SyllablePattern], out: &mut Vec<LexEntry>);
+    /// True when some entry has at least pattern.len() syllables and its first pattern.len()
+    /// syllables match pattern element by element (an entry of exactly pattern.len() counts).
     fn has_prefix(&self, pattern: &[SyllablePattern]) -> bool;
 }
 
@@ -137,42 +183,87 @@ pub trait ScriptConverter: Send + Sync {
     fn to_traditional(&self, simplified: &str) -> String;
 }
 
+/// A lexicon held in memory. Used by the tests and for the session overlay.
 pub struct MemoryLexicon {
-    _todo: (),
+    kind: SourceKind,
+    entries: Vec<LexEntry>,
 }
 
 impl MemoryLexicon {
     pub fn new(kind: SourceKind, entries: Vec<LexEntry>) -> MemoryLexicon {
-        todo!()
+        MemoryLexicon { kind, entries }
     }
 }
 
 impl LexiconSource for MemoryLexicon {
     fn kind(&self) -> SourceKind {
-        todo!()
+        self.kind
     }
+
     fn lookup(&self, pattern: &[SyllablePattern], out: &mut Vec<LexEntry>) {
-        todo!()
+        for e in self.entries.iter().take(LOOKUP_LIMIT) {
+            if e.syllables.len() == pattern.len()
+                && e.syllables.iter().zip(pattern).all(|(s, p)| p.matches(*s))
+            {
+                out.push(e.clone());
+            }
+        }
     }
+
     fn has_prefix(&self, pattern: &[SyllablePattern]) -> bool {
-        todo!()
+        self.entries.iter().take(LOOKUP_LIMIT).any(|e| {
+            e.syllables.len() >= pattern.len()
+                && e.syllables.iter().zip(pattern).all(|(s, p)| p.matches(*s))
+        })
     }
 }
 
 /// Test implementation of `ScriptConverter` using the C-25 algorithm.
 pub struct MemoryConverter {
-    _todo: (),
+    phrases: HashMap<String, String>,
+    chars: HashMap<char, char>,
+    max_phrase_chars: usize,
 }
 
 impl MemoryConverter {
     pub fn new(phrases: Vec<(String, String)>, chars: Vec<(char, char)>) -> MemoryConverter {
-        todo!()
+        let max_phrase_chars = phrases
+            .iter()
+            .map(|(k, _)| k.chars().count())
+            .max()
+            .unwrap_or(0);
+        MemoryConverter {
+            phrases: phrases.into_iter().collect(),
+            chars: chars.into_iter().collect(),
+            max_phrase_chars,
+        }
     }
 }
 
 impl ScriptConverter for MemoryConverter {
     fn to_traditional(&self, simplified: &str) -> String {
-        todo!()
+        let chars: Vec<char> = simplified.chars().collect();
+        let mut out = String::with_capacity(simplified.len());
+        let mut i = 0;
+        while i < chars.len() {
+            let mut matched = false;
+            let longest = self.max_phrase_chars.min(chars.len() - i);
+            for len in (1..=longest).rev() {
+                let key: String = chars[i..i + len].iter().collect();
+                if let Some(v) = self.phrases.get(&key) {
+                    out.push_str(v);
+                    i += len;
+                    matched = true;
+                    break;
+                }
+            }
+            if !matched {
+                let c = chars[i];
+                out.push(self.chars.get(&c).copied().unwrap_or(c));
+                i += 1;
+            }
+        }
+        out
     }
 }
 
@@ -249,6 +340,25 @@ pub struct KeyOutcome {
     pub changed: bool,
 }
 
+impl KeyOutcome {
+    pub(crate) fn unhandled() -> KeyOutcome {
+        KeyOutcome {
+            handled: false,
+            commit: None,
+            learn: None,
+            forget: None,
+            changed: false,
+        }
+    }
+
+    pub(crate) fn handled_noop() -> KeyOutcome {
+        KeyOutcome {
+            handled: true,
+            ..KeyOutcome::unhandled()
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct CandidateView {
     pub text: String,
@@ -277,60 +387,27 @@ pub struct SyllableEdge {
     pub partial: bool,
 }
 
-pub fn syllable_graph(input: &str, fuzzy: &[FuzzyPair], abbreviation: bool) -> Vec<SyllableEdge> {
-    todo!()
-}
-
 /// The C-16 table without quote alternation.
 pub fn chinese_punctuation(c: char) -> Option<&'static str> {
-    todo!()
-}
-
-pub struct Engine {
-    _todo: (),
-}
-
-impl Engine {
-    pub fn new(config: EngineConfig, sources: LexiconSet) -> Result<Engine, EngineError> {
-        todo!()
-    }
-    pub fn set_config(&mut self, config: EngineConfig) -> Result<(), EngineError> {
-        todo!()
-    }
-    pub fn set_sources(&mut self, sources: LexiconSet) {
-        todo!()
-    }
-    pub fn set_learning(&mut self, enabled: bool) {
-        todo!()
-    }
-    pub fn mode(&self) -> InputMode {
-        todo!()
-    }
-    pub fn set_mode(&mut self, mode: InputMode) {
-        todo!()
-    }
-    pub fn script(&self) -> Script {
-        todo!()
-    }
-    pub fn set_script(&mut self, script: Script) {
-        todo!()
-    }
-    pub fn would_handle(&self, key: &KeyEvent) -> bool {
-        todo!()
-    }
-    pub fn handle_key(&mut self, key: &KeyEvent) -> KeyOutcome {
-        todo!()
-    }
-    pub fn select(&mut self, index_on_page: usize) -> KeyOutcome {
-        todo!()
-    }
-    pub fn page(&mut self, forward: bool) -> KeyOutcome {
-        todo!()
-    }
-    pub fn reset(&mut self) {
-        todo!()
-    }
-    pub fn view(&self) -> CompositionView {
-        todo!()
-    }
+    Some(match c {
+        ',' => "，",
+        '.' => "。",
+        '?' => "？",
+        '!' => "！",
+        ';' => "；",
+        ':' => "：",
+        '(' => "（",
+        ')' => "）",
+        '<' => "《",
+        '>' => "》",
+        '[' => "【",
+        ']' => "】",
+        '\\' => "、",
+        '^' => "……",
+        '_' => "——",
+        '$' => "￥",
+        '~' => "～",
+        '`' => "·",
+        _ => return None,
+    })
 }

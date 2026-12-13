@@ -1,0 +1,23 @@
+# Rime dictionary excerpt for the rpy-dictc acceptance tests (design.md C-28, revision 4 note):
+# the base excerpt plus well-formed lines whose syllables are outside the C-01 inventory.
+# Not the real luna_pinyin data; the orchestrator vendors the pinned upstream files separately.
+---
+name: luna_pinyin
+version: "0.0.0-test"
+sort: by_weight
+use_preset_vocabulary: true
+...
+
+你	ni
+好	hao
+号	hao
+发	fa
+展	zhan
+头	tou
+你好	ni hao
+发展	fa zhan
+呣	m
+嗯	ng
+噷	hm
+哼	hng
+嗯好	ng hao

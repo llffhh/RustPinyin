@@ -1,0 +1,37 @@
+# Pinned upstream data for RustPinyin (design.md B.1a). Vendored by the orchestrator on 2026-12-05 (Q-06).
+# Files were fetched from raw.githubusercontent.com at the commits below; sha256 is of the file as downloaded.
+
+[[source]]
+name = "rime-luna-pinyin"
+repo = "https://github.com/rime/rime-luna-pinyin"
+commit = "84685a7e7793e43278ca29368977b79d74d37a03"
+license = "LGPL-3.0"
+use = "system lexicon readings"
+files = [
+  { path = "rime-luna-pinyin/luna_pinyin.dict.yaml", upstream = "luna_pinyin.dict.yaml", sha256 = "a44e6061c776cdf5cd79be76613c7b3b6393c96d6897f4d03a6d247384a918b0" },
+  { path = "rime-luna-pinyin/LICENSE", upstream = "LICENSE", sha256 = "da7eabb7bafdf7d3ae5e9f223aa5bdc1eece45ac569dc21b3b037520b4464768" },
+]
+
+[[source]]
+name = "rime-essay"
+repo = "https://github.com/rime/rime-essay"
+commit = "d95eeae056df429ecf993038c325a216f0b28c5b"
+license = "LGPL-3.0"
+use = "system lexicon frequencies"
+files = [
+  { path = "rime-essay/essay.txt", upstream = "essay.txt", sha256 = "e7068093fad10a6d86b3a68f1067df474a01383b212bfa9836c6b99adac26ecb" },
+  { path = "rime-essay/LICENSE", upstream = "LICENSE", sha256 = "da7eabb7bafdf7d3ae5e9f223aa5bdc1eece45ac569dc21b3b037520b4464768" },
+]
+
+[[source]]
+name = "opencc"
+repo = "https://github.com/BYVoid/OpenCC"
+commit = "f850085cf06f08a0a952336b60eccd9d182ab082"
+license = "Apache-2.0"
+use = "Simplified-to-Traditional converter (OpenCC standard s2t)"
+notice = "Upstream has no NOTICE file at this commit; attribution is kept in licenses/ and the README."
+files = [
+  { path = "opencc/STPhrases.txt", upstream = "data/dictionary/STPhrases.txt", sha256 = "0a429c3c4cdba6d7a6fb773f20dca4d53c167c7d019bea05e14b5d24a22dea61" },
+  { path = "opencc/STCharacters.txt", upstream = "data/dictionary/STCharacters.txt", sha256 = "a0ca1601c70648cf48b33c3c6210ccbecc5c7eead4b4c3daf76587ba2c03582b" },
+  { path = "opencc/LICENSE", upstream = "LICENSE", sha256 = "b534e465949558eec2597b04f5092b5e161236a68dfbfd04d547592ac3964308" },
+]

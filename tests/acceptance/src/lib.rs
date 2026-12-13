@@ -18,6 +18,7 @@ use rpy_engine::{
     MemoryConverter, MemoryLexicon, ScriptConverter, SourceKind, Syllable,
 };
 
+pub mod sddl;
 #[cfg(windows)]
 pub mod win;
 
