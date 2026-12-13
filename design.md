@@ -747,7 +747,7 @@ There are no other errors. Policy outcomes (pass-through in password fields, no 
 | User dictionary store | SQLite 3 in WAL mode, **broker only** | `rusqlite` 0.43.0 (`bundled`) |
 | Lexicon and converter storage | Own `.rpylex`/`.rpyconv`, memory-mapped | `memmap2` 0.9.12, `xxhash-rust` 0.8.21 (`xxh3`) |
 | Config and state | TOML | `toml` 1.2.3, `serde` 1.0.229 (`derive`) |
-| IPC | Length-prefixed JSON over a message-mode named pipe | `serde_json` 1.0.154 |
+| IPC | Length-prefixed JSON over a message-mode named pipe | `serde_json` 1.0.157 (was 1.0.154; bumped 2026-12-13 for RUSTSEC-2026-0649, -0650, -0659, user-approved) |
 | Errors | Hand-written `Display` + `std::error::Error` impls (no crate). `Display` text has the form `E-xx: detail`, where `E-xx` is `code()` (revision 4) | — |
 | Resources (icon, version info) and DLL exports | `rpy-tip`'s `build.rs` runs `rc.exe` from the Windows SDK to compile the `.rc` (branding icon, version info) into a `.res` for the linker, and passes the `.def` file (the four DLL exports) to the linker. No crate (revision 4) | Windows SDK 10.0.26100.0 |
 | Test framework | `cargo test` (libtest), `proptest`, `tempfile` | 1.12.0, 3.27.0 |
