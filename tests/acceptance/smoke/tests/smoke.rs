@@ -182,7 +182,7 @@ fn j02_candidate_window_and_paging() {
         "J-02/C-72: on the caret's monitor"
     );
     assert_eq!(foreground(), np, "C-70: the candidate window never takes activation");
-    tap(vk_for('='));
+    tap(vk_for('/'));
     pause(400);
     let list = wait_candidate_window(2 * SEC).expect("still shown after paging");
     let page2 = candidate_names(&list);
@@ -1019,7 +1019,7 @@ fn shi_shows_list_and_selects(doc: &uiautomation::UIElement, when: &str) {
     let list =
         wait_candidate_window(3 * SEC).unwrap_or_else(|| panic!("C-71/J-02: IME_Candidate_Window appears {when}"));
     assert!(!candidate_items(&list).is_empty(), "C-76: the list has items {when}");
-    tap(vk_for('='));
+    tap(vk_for('/'));
     pause(400);
     let list = wait_candidate_window(2 * SEC).unwrap_or_else(|| panic!("C-71: still shown after paging {when}"));
     let page2 = candidate_names(&list);

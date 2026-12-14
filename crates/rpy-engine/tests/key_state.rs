@@ -332,12 +332,33 @@ fn the_punctuation_table_covers_c16_and_leaves_the_control_keys_out() {
     assert_eq!(chinese_punctuation('~'), Some("～"));
     assert_eq!(chinese_punctuation('`'), Some("·"));
     assert_eq!(chinese_punctuation('\\'), Some("、"));
-    // Quotes alternate in the engine (not in the table), and - = ' are used for paging and separators.
+    // Quotes alternate in the engine (not in the table); while composing, . / ' are used for paging and separators.
     assert_eq!(chinese_punctuation('"'), None);
     assert_eq!(chinese_punctuation('\''), None);
+    assert_eq!(chinese_punctuation('/'), None);
     assert_eq!(chinese_punctuation('-'), None);
     assert_eq!(chinese_punctuation('='), None);
     assert_eq!(chinese_punctuation('a'), None);
+}
+
+#[test]
+fn period_and_slash_page_while_composing_and_period_commits_when_idle() {
+    let config = EngineConfig {
+        page_size: 3,
+        ..EngineConfig::default()
+    };
+    let mut e = Engine::new(config, sources()).expect("valid config");
+    assert_eq!(e.handle_key(&punct('.')).commit.as_deref(), Some("。"));
+    type_text(&mut e, "ni");
+    assert_eq!(e.view().page, 0);
+    let next = e.handle_key(&punct('/'));
+    assert!(next.handled && next.commit.is_none());
+    assert_eq!(e.view().page, 1);
+    let prev = e.handle_key(&punct('.'));
+    assert!(prev.handled && prev.commit.is_none());
+    assert_eq!(e.view().page, 0);
+    assert!(!e.handle_key(&punct('-')).handled);
+    assert!(!e.handle_key(&punct('=')).handled);
 }
 
 // ----------------------------------------------------------------------------- script (C-18, C-19)

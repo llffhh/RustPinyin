@@ -40,7 +40,7 @@ fn key_strategy() -> impl Strategy<Value = KeyEvent> {
         8 => prop::char::range('a', 'z').prop_map(Key::Letter),
         1 => prop::char::range('A', 'Z').prop_map(Key::Letter),
         2 => (0u8..10).prop_map(Key::Digit),
-        2 => prop::sample::select(vec![',', '.', '\'', '"', '=', '-', '@', '\\', '^', '?', '(', ')']).prop_map(Key::Punct),
+        2 => prop::sample::select(vec![',', '.', '/', '\'', '"', '=', '-', '@', '\\', '^', '?', '(', ')']).prop_map(Key::Punct),
         3 => prop::sample::select(vec![
             Key::Space, Key::Enter, Key::Escape, Key::Backspace, Key::Delete, Key::Tab, Key::Left, Key::Right,
             Key::Up, Key::Down, Key::PageUp, Key::PageDown, Key::Home, Key::End, Key::ShiftTap, Key::Other,

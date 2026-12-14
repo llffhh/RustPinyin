@@ -23,7 +23,7 @@ use windows::Win32::Foundation::{HWND, LPARAM};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP, MOUSEEVENTF_ABSOLUTE,
     MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MOVE, MOUSEINPUT, SendInput, VIRTUAL_KEY, VK_BACK,
-    VK_CONTROL, VK_ESCAPE, VK_LSHIFT, VK_OEM_7, VK_OEM_COMMA, VK_OEM_MINUS, VK_OEM_PERIOD, VK_OEM_PLUS, VK_RETURN,
+    VK_CONTROL, VK_ESCAPE, VK_LSHIFT, VK_OEM_2, VK_OEM_7, VK_OEM_COMMA, VK_OEM_MINUS, VK_OEM_PERIOD, VK_OEM_PLUS, VK_RETURN,
     VK_SPACE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -420,6 +420,7 @@ pub fn vk_for(c: char) -> VIRTUAL_KEY {
         ' ' => VK_SPACE,
         ',' => VK_OEM_COMMA,
         '.' => VK_OEM_PERIOD,
+        '/' => VK_OEM_2,
         '=' => VK_OEM_PLUS,
         '-' => VK_OEM_MINUS,
         '\'' => VK_OEM_7,

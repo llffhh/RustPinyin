@@ -522,8 +522,8 @@ fn c15_punctuation_while_composing_learns_the_candidate() {
     let mut e = learning_engine();
     type_str(&mut e, "ni");
     let first = page_texts(&e)[0].clone();
-    let o = press(&mut e, Key::Punct('.'));
-    assert_eq!(o.commit, Some(format!("{first}。")));
+    let o = press(&mut e, Key::Punct(','));
+    assert_eq!(o.commit, Some(format!("{first}，")));
     assert_eq!(
         o.learn.map(|r| r.text),
         Some(first),

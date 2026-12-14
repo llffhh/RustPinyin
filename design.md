@@ -238,7 +238,7 @@ impl Engine {
 
   Exception: if a session-learned or user entry covers the whole input, the most recently learned such entry is candidate #1, ahead of the sentence candidate (INV-07).
 - **C-12 Paging and highlight.** A page shows at most `page_size` candidates, labelled `"1"`..`"9"`. The highlight goes back to index 0 of page 0 whenever the list changes.
-  - Next page: `PageDown`, `=` or `Down`. Previous page: `PageUp`, `-` or `Up`.
+  - Next page: `PageDown`, `/` or `Down`. Previous page: `PageUp`, `.` or `Up`.
   - `Left` and `Right` move the highlight; moving past either end of a page continues onto the neighbouring page.
   - Paging past the first or last page is handled and does nothing.
 - **C-13 Selection and commit keys (while composing).**
@@ -262,7 +262,7 @@ impl Engine {
 - **C-16 Punctuation follows the mode.**
   - **Chinese mode, idle:** these `Punct` chars are handled and committed straight away as `chinese_punctuation` maps them: `,`→`，` `.`→`。` `?`→`？` `!`→`！` `;`→`；` `:`→`：` `(`→`（` `)`→`）` `<`→`《` `>`→`》` `[`→`【` `]`→`】` `\`→`、` `^`→`……` `_`→`——` `$`→`￥` `~`→`～` `` ` ``→`·`.
   - **Quotes:** `"` alternates `“` and `”`, and `'` alternates `‘` and `’`, each starting with the opening mark. The alternation state is kept per engine.
-  - **Chinese mode, composing:** a mapped punctuation key (other than `-`, `=` and `'`, which C-04 and C-12 use) commits the highlighted candidate (with learning per C-15) followed by the mapped text, as one `commit`.
+  - **Chinese mode, composing:** a mapped punctuation key (other than `.`, `/` and `'`, which C-04 and C-12 use) commits the highlighted candidate (with learning per C-15) followed by the mapped text, as one `commit`.
   - **Other keys:** punctuation not in the table is not handled.
   - **English mode:** no punctuation is handled, so the host receives the ASCII char.
   - **Script:** punctuation is the same in Simplified and Traditional.
@@ -911,7 +911,7 @@ Removed since revision 1: `slint`, `slint-build`, `png`. Removed in revision 4: 
 
 **Primary user journeys (one smoke test each):**
 - **J-01 Full pinyin, no extra UI.** In Notepad, type `nihao`, then Space. Notepad contains `你好`. After the commit, no visible top-level window belongs to `rpy-broker.exe`, and the candidate window is hidden.
-- **J-02 Candidate window and paging.** Type `shi`. `IME_Candidate_Window` appears one row high, on the caret's monitor. Press `=`, then `3`. The committed text equals the Name of item 3 on page 2.
+- **J-02 Candidate window and paging.** Type `shi`. `IME_Candidate_Window` appears one row high, on the caret's monitor. Press `/`, then `3`. The committed text equals the Name of item 3 on page 2.
 - **J-03 Learning.** Type `shi` and commit candidate 4 (text X). Type `shi` again: candidate 1 is X. Press Space: X is committed.
 - **J-04 Shift tap and punctuation follow the mode.** Type `ni`, tap Shift: `ni` is committed and the mode is English. Type `ok,`: the text gains `ok,` (ASCII comma). Tap Shift, type `,`: the text gains `，`.
 - **J-05 Ctrl+Shift+F.** Press Ctrl+Shift+F, type `fazhan`, then Space: `發展` is committed. Start a new Notepad process, type `fazhan`, then Space: `發展` again (the state persisted). Press Ctrl+Shift+F, type `fazhan`, then Space: `发展`.

@@ -207,8 +207,8 @@ fn c12_page_keys() {
         (Key::PageDown, 1),
         (Key::PageDown, 2),
         (Key::PageUp, 1),
-        (Key::Punct('='), 2),
-        (Key::Punct('-'), 1),
+        (Key::Punct('/'), 2),
+        (Key::Punct('.'), 1),
         (Key::Down, 2),
         (Key::Up, 1),
         (Key::Up, 0),
@@ -226,14 +226,16 @@ fn c12_page_keys() {
 fn c12_paging_past_either_end_is_handled_and_does_nothing() {
     let mut e = shi_engine();
     let before = view_sig(&e.view());
-    let o = press(&mut e, Key::PageUp);
-    assert!(o.handled, "C-12: PageUp on the first page is handled");
-    assert_eq!(view_sig(&e.view()), before, "C-12: and does nothing");
+    for k in [Key::PageUp, Key::Punct('.'), Key::Up] {
+        let o = press(&mut e, k);
+        assert!(o.handled, "C-12: {k:?} on the first page is handled");
+        assert_eq!(view_sig(&e.view()), before, "C-12: and does nothing");
+    }
     while e.view().has_next_page {
         press(&mut e, Key::PageDown);
     }
     let last = view_sig(&e.view());
-    for k in [Key::PageDown, Key::Punct('='), Key::Down] {
+    for k in [Key::PageDown, Key::Punct('/'), Key::Down] {
         assert!(press(&mut e, k).handled, "C-12: {k:?} on the last page is handled");
         assert_eq!(view_sig(&e.view()), last, "C-12: and does nothing");
     }
@@ -466,14 +468,16 @@ fn c16_punctuation_while_composing_commits_candidate_and_mark() {
 }
 
 #[test]
-fn c16_minus_equals_apostrophe_keep_their_composing_meaning() {
+fn c16_period_slash_apostrophe_keep_their_composing_meaning() {
     let mut e = shi_engine();
-    let o = press(&mut e, Key::Punct('='));
-    assert_eq!(o.commit, None, "C-16: = pages while composing");
+    let o = press(&mut e, Key::Punct('/'));
+    assert_eq!(o.commit, None, "C-16: / pages while composing");
     assert_eq!(e.view().page, 1);
-    let o = press(&mut e, Key::Punct('-'));
-    assert_eq!(o.commit, None, "C-16: - pages while composing");
+    let o = press(&mut e, Key::Punct('.'));
+    assert_eq!(o.commit, None, "C-16: . pages while composing");
     assert_eq!(e.view().page, 0);
+    assert!(!press(&mut e, Key::Punct('-')).handled, "C-16: - is not handled while composing");
+    assert!(!press(&mut e, Key::Punct('=')).handled, "C-16: = is not handled while composing");
     let o = press(&mut e, Key::Punct('\''));
     assert_eq!(o.commit, None, "C-16: ' is the separator while composing");
     assert_eq!(e.view().inline_text, "shi'");
@@ -588,6 +592,8 @@ fn all_keys() -> Vec<KeyEvent> {
         Key::Digit(1),
         Key::Digit(9),
         Key::Punct(','),
+        Key::Punct('.'),
+        Key::Punct('/'),
         Key::Punct('\''),
         Key::Punct('"'),
         Key::Punct('='),

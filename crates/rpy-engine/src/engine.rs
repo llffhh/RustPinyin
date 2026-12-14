@@ -893,8 +893,8 @@ impl Engine {
                 }
                 match c {
                     '\'' => Some(self.append('\'')),
-                    '-' => Some(Act::Page(false)),
-                    '=' => Some(Act::Page(true)),
+                    '.' => Some(Act::Page(false)),
+                    '/' => Some(Act::Page(true)),
                     '"' => Some(Act::Punct {
                         text: String::new(),
                         quote: Some('"'),
