@@ -3,7 +3,7 @@
 
 use super::*;
 use std::sync::Arc;
-use std::sync::mpsc::{TryRecvError, channel};
+use std::sync::mpsc::{TryRecvError, sync_channel};
 
 /// Serialises the tests of this module. Each test opens its own service, and `section.rs` documents that
 /// creating named sections can fail intermittently, so concurrent opens in one test process are avoided.
@@ -102,7 +102,7 @@ fn opening_publishes_the_first_generation() {
 fn every_learn_forget_and_clear_publishes_a_generation_and_pushes_a_change() {
     let s = Scratch::new("publish");
     let service = open(&s);
-    let (tx, rx) = channel();
+    let (tx, rx) = sync_channel(16);
     let sub = service.subscribe(tx);
     let mut c = ctx(ClientKind::Tip);
 
@@ -309,4 +309,22 @@ fn a_diag_with_an_a11_id_is_logged_with_the_id() {
     );
     assert_eq!(reply, Response::Ok);
     assert!(broker_log(&s).contains("diag code=E-25 count=1"));
+}
+
+#[test]
+fn reload_config_clears_error_when_invalid_file_is_removed() {
+    let s = Scratch::new("reload-remove");
+    let service = open_with(&s, Some("not valid toml ====\n"));
+    let mut c = ctx(ClientKind::Tip);
+    match answer(&service, &mut c, Request::Status) {
+        Response::Status { config_error, .. } => assert_eq!(config_error.as_deref(), Some("E-13")),
+        other => panic!("unexpected {other:?}"),
+    }
+    std::fs::remove_file(s.shared().join("config.toml")).expect("remove invalid config");
+    service.reload_config();
+    match answer(&service, &mut c, Request::Status) {
+        Response::Status { config_error, .. } => assert_eq!(config_error, None),
+        other => panic!("unexpected {other:?}"),
+    }
+    service.close_layers();
 }

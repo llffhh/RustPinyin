@@ -232,12 +232,13 @@ pub fn launch_testhost(exe: &str, arg: Option<&str>, title: &str) -> Win {
     if let Some(a) = arg {
         cmd.arg(a);
     }
-    let _child = cmd.spawn().expect("start rpy-testhost");
+    let child = cmd.spawn().expect("start rpy-testhost");
+    let pid = child.id();
     let mut found = None;
     let ok = wait_until(15 * SEC, || {
         found = top_level_windows()
             .into_iter()
-            .find(|w| w.class() == "RpyTestHost" && w.title() == title && w.visible());
+            .find(|w| w.pid() == pid && w.class() == "RpyTestHost" && w.title() == title && w.visible());
         found.is_some()
     });
     assert!(ok, "testhost window {title:?} did not appear");

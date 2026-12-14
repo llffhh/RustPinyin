@@ -83,15 +83,24 @@ pub fn advise(
         mode,
         cookies: Vec::new(),
     };
-    for comp in [out.open.clone(), out.mode.clone()] {
-        let source: ITfSource = comp.cast()?;
-        // SAFETY: the interface id and the sink stay valid until UnadviseSink in `unadvise`.
-        let cookie = unsafe { source.AdviseSink(&ITfCompartmentEventSink::IID, sink) }?;
-        out.cookies.push((source, cookie));
+    let result = (|| -> Result<()> {
+        for comp in [out.open.clone(), out.mode.clone()] {
+            let source: ITfSource = comp.cast()?;
+            // SAFETY: the interface id and the sink stay valid until UnadviseSink in `unadvise`.
+            let cookie = unsafe { source.AdviseSink(&ITfCompartmentEventSink::IID, sink) }?;
+            out.cookies.push((source, cookie));
+        }
+        write_open(&out.open, tid, true)?;
+        write_mode(&out.mode, tid, true)?;
+        Ok(())
+    })();
+    match result {
+        Ok(()) => Ok(out),
+        Err(e) => {
+            unadvise(out);
+            Err(e)
+        }
     }
-    write_open(&out.open, tid, true)?;
-    write_mode(&out.mode, tid, true)?;
-    Ok(out)
 }
 
 /// Removes the advises made by `advise`. Errors are ignored: the thread manager is going away anyway.

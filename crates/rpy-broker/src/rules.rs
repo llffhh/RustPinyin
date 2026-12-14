@@ -48,23 +48,70 @@ fn is_a11_id(code: &str) -> bool {
     matches!(digits.parse::<u32>(), Ok(n) if (1..=30).contains(&n))
 }
 
+/// Returns true when a path component is a reserved Windows DOS device name (case-insensitive,
+/// ignoring any extension and trailing spaces/dots).
+fn is_reserved_dos_device(component: &str) -> bool {
+    let trimmed = component.trim_end_matches([' ', '.']);
+    let stem = trimmed.split('.').next().unwrap_or(trimmed);
+    matches!(
+        stem.to_ascii_uppercase().as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "CONIN$"
+            | "CONOUT$"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
 /// C-49 / E-22: an export or import path must be an absolute local file path. No `\\?\` or `\\.\` prefix,
-/// no UNC path, no `:` after the drive letter (so no alternate data stream), and no relative path.
+/// no UNC or mixed-slash network/device path, no `..`, no reserved DOS device name, no `:` after the drive
+/// letter (so no alternate data stream), and no relative path.
 pub fn valid_local_path(p: &str) -> bool {
-    if p.is_empty() || p.starts_with("\\\\") || p.starts_with("//") {
-        return false;
-    }
-    if !Path::new(p).is_absolute() {
+    if p.is_empty() || p.bytes().any(|b| b == 0) {
         return false;
     }
     let bytes = p.as_bytes();
-    // Drive-letter form `X:\...`: the colon at index 1 is the drive separator; nothing after it may have another.
-    let rest = if bytes.len() >= 2 && bytes[1] == b':' {
-        &p[2..]
+    // Require strict Windows drive-letter root `X:\...` or `X:/...` (rejects `\\`, `//`, `\/`, `/\`,
+    // `\\?\`, `\\.\`, relative paths, and drive-relative `C:foo.txt`).
+    let rest = if bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && (bytes[2] == b'\\' || bytes[2] == b'/')
+    {
+        &p[3..]
+    } else if cfg!(not(windows)) && p.starts_with('/') && !p.starts_with("//") {
+        &p[1..]
     } else {
-        p
+        return false;
     };
-    !rest.contains(':')
+    if rest.is_empty() || rest.contains(':') {
+        return false;
+    }
+    for comp in rest.split(['\\', '/']) {
+        if comp == ".." || is_reserved_dos_device(comp) {
+            return false;
+        }
+    }
+    true
 }
 
 /// Fixed one-second window of `Learn` requests for one client (C-49).
@@ -206,6 +253,14 @@ mod tests {
             r"C:\x.txt:stream",
             r"C:x.txt",
             "//server/share/x.txt",
+            r"\/server\share\x.txt",
+            r"/\.\PIPE\x",
+            r"\/?\C:\x.txt",
+            r"C:\tmp\..\x.txt",
+            r"C:\tmp\CON",
+            r"C:\NUL",
+            r"C:\COM1.txt",
+            r"C:\lpt9.dat",
         ] {
             assert!(!valid_local_path(bad), "{bad:?} must be rejected");
         }

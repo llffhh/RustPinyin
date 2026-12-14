@@ -67,11 +67,20 @@ fn bad_line(file: &str, line: usize, detail: &str) -> Failure {
     Failure::Data(format!("E-30 {file} line {line}: {detail}"))
 }
 
-/// Writes the output atomically: a temporary file, renamed on success.
+/// Writes the output atomically: a unique temporary file, renamed on success, cleaned up on error.
 fn write_output(path: &Path, bytes: &[u8]) -> Result<(), Failure> {
-    let tmp: PathBuf = path.with_extension("rpy-tmp");
-    std::fs::write(&tmp, bytes)
-        .map_err(|e| Failure::Data(format!("E-03 cannot write {}: {e}", tmp.display())))?;
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("output");
+    let tmp: PathBuf = path.with_file_name(format!("{name}.{}.rpy-tmp", std::process::id()));
+    if let Err(e) = std::fs::write(&tmp, bytes) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(Failure::Data(format!(
+            "E-03 cannot write {}: {e}",
+            tmp.display()
+        )));
+    }
     std::fs::rename(&tmp, path).map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
         Failure::Data(format!("E-03 cannot write {}: {e}", path.display()))
@@ -184,7 +193,7 @@ fn parse_rime_dict(file: &str, text: &str) -> Result<(Vec<DictPair>, usize), Fai
             continue;
         }
         let weight = match cols.get(2).map(|w| w.trim()) {
-            None => 1,
+            None | Some("") => 1,
             Some(w) => {
                 let number_part = w.strip_suffix('%').unwrap_or(w);
                 let value: f64 = number_part

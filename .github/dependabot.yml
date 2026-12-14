@@ -10,3 +10,9 @@ updates:
       interval: weekly
     cooldown:
       default-days: 7 # wait a week after a release before proposing it
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7

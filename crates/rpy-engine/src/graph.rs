@@ -8,11 +8,14 @@ const MAX_SYLLABLE_LEN: usize = 6;
 /// C-06: at most 64 chars are considered.
 const MAX_GRAPH_LEN: usize = 64;
 
-/// C-06 graph over the first 64 bytes of `input`. Edges are sorted by `(start, end)`.
+/// C-06 graph over the first 64 chars of `input`. Edges are sorted by `(start, end)`.
 /// Positions are byte offsets; only `a..=z` and `'` can be covered by an edge.
 pub fn syllable_graph(input: &str, fuzzy: &[FuzzyPair], abbreviation: bool) -> Vec<SyllableEdge> {
     let bytes = input.as_bytes();
-    let n = bytes.len().min(MAX_GRAPH_LEN);
+    let n = input
+        .char_indices()
+        .nth(MAX_GRAPH_LEN)
+        .map_or(input.len(), |(idx, _)| idx);
     let mut edges = Vec::new();
 
     // C-02 and C-05: exact syllables, with fuzzy variants joined into the same edge.

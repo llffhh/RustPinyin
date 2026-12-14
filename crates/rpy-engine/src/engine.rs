@@ -16,12 +16,19 @@ const MAX_RAW: usize = 64;
 const MAX_WORD_SYL: usize = 16;
 /// C-15: learned text is 1..=32 chars.
 const LEARN_MAX_CHARS: usize = 32;
-/// Sentence scoring: cost per word (the sum of ln weights minus this favours fewer words).
-const WORD_PENALTY: f64 = 9.0;
+/// Sentence scoring: cost per word (strictly greater than ln(u32::MAX + 1) ≈ 22.18 so every word
+/// score is negative and fewer words always win, C-10).
+const WORD_PENALTY: f64 = 25.0;
 /// Sentence scoring: cost per literal char. Literal text is the last resort.
-const LITERAL_PENALTY: f64 = 12.0;
+const LITERAL_PENALTY: f64 = 30.0;
 /// Sentence scoring: weight given to user-layer and session entries.
-const USER_WEIGHT: f64 = 2000.0;
+const USER_WEIGHT: f64 = u32::MAX as f64;
+/// Maximum walk steps per starting position to prevent exponential blowup on ambiguous input (C-24, F-15).
+const MAX_WALK_VISITS: usize = 2048;
+/// Maximum matches collected per starting position (F-15).
+const MAX_MATCHES_PER_POS: usize = 512;
+/// Maximum number of session overlay entries kept in memory (F-34).
+const MAX_OVERLAY: usize = 256;
 /// Tag of each lexicon source in the search, for the origin of a match.
 const TAG_SYSTEM: usize = 0;
 const TAG_USER: usize = 1;
@@ -66,6 +73,7 @@ struct Segment {
     raw_len: usize,
     simplified: String,
     syllables: Vec<Syllable>,
+    source: SourceKind,
 }
 
 /// One candidate, in the order the list shows it.
@@ -96,6 +104,7 @@ struct Match {
 #[derive(Debug, Clone, Copy)]
 enum Step {
     End,
+    Skip,
     Literal,
     Word(usize),
 }
@@ -213,8 +222,17 @@ fn source_holds(source: &dyn LexiconSource, text: &str, syllables: &[Syllable]) 
     found.iter().any(|e| e.text == text)
 }
 
+/// Advances past consecutive apostrophe separators (`'`) in `bytes` (C-04, F-13).
+fn skip_apostrophes(bytes: &[u8], mut pos: usize) -> usize {
+    while pos < bytes.len() && bytes[pos] == b'\'' {
+        pos += 1;
+    }
+    pos
+}
+
 /// Everything the path search reads, borrowed for one search.
 struct SearchCtx<'a> {
+    bytes: &'a [u8],
     edges: &'a [SyllableEdge],
     /// For each edge, the exact syllable its span spells (None for initials and partial edges).
     exact: &'a [Option<Syllable>],
@@ -248,8 +266,16 @@ fn walk(
     pattern: &mut Vec<SyllablePattern>,
     path: &mut Vec<usize>,
     out: &mut Vec<Match>,
+    visits: &mut usize,
 ) {
+    if *visits >= MAX_WALK_VISITS || out.len() >= MAX_MATCHES_PER_POS {
+        return;
+    }
     for &ei in &ctx.from[pos] {
+        if *visits >= MAX_WALK_VISITS || out.len() >= MAX_MATCHES_PER_POS {
+            return;
+        }
+        *visits += 1;
         let e = &ctx.edges[ei];
         pattern.push(e.pattern.clone());
         path.push(ei);
@@ -262,6 +288,9 @@ fn walk(
             let mut found = Vec::new();
             source.lookup(pattern, &mut found);
             for entry in found {
+                if out.len() >= MAX_MATCHES_PER_POS {
+                    break;
+                }
                 let origin = match *tag {
                     TAG_SYSTEM => Origin::System(entry.weight),
                     TAG_USER => Origin::User(entry.last_used.unwrap_or(0)),
@@ -277,8 +306,9 @@ fn walk(
                 });
             }
         }
-        if prefix && e.end < ctx.len && pattern.len() < MAX_WORD_SYL {
-            walk(ctx, e.end, pattern, path, out);
+        let next_pos = skip_apostrophes(ctx.bytes, e.end);
+        if prefix && next_pos < ctx.len && pattern.len() < MAX_WORD_SYL {
+            walk(ctx, next_pos, pattern, path, out, visits);
         }
         path.pop();
         pattern.pop();
@@ -472,6 +502,10 @@ impl Engine {
             .retain(|(r, _)| !(r.text == rec.text && r.syllables == rec.syllables));
         self.overlay_seq += 1;
         self.overlay.push((rec, self.overlay_seq));
+        if self.overlay.len() > MAX_OVERLAY {
+            let excess = self.overlay.len() - MAX_OVERLAY;
+            self.overlay.drain(..excess);
+        }
         self.overlay_rebuild();
     }
 
@@ -533,7 +567,9 @@ impl Engine {
             let source = if self.segments.len() >= 2 {
                 SourceKind::Sentence
             } else {
-                SourceKind::User
+                self.segments
+                    .first()
+                    .map_or(SourceKind::User, |seg| seg.source)
             };
             return vec![Cand {
                 simplified,
@@ -564,6 +600,7 @@ impl Engine {
             })
             .collect();
         let ctx = SearchCtx {
+            bytes: rem.as_bytes(),
             edges: &edges,
             exact: &exact,
             from: &from,
@@ -575,30 +612,49 @@ impl Engine {
             let mut out = Vec::new();
             let mut pattern = Vec::new();
             let mut path = Vec::new();
-            walk(&ctx, p, &mut pattern, &mut path, &mut out);
+            let mut visits = 0usize;
+            walk(&ctx, p, &mut pattern, &mut path, &mut out, &mut visits);
             matches.push(out);
         }
 
         let sentence = self.sentence(rem, &matches);
 
-        // C-09: every word matched from the first position.
-        let first = std::mem::take(&mut matches[0]);
+        // C-09: every word matched from the first non-apostrophe position.
+        let start0 = skip_apostrophes(rem.as_bytes(), 0);
+        let first = if start0 < n {
+            std::mem::take(&mut matches[start0])
+        } else {
+            Vec::new()
+        };
+        let rem_bytes = rem.as_bytes();
         let mut words: Vec<Cand> = first
             .into_iter()
-            .map(|m| Cand {
-                display: self.display_text(&m.text),
-                simplified: m.text,
-                syllables: m.syllables,
-                origin: m.origin,
-                source: m.origin.source(),
-                covers: m.end,
-                covers_all: m.end == n,
-                literal: false,
-                nonexact: m.nonexact,
-                is_word: true,
+            .map(|m| {
+                let covers = skip_apostrophes(rem_bytes, m.end);
+                Cand {
+                    display: String::new(),
+                    simplified: m.text,
+                    syllables: m.syllables,
+                    origin: m.origin,
+                    source: m.origin.source(),
+                    covers,
+                    covers_all: covers == n,
+                    literal: false,
+                    nonexact: m.nonexact,
+                    is_word: true,
+                }
             })
             .collect();
         words.sort_by(compare_words);
+        // Deduplicate by simplified text before running Traditional conversion (`display_text`) to keep
+        // conversion cost bounded (F-15).
+        {
+            let mut seen_simp: HashSet<String> = HashSet::new();
+            words.retain(|c| seen_simp.insert(c.simplified.clone()));
+        }
+        for w in &mut words {
+            w.display = self.display_text(&w.simplified);
+        }
 
         // C-11 exception: the most recently learned entry that covers the whole input comes first.
         let exception = words
@@ -651,7 +707,22 @@ impl Engine {
         });
         for p in (0..n).rev() {
             let mut chosen: Option<Best> = None;
-            if let Some(tail) = best[p + 1].as_ref() {
+            if bytes[p] == b'\'' {
+                // C-04 / F-13: syllable separator is consumed with zero penalty, emits nothing, and does not
+                // mark the candidate as literal.
+                if let Some(tail) = best[p + 1].as_ref() {
+                    chosen = Some(Best {
+                        score: tail.score,
+                        nonexact: tail.nonexact,
+                        text: tail.text.clone(),
+                        words: tail.words,
+                        word_origin: tail.word_origin,
+                        literal: tail.literal,
+                        step: Step::Skip,
+                        next: p + 1,
+                    });
+                }
+            } else if let Some(tail) = best[p + 1].as_ref() {
                 let score = tail.score - LITERAL_PENALTY;
                 let nonexact = tail.nonexact;
                 if beats(
@@ -714,6 +785,7 @@ impl Engine {
                 break;
             };
             match b.step {
+                Step::Skip => {}
                 Step::Literal => {
                     let ch = bytes[p] as char;
                     self.flush_run(&mut run, &mut display);
@@ -1013,6 +1085,7 @@ impl Engine {
             raw_len: cand.covers,
             simplified: cand.simplified,
             syllables: cand.syllables,
+            source: cand.source,
         });
         self.consumed += cand.covers;
         self.rebuild(false);
@@ -1130,6 +1203,7 @@ mod tests {
         ];
         let exact = [Some(syl("ni")), None, None];
         let ctx = SearchCtx {
+            bytes: b"",
             edges: &edges,
             exact: &exact,
             from: &[],
@@ -1152,6 +1226,7 @@ mod tests {
         )];
         let exact = [Some(syl("zi"))];
         let ctx = SearchCtx {
+            bytes: b"",
             edges: &edges,
             exact: &exact,
             from: &[],
@@ -1177,6 +1252,7 @@ mod tests {
         ];
         let exact = [Some(syl("ni")), Some(syl("zi")), None];
         let ctx = SearchCtx {
+            bytes: b"",
             edges: &edges,
             exact: &exact,
             from: &[],
@@ -1216,5 +1292,148 @@ mod tests {
 
         let no_converter = engine_with_converter(Script::Traditional, false);
         assert_eq!(no_converter.display_text("头发"), "头发");
+    }
+
+    #[test]
+    fn apostrophe_matches_multi_syllable_word_without_leaking_separator() {
+        let lex = MemoryLexicon::new(
+            SourceKind::System,
+            vec![
+                LexEntry {
+                    text: "西安".into(),
+                    syllables: vec![syl("xi"), syl("an")],
+                    weight: 100,
+                    last_used: None,
+                },
+                LexEntry {
+                    text: "先".into(),
+                    syllables: vec![syl("xian")],
+                    weight: 500,
+                    last_used: None,
+                },
+            ],
+        );
+        let sources = LexiconSet {
+            system: Some(Arc::new(lex)),
+            ..LexiconSet::default()
+        };
+        let mut engine = Engine::new(EngineConfig::default(), sources).unwrap();
+        engine.set_learning(true);
+        for ch in ['x', 'i', '\'', 'a', 'n'] {
+            let key = if ch == '\'' {
+                Key::Punct('\'')
+            } else {
+                Key::Letter(ch)
+            };
+            engine.handle_key(&KeyEvent {
+                key,
+                shift: false,
+                ctrl: false,
+                alt: false,
+            });
+        }
+        let view = engine.view();
+        assert_eq!(view.candidates[0].text, "西安");
+        let out = engine.handle_key(&KeyEvent {
+            key: Key::Space,
+            shift: false,
+            ctrl: false,
+            alt: false,
+        });
+        assert_eq!(out.commit.as_deref(), Some("西安"));
+        assert!(
+            out.learn.is_some(),
+            "apostrophe separator must not suppress learning"
+        );
+    }
+
+    #[test]
+    fn fewer_words_win_even_with_high_production_weights() {
+        let lex = MemoryLexicon::new(
+            SourceKind::System,
+            vec![
+                LexEntry {
+                    text: "你".into(),
+                    syllables: vec![syl("ni")],
+                    weight: 100_000,
+                    last_used: None,
+                },
+                LexEntry {
+                    text: "好".into(),
+                    syllables: vec![syl("hao")],
+                    weight: 100_000,
+                    last_used: None,
+                },
+                LexEntry {
+                    text: "你好".into(),
+                    syllables: vec![syl("ni"), syl("hao")],
+                    weight: 10_000,
+                    last_used: None,
+                },
+            ],
+        );
+        let sources = LexiconSet {
+            system: Some(Arc::new(lex)),
+            ..LexiconSet::default()
+        };
+        let mut engine = Engine::new(EngineConfig::default(), sources).unwrap();
+        for ch in ['n', 'i', 'h', 'a', 'o'] {
+            engine.handle_key(&KeyEvent {
+                key: Key::Letter(ch),
+                shift: false,
+                ctrl: false,
+                alt: false,
+            });
+        }
+        let view = engine.view();
+        assert_eq!(view.candidates[0].text, "你好");
+        assert_eq!(view.candidates[0].source, SourceKind::System);
+    }
+
+    #[test]
+    fn ambiguous_64_char_input_stays_bounded() {
+        let lex = MemoryLexicon::new(
+            SourceKind::System,
+            vec![
+                LexEntry {
+                    text: "安".into(),
+                    syllables: vec![syl("an")],
+                    weight: 100,
+                    last_used: None,
+                },
+                LexEntry {
+                    text: "阿".into(),
+                    syllables: vec![syl("a")],
+                    weight: 100,
+                    last_used: None,
+                },
+                LexEntry {
+                    text: "那".into(),
+                    syllables: vec![syl("na")],
+                    weight: 100,
+                    last_used: None,
+                },
+            ],
+        );
+        let sources = LexiconSet {
+            system: Some(Arc::new(lex)),
+            ..LexiconSet::default()
+        };
+        let mut engine = Engine::new(EngineConfig::default(), sources).unwrap();
+        let start = std::time::Instant::now();
+        for ch in "an".repeat(32).chars() {
+            engine.handle_key(&KeyEvent {
+                key: Key::Letter(ch),
+                shift: false,
+                ctrl: false,
+                alt: false,
+            });
+        }
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(2),
+            "64-char ambiguous input took too long: {:?}",
+            start.elapsed()
+        );
+        assert!(!engine.view().candidates.is_empty());
     }
 }

@@ -398,23 +398,33 @@ pub fn spawn_low_integrity(exe: &Path, args: &[&str]) -> LowProc {
         .expect("DuplicateTokenEx");
         let mut sid = PSID::default();
         ConvertStringSidToSidW(&HSTRING::from("S-1-16-4096"), &mut sid).expect("ConvertStringSidToSidW");
+        let sid_len = windows::Win32::Security::GetLengthSid(sid) as usize;
+        let header_len = std::mem::size_of::<TOKEN_MANDATORY_LABEL>();
+        let mut label_buf = vec![0u8; header_len + sid_len];
+        std::ptr::copy_nonoverlapping(sid.0 as *const u8, label_buf.as_mut_ptr().add(header_len), sid_len);
         let label = TOKEN_MANDATORY_LABEL {
             Label: SID_AND_ATTRIBUTES {
-                Sid: sid,
+                Sid: PSID(label_buf.as_mut_ptr().add(header_len) as *mut core::ffi::c_void),
                 Attributes: SE_GROUP_INTEGRITY as u32,
             },
         };
+        std::ptr::write_unaligned(label_buf.as_mut_ptr() as *mut TOKEN_MANDATORY_LABEL, label);
         SetTokenInformation(
             low,
             TokenIntegrityLevel,
-            &label as *const _ as *const core::ffi::c_void,
-            (std::mem::size_of::<TOKEN_MANDATORY_LABEL>() + 12) as u32,
+            label_buf.as_ptr() as *const core::ffi::c_void,
+            label_buf.len() as u32,
         )
         .expect("SetTokenInformation(TokenIntegrityLevel)");
 
-        let mut cmd = format!("\"{}\"", exe.display());
+        let quote_arg = |s: &str| {
+            let escaped = s.replace('"', "\\\"");
+            format!("\"{escaped}\"")
+        };
+        let mut cmd = quote_arg(&exe.display().to_string());
         for a in args {
-            cmd.push_str(&format!(" \"{a}\""));
+            cmd.push(' ');
+            cmd.push_str(&quote_arg(a));
         }
         let mut wide: Vec<u16> = cmd.encode_utf16().chain(std::iter::once(0)).collect();
         let si = STARTUPINFOW {
@@ -715,6 +725,7 @@ pub fn user_sid() -> String {
         ConvertSidToStringSidW(tu.User.Sid, &mut s).expect("ConvertSidToStringSidW");
         let out = s.to_string().unwrap_or_default();
         let _ = LocalFree(Some(HLOCAL(s.0 as *mut core::ffi::c_void)));
+        let _ = windows::Win32::Foundation::CloseHandle(token);
         out
     }
 }

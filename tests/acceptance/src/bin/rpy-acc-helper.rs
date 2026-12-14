@@ -14,9 +14,9 @@
 #[cfg(windows)]
 fn main() {
     let args: Vec<String> = std::env::args().collect();
-    let code = match args.get(1).map(String::as_str) {
-        Some("client") => client(&args[2]),
-        Some("server") => server(&args[2], args.get(3).and_then(|s| s.parse().ok()).unwrap_or(10)),
+    let code = match (args.get(1).map(String::as_str), args.get(2).map(String::as_str)) {
+        (Some("client"), Some(path)) => client(path),
+        (Some("server"), Some(path)) => server(path, args.get(3).and_then(|s| s.parse().ok()).unwrap_or(10)),
         _ => 64,
     };
     std::process::exit(code);

@@ -113,14 +113,32 @@ impl Config {
             match key.as_str() {
                 "schema" => {
                     if value.as_integer() != Some(1) {
-                        return Err(CoreError::schema("schema must be 1 (key `schema`)"));
+                        return Err(schema_at_line(
+                            toml_text,
+                            None,
+                            "schema",
+                            "schema must be 1 (key `schema`)",
+                        ));
                     }
                 }
-                "input" => apply_section(key, value, &mut config, apply_input)?,
-                "candidates" => apply_section(key, value, &mut config, apply_candidates)?,
-                "dictionary" => apply_section(key, value, &mut config, apply_dictionary)?,
-                "appearance" => apply_section(key, value, &mut config, apply_appearance)?,
-                other => return Err(CoreError::schema(format!("unknown key `{other}`"))),
+                "input" => apply_section(toml_text, key, value, &mut config, apply_input)?,
+                "candidates" => {
+                    apply_section(toml_text, key, value, &mut config, apply_candidates)?
+                }
+                "dictionary" => {
+                    apply_section(toml_text, key, value, &mut config, apply_dictionary)?
+                }
+                "appearance" => {
+                    apply_section(toml_text, key, value, &mut config, apply_appearance)?
+                }
+                other => {
+                    return Err(schema_at_line(
+                        toml_text,
+                        None,
+                        other,
+                        &format!("unknown key `{other}`"),
+                    ));
+                }
             }
         }
         Ok(config)
@@ -175,10 +193,13 @@ impl Default for Config {
 const MAX_CONFIG_BYTES: usize = 64 * 1024;
 
 /// Reads `config.toml`. A missing file (or a missing parent directory) gives the default config. A file
-/// that exists but cannot be read, or is not UTF-8, gives E-13 (C-37).
+/// that exists but cannot be read, or is not UTF-8, gives E-13 (C-37). Files larger than 64 KiB give E-14
+/// without reading the entire file into memory.
 pub fn load_config(path: &Path) -> Result<Config, CoreError> {
-    let bytes = match std::fs::read(path) {
-        Ok(b) => b,
+    use std::io::Read;
+
+    let file = match std::fs::File::open(path) {
+        Ok(f) => f,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Config::default()),
         Err(e) => {
             return Err(CoreError::config_parse(format!(
@@ -187,6 +208,19 @@ pub fn load_config(path: &Path) -> Result<Config, CoreError> {
             )));
         }
     };
+    let mut bytes = Vec::new();
+    if let Err(e) = file
+        .take((MAX_CONFIG_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)
+    {
+        return Err(CoreError::config_parse(format!(
+            "cannot read {}: {e}",
+            path.display()
+        )));
+    }
+    if bytes.len() > MAX_CONFIG_BYTES {
+        return Err(CoreError::schema("config.toml is larger than 64 KiB"));
+    }
     let text = String::from_utf8(bytes)
         .map_err(|_| CoreError::config_parse(format!("{} is not UTF-8", path.display())))?;
     Config::parse(&text)
@@ -219,94 +253,206 @@ pub fn default_config_text() -> &'static str {
      font_size_pt = 0\n"
 }
 
+/// Locates the 1-based line number of `key` inside optional `[section]` in `toml_text` (A.1, C-81).
+fn find_key_line(toml_text: &str, section: Option<&str>, key: &str) -> Option<usize> {
+    let mut current_section: Option<&str> = None;
+    let mut section_header_line: Option<usize> = None;
+    for (idx, raw_line) in toml_text.lines().enumerate() {
+        let line_no = idx + 1;
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        if let Some(inner) = trimmed.strip_prefix('[').and_then(|s| s.split(']').next())
+            && !trimmed.starts_with("[[")
+        {
+            let name = inner.trim();
+            current_section = Some(name);
+            if section.is_none() && name == key {
+                return Some(line_no);
+            }
+            if section == Some(name) {
+                section_header_line = Some(line_no);
+            }
+            continue;
+        }
+        if current_section == section
+            && let Some((lhs, _)) = trimmed.split_once('=')
+        {
+            let lhs = lhs.trim().trim_matches('"').trim_matches('\'');
+            if lhs == key {
+                return Some(line_no);
+            }
+        }
+        // Also handle dotted keys like `input.page_size = 5` at top level.
+        if current_section.is_none()
+            && let Some(sec) = section
+            && let Some((lhs, _)) = trimmed.split_once('=')
+        {
+            let expected = format!("{sec}.{key}");
+            if lhs.trim() == expected {
+                return Some(line_no);
+            }
+        }
+    }
+    section_header_line
+}
+
+fn schema_at_line(toml_text: &str, section: Option<&str>, key: &str, msg: &str) -> CoreError {
+    match find_key_line(toml_text, section, key) {
+        Some(line) => CoreError::schema(format!("line {line}: {msg}")),
+        None => CoreError::schema(msg),
+    }
+}
+
 fn apply_section(
+    toml_text: &str,
     name: &str,
     value: &toml::Value,
     config: &mut Config,
-    apply: fn(&str, &toml::Value, &mut Config) -> Result<(), CoreError>,
+    apply: fn(&str, &str, &str, &toml::Value, &mut Config) -> Result<(), CoreError>,
 ) -> Result<(), CoreError> {
     let Some(table) = value.as_table() else {
-        return Err(CoreError::schema(format!("`{name}` must be a table")));
+        return Err(schema_at_line(
+            toml_text,
+            None,
+            name,
+            &format!("`{name}` must be a table"),
+        ));
     };
     for (key, v) in table {
-        apply(&format!("{name}.{key}"), v, config)?;
+        apply(toml_text, name, key, v, config)?;
     }
     Ok(())
 }
 
-fn key_error(path: &str) -> CoreError {
-    CoreError::schema(format!("unknown or invalid key `{path}`"))
+fn key_error(toml_text: &str, section: &str, key: &str) -> CoreError {
+    schema_at_line(
+        toml_text,
+        Some(section),
+        key,
+        &format!("unknown or invalid key `{section}.{key}`"),
+    )
 }
 
-fn apply_input(path: &str, value: &toml::Value, config: &mut Config) -> Result<(), CoreError> {
-    let leaf = path.rsplit('.').next().unwrap_or(path);
+fn apply_input(
+    toml_text: &str,
+    section: &str,
+    leaf: &str,
+    value: &toml::Value,
+    config: &mut Config,
+) -> Result<(), CoreError> {
     match leaf {
         "fuzzy" => {
-            let items = value.as_array().ok_or_else(|| key_error(path))?;
+            let items = value
+                .as_array()
+                .ok_or_else(|| key_error(toml_text, section, leaf))?;
             let mut pairs = Vec::with_capacity(items.len());
             for item in items {
-                let name = item.as_str().ok_or_else(|| key_error(path))?;
-                pairs.push(fuzzy_from_name(name).ok_or_else(|| key_error(path))?);
+                let name = item
+                    .as_str()
+                    .ok_or_else(|| key_error(toml_text, section, leaf))?;
+                pairs.push(
+                    fuzzy_from_name(name).ok_or_else(|| key_error(toml_text, section, leaf))?,
+                );
             }
             config.fuzzy = pairs;
             Ok(())
         }
         "abbreviation" => {
-            config.abbreviation = value.as_bool().ok_or_else(|| key_error(path))?;
+            config.abbreviation = value
+                .as_bool()
+                .ok_or_else(|| key_error(toml_text, section, leaf))?;
             Ok(())
         }
         "traditional_hotkey" => {
-            config.traditional_hotkey = value.as_bool().ok_or_else(|| key_error(path))?;
+            config.traditional_hotkey = value
+                .as_bool()
+                .ok_or_else(|| key_error(toml_text, section, leaf))?;
             Ok(())
         }
-        _ => Err(key_error(path)),
+        _ => Err(key_error(toml_text, section, leaf)),
     }
 }
 
-fn apply_candidates(path: &str, value: &toml::Value, config: &mut Config) -> Result<(), CoreError> {
-    match path.rsplit('.').next().unwrap_or(path) {
+fn apply_candidates(
+    toml_text: &str,
+    section: &str,
+    leaf: &str,
+    value: &toml::Value,
+    config: &mut Config,
+) -> Result<(), CoreError> {
+    match leaf {
         "page_size" => {
-            let n = value.as_integer().ok_or_else(|| key_error(path))?;
+            let n = value
+                .as_integer()
+                .ok_or_else(|| key_error(toml_text, section, leaf))?;
             if !(3..=9).contains(&n) {
-                return Err(CoreError::schema(format!("`{path}` must be 3 to 9")));
+                return Err(schema_at_line(
+                    toml_text,
+                    Some(section),
+                    leaf,
+                    &format!("`{section}.{leaf}` must be 3 to 9"),
+                ));
             }
             config.page_size = n as u8;
             Ok(())
         }
-        _ => Err(key_error(path)),
+        _ => Err(key_error(toml_text, section, leaf)),
     }
 }
 
-fn apply_dictionary(path: &str, value: &toml::Value, config: &mut Config) -> Result<(), CoreError> {
-    match path.rsplit('.').next().unwrap_or(path) {
+fn apply_dictionary(
+    toml_text: &str,
+    section: &str,
+    leaf: &str,
+    value: &toml::Value,
+    config: &mut Config,
+) -> Result<(), CoreError> {
+    match leaf {
         "learning" => {
-            config.learning = value.as_bool().ok_or_else(|| key_error(path))?;
+            config.learning = value
+                .as_bool()
+                .ok_or_else(|| key_error(toml_text, section, leaf))?;
             Ok(())
         }
-        _ => Err(key_error(path)),
+        _ => Err(key_error(toml_text, section, leaf)),
     }
 }
 
-fn apply_appearance(path: &str, value: &toml::Value, config: &mut Config) -> Result<(), CoreError> {
-    match path.rsplit('.').next().unwrap_or(path) {
+fn apply_appearance(
+    toml_text: &str,
+    section: &str,
+    leaf: &str,
+    value: &toml::Value,
+    config: &mut Config,
+) -> Result<(), CoreError> {
+    match leaf {
         "theme" => {
             config.theme = match value.as_str() {
                 Some("system") => ThemeSetting::System,
                 Some("light") => ThemeSetting::Light,
                 Some("dark") => ThemeSetting::Dark,
-                _ => return Err(key_error(path)),
+                _ => return Err(key_error(toml_text, section, leaf)),
             };
             Ok(())
         }
         "font_size_pt" => {
-            let n = value.as_integer().ok_or_else(|| key_error(path))?;
+            let n = value
+                .as_integer()
+                .ok_or_else(|| key_error(toml_text, section, leaf))?;
             if n != 0 && !(9..=24).contains(&n) {
-                return Err(CoreError::schema(format!("`{path}` must be 0 or 9 to 24")));
+                return Err(schema_at_line(
+                    toml_text,
+                    Some(section),
+                    leaf,
+                    &format!("`{section}.{leaf}` must be 0 or 9 to 24"),
+                ));
             }
             config.font_size_pt = n as u8;
             Ok(())
         }
-        _ => Err(key_error(path)),
+        _ => Err(key_error(toml_text, section, leaf)),
     }
 }
 
@@ -671,26 +817,31 @@ pub fn place_candidate_window(
     work_area: RectPx,
     gap: i32,
 ) -> (i32, i32) {
-    let x = if size.w > work_area.right.saturating_sub(work_area.left) {
-        work_area.left
+    let w_left = i64::from(work_area.left);
+    let w_top = i64::from(work_area.top);
+    let w_right = i64::from(work_area.right);
+    let w_bottom = i64::from(work_area.bottom);
+    let s_w = i64::from(size.w);
+    let s_h = i64::from(size.h);
+    let g = i64::from(gap);
+
+    let x = if s_w > w_right - w_left {
+        w_left
     } else {
-        let max_x = work_area.right.saturating_sub(size.w);
-        caret.left.max(work_area.left).min(max_x)
+        let max_x = w_right - s_w;
+        i64::from(caret.left).max(w_left).min(max_x)
     };
-    let below = caret.bottom.saturating_add(gap);
-    let y = if below.saturating_add(size.h) <= work_area.bottom {
+    let below = i64::from(caret.bottom) + g;
+    let y = if below + s_h <= w_bottom {
         below
     } else {
-        let above = caret.top.saturating_sub(gap).saturating_sub(size.h);
-        if above >= work_area.top {
-            above
-        } else {
-            work_area.top
-        }
+        let above = i64::from(caret.top) - g - s_h;
+        if above >= w_top { above } else { w_top }
     };
     // A caret that sits wholly above the work area would otherwise leave the window above it. The
     // acceptance suite (core_policy c43_inside_work_area) requires y >= work.top whenever the window fits.
-    (x, y.max(work_area.top))
+    let clamp = |v: i64| v.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
+    (clamp(x), clamp(y.max(w_top)))
 }
 
 // ----------------------------------------------------------------------------- Shift tap (C-89)
@@ -742,7 +893,7 @@ impl ShiftTapDetector {
                 if e.vk != vk || e.down {
                     return false;
                 }
-                let within = e.time_ms >= went_down_at && e.time_ms - went_down_at <= TAP_MAX_MS;
+                let within = e.time_ms.wrapping_sub(went_down_at) <= TAP_MAX_MS;
                 let clean_up = !e.ctrl && !e.alt && !e.win && !e.mouse_button_down;
                 within && clean_up
             }
@@ -1004,5 +1155,21 @@ mod tests {
         );
         assert!((contrast_ratio(white, black) - ratio).abs() < 1e-6);
         assert!((contrast_ratio(white, white) - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn shift_tap_handles_u32_wraparound() {
+        let mut d = ShiftTapDetector::new();
+        assert!(!d.feed(&key(VK_LSHIFT, true, u32::MAX - 100)));
+        assert!(d.feed(&key(VK_LSHIFT, false, 150)));
+    }
+
+    #[test]
+    fn config_schema_error_includes_one_based_line_number() {
+        let err = Config::parse("schema = 1\n\n[candidates]\npage_size = 99\n").unwrap_err();
+        assert_eq!(err.code(), "E-14");
+        let msg = err.to_string();
+        assert!(msg.contains("line 4"), "expected line 4 in {msg}");
+        assert!(msg.contains("page_size"), "expected key name in {msg}");
     }
 }

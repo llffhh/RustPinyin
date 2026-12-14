@@ -37,10 +37,21 @@ pub struct Modifiers {
 }
 
 /// Maps one key event to the engine's key. `printable` is the character the active layout produces for
-/// the key with the current modifiers, if any. Ctrl and Alt combinations are never the IME's keys, so they
-/// map to `None` and reach the application.
+/// the key with the current modifiers, if any. Ctrl and Alt combinations are never the IME's keys—except
+/// Ctrl+Delete (C-15, forget highlighted learned candidate)—so they map to `None` and reach the application.
 pub fn key_event(vk: u16, mods: Modifiers, printable: Option<char>) -> Option<KeyEvent> {
-    if mods.ctrl || mods.alt {
+    if mods.alt {
+        return None;
+    }
+    if mods.ctrl {
+        if vk == VK_DELETE {
+            return Some(KeyEvent {
+                key: Key::Delete,
+                shift: mods.shift,
+                ctrl: true,
+                alt: false,
+            });
+        }
         return None;
     }
     let key = match vk {
@@ -186,6 +197,22 @@ mod tests {
         };
         assert!(key_event(0x41, ctrl, Some('a')).is_none());
         assert!(key_event(0x41, alt, Some('a')).is_none());
+        let forget =
+            key_event(VK_DELETE, ctrl, None).expect("Ctrl+Delete maps to Delete with ctrl");
+        assert_eq!(forget.key, Key::Delete);
+        assert!(forget.ctrl && !forget.alt);
+        assert!(
+            key_event(
+                VK_DELETE,
+                Modifiers {
+                    ctrl: true,
+                    alt: true,
+                    shift: false
+                },
+                None
+            )
+            .is_none()
+        );
     }
 
     #[test]

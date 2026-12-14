@@ -91,27 +91,27 @@ jobs:
       - name: Format and lint
         run: |
           cargo fmt --all --check
-          cargo clippy --workspace --all-targets -- -D warnings
+          cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Unit tests
-        run: cargo test --workspace --exclude rpy-acceptance --exclude rpy-smoke
+        run: cargo test --workspace --exclude rpy-acceptance --exclude rpy-smoke --locked
       - name: Build release binaries
-        run: cargo build --release --workspace
+        run: cargo build --release --workspace --locked
       - name: Build the system lexicon and converter from the vendored sources
         run: |
           mkdir -p target/rpy-data
-          cargo run --release -p rpy-dictc -- rime --dict data/sources/rime-luna-pinyin/luna_pinyin.dict.yaml --essay data/sources/rime-essay/essay.txt --out target/rpy-data/system.rpylex --source "rime-luna-pinyin@84685a7 + rime-essay@d95eeae"
-          cargo run --release -p rpy-dictc -- opencc --phrases data/sources/opencc/STPhrases.txt --chars data/sources/opencc/STCharacters.txt --out target/rpy-data/s2t.rpyconv --source "OpenCC@f850085"
+          cargo run --release --locked -p rpy-dictc -- rime --dict data/sources/rime-luna-pinyin/luna_pinyin.dict.yaml --essay data/sources/rime-essay/essay.txt --out target/rpy-data/system.rpylex --source "rime-luna-pinyin@84685a7 + rime-essay@d95eeae"
+          cargo run --release --locked -p rpy-dictc -- opencc --phrases data/sources/opencc/STPhrases.txt --chars data/sources/opencc/STCharacters.txt --out target/rpy-data/s2t.rpyconv --source "OpenCC@f850085"
       # The INV-11/INV-17 isolation tests run `cargo tree --target all --offline`, which needs every
       # locked crate for every target in the cache, not just the ones the Windows build downloaded.
       - name: Fetch all locked crates (all targets)
         run: cargo fetch --locked
       - name: Acceptance tests (debug)
-        run: cargo test -p rpy-acceptance
+        run: cargo test -p rpy-acceptance --locked
       - name: Acceptance tests (release, real data)
         env:
           RPY_SYSTEM_LEXICON: ${{ github.workspace }}/target/rpy-data/system.rpylex
           RPY_S2T_CONVERTER: ${{ github.workspace }}/target/rpy-data/s2t.rpyconv
-        run: cargo test -p rpy-acceptance --release
+        run: cargo test -p rpy-acceptance --release --locked
       # C-71, C-68 (fix_note.md §6 tests 1-2): the locked reload tests load a DLL built with the test-only
       # `test-seam` feature. It is built in its own target directory, so the release DLL above (tests 3-4, and the
       # one the installer job ships) never contains the seam. Test wiring only: no install, no registration,
@@ -119,13 +119,13 @@ jobs:
       - name: Candidate window after a DLL reload (C-71, C-68; seam DLL, test only)
         shell: pwsh
         run: |
-          cargo build -p rpy-tip --release --features test-seam --target-dir target/seam
+          cargo build -p rpy-tip --release --locked --features test-seam --target-dir target/seam
           if ($LASTEXITCODE -ne 0) { throw 'Could not build the seam DLL (rpy-tip --features test-seam).' }
           $env:RPY_SEAM_DLL = Join-Path $env:GITHUB_WORKSPACE 'target/seam/release/rpy_tip.dll'
-          cargo test -p rpy-acceptance --release --test tip_unload -- --ignored
+          cargo test -p rpy-acceptance --release --locked --test tip_unload -- --ignored
           if ($LASTEXITCODE -ne 0) { throw 'C-71/C-68: the candidate window does not survive a DLL reload, or DllCanUnloadNow is wrong.' }
       - name: Smoke tests compile (not run; they run on staging in Phase 4)
-        run: cargo test -p rpy-smoke --no-run
+        run: cargo test -p rpy-smoke --no-run --locked
 
   # design.md B.8 (revision 4): the MSI is built only here, never on a developer PC. WiX 7.0.1 is the dotnet tool
   # pinned in .config/dotnet-tools.json; installer/build-msi.ps1 runs it and writes the MSI and its SHA-256.
@@ -146,12 +146,12 @@ jobs:
             8.0.x
             10.0.x
       - name: Build release binaries
-        run: cargo build --release --workspace
+        run: cargo build --release --workspace --locked
       - name: Build the system lexicon and converter from the vendored sources
         run: |
           mkdir -p target/rpy-data
-          cargo run --release -p rpy-dictc -- rime --dict data/sources/rime-luna-pinyin/luna_pinyin.dict.yaml --essay data/sources/rime-essay/essay.txt --out target/rpy-data/system.rpylex --source "rime-luna-pinyin@84685a7 + rime-essay@d95eeae"
-          cargo run --release -p rpy-dictc -- opencc --phrases data/sources/opencc/STPhrases.txt --chars data/sources/opencc/STCharacters.txt --out target/rpy-data/s2t.rpyconv --source "OpenCC@f850085"
+          cargo run --release --locked -p rpy-dictc -- rime --dict data/sources/rime-luna-pinyin/luna_pinyin.dict.yaml --essay data/sources/rime-essay/essay.txt --out target/rpy-data/system.rpylex --source "rime-luna-pinyin@84685a7 + rime-essay@d95eeae"
+          cargo run --release --locked -p rpy-dictc -- opencc --phrases data/sources/opencc/STPhrases.txt --chars data/sources/opencc/STCharacters.txt --out target/rpy-data/s2t.rpyconv --source "OpenCC@f850085"
       - name: Build the MSI (WiX 7.0.1, dotnet tool)
         shell: pwsh
         run: ./installer/build-msi.ps1
@@ -164,7 +164,7 @@ jobs:
           $msis = @(Get-ChildItem -Path target/installer -Filter 'RustPinyin-*.msi')
           if ($msis.Count -ne 1) { throw "Expected one RustPinyin-*.msi in target/installer, found $($msis.Count)." }
           $env:RPY_SMOKE_MSI = $msis[0].FullName
-          cargo test -p rpy-acceptance --test install_acl -- --ignored
+          cargo test -p rpy-acceptance --locked --test install_acl -- --ignored
           if ($LASTEXITCODE -ne 0) { throw 'C-85: the built MSI does not grant BUILTIN\Users read and execute on the install folder.' }
       # Unsigned unless the signing secret is configured (C-88); the release step attaches the same files.
       - name: Upload the MSI
@@ -187,7 +187,7 @@ jobs:
       # INV-17: the engine, the dictionary (all features) and the portable parts of core build and test on Linux.
       - name: Portable crates build and test
         run: |
-          cargo test -p rpy-engine -p rpy-dict --all-features -p rpy-core
+          cargo test -p rpy-engine -p rpy-dict --all-features -p rpy-core --locked
       - name: The engine has no Windows dependency
         run: |
           ! cargo tree -p rpy-engine -i windows --edges normal 2>/dev/null | grep -q "^windows"

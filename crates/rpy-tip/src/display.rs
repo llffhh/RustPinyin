@@ -4,7 +4,7 @@
 
 use std::cell::{Cell, RefCell};
 
-use windows::Win32::Foundation::E_POINTER;
+use windows::Win32::Foundation::{E_POINTER, S_FALSE};
 use windows::Win32::UI::TextServices::{
     IEnumTfDisplayAttributeInfo, IEnumTfDisplayAttributeInfo_Impl, ITfDisplayAttributeInfo,
     ITfDisplayAttributeInfo_Impl, TF_ATTR_INPUT, TF_DISPLAYATTRIBUTE, TF_LS_DOT,
@@ -124,10 +124,16 @@ impl IEnumTfDisplayAttributeInfo_Impl for Enumerator_Impl {
         pcfetched: *mut u32,
     ) -> Result<()> {
         com_guard(|| {
+            if ulcount > 0 && rginfo.is_null() {
+                return Err(windows::core::Error::from(E_POINTER));
+            }
+            if ulcount > 1 && pcfetched.is_null() {
+                return Err(windows::core::Error::from(E_POINTER));
+            }
             let mut fetched = 0u32;
-            if !rginfo.is_null() && ulcount >= 1 && self.next.get() == 0 {
+            if ulcount >= 1 && self.next.get() == 0 {
                 let info: ITfDisplayAttributeInfo = Info::new().into();
-                // SAFETY: TSF provides room for `ulcount` (at least one) interface pointers at `rginfo`.
+                // SAFETY: `rginfo` is non-null and TSF provides room for `ulcount` (>= 1) interface pointers.
                 unsafe { *rginfo = Some(info) };
                 self.next.set(1);
                 fetched = 1;
@@ -136,7 +142,11 @@ impl IEnumTfDisplayAttributeInfo_Impl for Enumerator_Impl {
                 // SAFETY: TSF passes a valid out pointer for the count.
                 unsafe { *pcfetched = fetched };
             }
-            Ok(())
+            if fetched < ulcount {
+                Err(windows::core::Error::from(S_FALSE))
+            } else {
+                Ok(())
+            }
         })
     }
 

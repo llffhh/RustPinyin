@@ -7,8 +7,10 @@
 use std::collections::VecDeque;
 use std::fmt;
 use std::fs::File;
-use std::io::{Read, Write};
 use std::time::{Duration, Instant};
+
+#[cfg(not(windows))]
+use std::io::{Read, Write};
 
 use serde::{Deserialize, Serialize};
 
@@ -214,10 +216,12 @@ pub fn default_pipe_name() -> String {
 pub struct Client {
     file: File,
     pending: VecDeque<Response>,
+    read_buf: Vec<u8>,
+    broken: bool,
 }
 
 /// The `\\.\pipe\` path of a pipe name (accepts a full path or a bare name).
-fn pipe_path(name: &str) -> String {
+pub fn pipe_path(name: &str) -> String {
     if name.to_ascii_lowercase().starts_with(r"\\.\pipe\") {
         name.to_string()
     } else {
@@ -250,14 +254,30 @@ impl Client {
 
     /// Sends one request and waits up to `timeout_ms` for its reply (E-16 on timeout).
     pub fn request(&mut self, req: &Request, timeout_ms: u32) -> Result<Response, IpcError> {
+        if self.broken {
+            return Err(unavailable("pipe connection is broken after prior error"));
+        }
         let frame = encode_frame(req)?;
-        self.file
-            .write_all(&frame)
-            .map_err(|e| unavailable(format!("pipe write failed: {e}")))?;
         let deadline = Instant::now() + Duration::from_millis(u64::from(timeout_ms));
+        if let Err(e) = write_all_deadline(&mut self.file, &frame, deadline) {
+            self.broken = true;
+            return Err(e);
+        }
         loop {
-            let frame = read_frame(&mut self.file, Some(deadline))?;
-            let resp: Response = decode_frame(&frame)?;
+            let frame = match read_frame_buffered(&mut self.file, &mut self.read_buf, deadline) {
+                Ok(f) => f,
+                Err(e) => {
+                    self.broken = true;
+                    return Err(e);
+                }
+            };
+            let resp: Response = match decode_frame(&frame) {
+                Ok(r) => r,
+                Err(e) => {
+                    self.broken = true;
+                    return Err(e);
+                }
+            };
             if let Response::UserLayerChanged { .. } = resp {
                 self.pending.push_back(resp);
                 continue;
@@ -271,12 +291,53 @@ impl Client {
         if let Some(r) = self.pending.pop_front() {
             return Some(r);
         }
-        match available(&self.file) {
-            Ok(n) if n >= 4 => {}
-            _ => return None,
+        if self.broken {
+            return None;
         }
-        let frame = read_frame(&mut self.file, None).ok()?;
-        decode_frame::<Response>(&frame).ok()
+        // Drain only bytes already buffered by the kernel pipe, never blocking.
+        if let Ok(avail) = available(&self.file)
+            && avail > 0
+        {
+            let cap = (MAX_BODY_BYTES + 4).saturating_sub(self.read_buf.len());
+            let to_read = (avail as usize).min(cap);
+            if to_read > 0 {
+                let start = self.read_buf.len();
+                self.read_buf.resize(start + to_read, 0);
+                let deadline = Instant::now() + Duration::from_millis(5);
+                match read_exact_deadline(&mut self.file, &mut self.read_buf[start..], deadline) {
+                    Ok(()) => {}
+                    Err(_) => {
+                        self.read_buf.truncate(start);
+                        self.broken = true;
+                        return None;
+                    }
+                }
+            }
+        }
+        if self.read_buf.len() < 4 {
+            return None;
+        }
+        let len = u32::from_le_bytes([
+            self.read_buf[0],
+            self.read_buf[1],
+            self.read_buf[2],
+            self.read_buf[3],
+        ]) as usize;
+        if len > MAX_BODY_BYTES {
+            self.broken = true;
+            return None;
+        }
+        if self.read_buf.len() < 4 + len {
+            return None;
+        }
+        let frame: Vec<u8> = self.read_buf.drain(..4 + len).collect();
+        match decode_frame::<Response>(&frame) {
+            Ok(r) => Some(r),
+            Err(_) => {
+                self.broken = true;
+                None
+            }
+        }
     }
 }
 
@@ -301,35 +362,190 @@ fn available(_file: &File) -> std::io::Result<u32> {
     Ok(0)
 }
 
-/// Reads one complete frame, waiting for its header until `deadline` (no wait when `None`).
-fn read_frame(file: &mut File, deadline: Option<Instant>) -> Result<Vec<u8>, IpcError> {
-    loop {
-        let n = available(file).map_err(|e| unavailable(format!("pipe failed: {e}")))?;
-        if n >= 4 {
-            break;
-        }
-        match deadline {
-            Some(d) if Instant::now() < d => std::thread::sleep(Duration::from_millis(1)),
-            Some(_) => return Err(unavailable("request timed out")),
-            None => return Err(unavailable("no frame waiting")),
+#[cfg(windows)]
+struct EventGuard(windows::Win32::Foundation::HANDLE);
+
+#[cfg(windows)]
+impl Drop for EventGuard {
+    fn drop(&mut self) {
+        // SAFETY: `self.0` was created by `CreateEventW` and is closed once here.
+        unsafe {
+            let _ = windows::Win32::Foundation::CloseHandle(self.0);
         }
     }
-    let mut len_bytes = [0u8; 4];
-    file.read_exact(&mut len_bytes)
-        .map_err(|e| unavailable(format!("pipe read failed: {e}")))?;
-    let len = u32::from_le_bytes(len_bytes) as usize;
+}
+
+#[cfg(windows)]
+fn wait_overlapped(
+    handle: windows::Win32::Foundation::HANDLE,
+    ov: &mut windows::Win32::System::IO::OVERLAPPED,
+    event: windows::Win32::Foundation::HANDLE,
+    deadline: Instant,
+    label: &str,
+) -> Result<u32, IpcError> {
+    use windows::Win32::Foundation::WAIT_OBJECT_0;
+    use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult};
+    use windows::Win32::System::Threading::WaitForSingleObject;
+
+    let left = deadline.saturating_duration_since(Instant::now());
+    let ms = u32::try_from(left.as_millis()).unwrap_or(u32::MAX);
+    // SAFETY: `event` is a valid manual-reset event handle; `ov` remains pinned on stack until completion/cancel.
+    let wait = unsafe { WaitForSingleObject(event, ms) };
+    if wait != WAIT_OBJECT_0 {
+        // Cancel the pending I/O and wait for cancellation to complete before returning so `ov` and the buffer
+        // are never accessed by the kernel after this stack frame returns.
+        // SAFETY: `handle` and `ov` are valid for the duration of `CancelIoEx` and `GetOverlappedResult`.
+        unsafe {
+            let _ = CancelIoEx(handle, Some(ov as *const _));
+            let mut ignored = 0u32;
+            let _ = GetOverlappedResult(handle, ov, &mut ignored, true);
+        }
+        return Err(unavailable(format!("{label} timed out")));
+    }
+    let mut transferred = 0u32;
+    // SAFETY: the event is signaled, so the overlapped operation has completed.
+    unsafe { GetOverlappedResult(handle, ov, &mut transferred, false) }
+        .map_err(|e| unavailable(format!("{label} failed: {e}")))?;
+    Ok(transferred)
+}
+
+#[cfg(windows)]
+fn write_all_deadline(file: &mut File, mut buf: &[u8], deadline: Instant) -> Result<(), IpcError> {
+    use std::os::windows::io::AsRawHandle;
+
+    use windows::Win32::Foundation::{ERROR_IO_PENDING, HANDLE};
+    use windows::Win32::Storage::FileSystem::WriteFile;
+    use windows::Win32::System::IO::OVERLAPPED;
+    use windows::Win32::System::Threading::{CreateEventW, ResetEvent};
+    use windows::core::HRESULT;
+
+    let handle = HANDLE(file.as_raw_handle());
+    // SAFETY: creates a manual-reset, initially unsignaled anonymous event.
+    let event = EventGuard(
+        unsafe { CreateEventW(None, true, false, None) }
+            .map_err(|e| unavailable(format!("CreateEventW failed: {e}")))?,
+    );
+    while !buf.is_empty() {
+        if Instant::now() >= deadline {
+            return Err(unavailable("pipe write timed out"));
+        }
+        // SAFETY: reset manual-reset event before starting a new overlapped WriteFile.
+        unsafe {
+            let _ = ResetEvent(event.0);
+        }
+        let mut ov = OVERLAPPED {
+            hEvent: event.0,
+            ..Default::default()
+        };
+        let mut written = 0u32;
+        // SAFETY: `handle` is an overlapped pipe handle; `buf` and `ov` stay alive until completion/cancel.
+        let res = unsafe { WriteFile(handle, Some(buf), Some(&mut written), Some(&mut ov)) };
+        let n = match res {
+            Ok(()) => written as usize,
+            Err(e) if e.code() == HRESULT::from(ERROR_IO_PENDING) => {
+                wait_overlapped(handle, &mut ov, event.0, deadline, "pipe write")? as usize
+            }
+            Err(e) => return Err(unavailable(format!("pipe write failed: {e}"))),
+        };
+        if n == 0 {
+            return Err(unavailable("pipe write returned 0 bytes"));
+        }
+        buf = &buf[n..];
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn write_all_deadline(file: &mut File, buf: &[u8], _deadline: Instant) -> Result<(), IpcError> {
+    file.write_all(buf)
+        .map_err(|e| unavailable(format!("pipe write failed: {e}")))
+}
+
+#[cfg(windows)]
+fn read_exact_deadline(
+    file: &mut File,
+    mut buf: &mut [u8],
+    deadline: Instant,
+) -> Result<(), IpcError> {
+    use std::os::windows::io::AsRawHandle;
+
+    use windows::Win32::Foundation::{ERROR_IO_PENDING, HANDLE};
+    use windows::Win32::Storage::FileSystem::ReadFile;
+    use windows::Win32::System::IO::OVERLAPPED;
+    use windows::Win32::System::Threading::{CreateEventW, ResetEvent};
+    use windows::core::HRESULT;
+
+    let handle = HANDLE(file.as_raw_handle());
+    // SAFETY: creates a manual-reset, initially unsignaled anonymous event.
+    let event = EventGuard(
+        unsafe { CreateEventW(None, true, false, None) }
+            .map_err(|e| unavailable(format!("CreateEventW failed: {e}")))?,
+    );
+    while !buf.is_empty() {
+        if Instant::now() >= deadline {
+            return Err(unavailable("request timed out"));
+        }
+        // SAFETY: reset manual-reset event before starting a new overlapped ReadFile.
+        unsafe {
+            let _ = ResetEvent(event.0);
+        }
+        let mut ov = OVERLAPPED {
+            hEvent: event.0,
+            ..Default::default()
+        };
+        let mut read = 0u32;
+        // SAFETY: `handle` is an overlapped pipe handle; `buf` and `ov` stay alive until completion/cancel.
+        let res = unsafe { ReadFile(handle, Some(buf), Some(&mut read), Some(&mut ov)) };
+        let n = match res {
+            Ok(()) => read as usize,
+            Err(e) if e.code() == HRESULT::from(ERROR_IO_PENDING) => {
+                wait_overlapped(handle, &mut ov, event.0, deadline, "pipe read")? as usize
+            }
+            Err(e) => return Err(unavailable(format!("pipe read failed: {e}"))),
+        };
+        if n == 0 {
+            return Err(unavailable("pipe closed"));
+        }
+        buf = &mut buf[n..];
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn read_exact_deadline(
+    file: &mut File,
+    buf: &mut [u8],
+    _deadline: Instant,
+) -> Result<(), IpcError> {
+    file.read_exact(buf)
+        .map_err(|e| unavailable(format!("pipe read failed: {e}")))
+}
+
+/// Reads one complete frame using any already-buffered bytes plus overlapped reads up to `deadline`.
+fn read_frame_buffered(
+    file: &mut File,
+    read_buf: &mut Vec<u8>,
+    deadline: Instant,
+) -> Result<Vec<u8>, IpcError> {
+    if read_buf.len() < 4 {
+        let have = read_buf.len();
+        read_buf.resize(4, 0);
+        read_exact_deadline(file, &mut read_buf[have..4], deadline)?;
+    }
+    let len = u32::from_le_bytes([read_buf[0], read_buf[1], read_buf[2], read_buf[3]]) as usize;
     if len > MAX_BODY_BYTES {
         return Err(IpcError::new(
             IpcErrorKind::FrameInvalid,
             "frame body is larger than 1 MiB",
         ));
     }
-    let mut frame = Vec::with_capacity(4 + len);
-    frame.extend_from_slice(&len_bytes);
-    frame.resize(4 + len, 0);
-    file.read_exact(&mut frame[4..])
-        .map_err(|e| unavailable(format!("pipe read failed: {e}")))?;
-    Ok(frame)
+    let total = 4 + len;
+    if read_buf.len() < total {
+        let have = read_buf.len();
+        read_buf.resize(total, 0);
+        read_exact_deadline(file, &mut read_buf[have..total], deadline)?;
+    }
+    Ok(read_buf.drain(..total).collect())
 }
 
 #[cfg(windows)]
@@ -342,6 +558,7 @@ fn connect_windows(
     use std::os::windows::io::AsRawHandle;
 
     use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::Storage::FileSystem::{FILE_FLAG_OVERLAPPED, SECURITY_IDENTIFICATION};
 
     use crate::win;
 
@@ -350,11 +567,12 @@ fn connect_windows(
     let file = loop {
         // TB-2 and C-50: SECURITY_IDENTIFICATION lets the server identify this client but not impersonate it. The
         // server identity check runs only after the open, so a squatting server must not get an impersonation
-        // token from it. The real broker never impersonates, so this changes nothing for it.
+        // token from it.
         match std::fs::OpenOptions::new()
             .read(true)
             .write(true)
-            .security_qos_flags(windows::Win32::Storage::FileSystem::SECURITY_IDENTIFICATION.0)
+            .custom_flags(FILE_FLAG_OVERLAPPED.0)
+            .security_qos_flags(SECURITY_IDENTIFICATION.0)
             .open(&path)
         {
             Ok(f) => break f,
@@ -367,12 +585,15 @@ fn connect_windows(
                 let wide: Vec<u16> = path.encode_utf16().chain(std::iter::once(0)).collect();
                 let ms = u32::try_from(left.as_millis()).unwrap_or(u32::MAX);
                 // SAFETY: `wide` is a NUL-terminated wide string that lives for the call.
-                let _ = unsafe {
+                let waited = unsafe {
                     windows::Win32::System::Pipes::WaitNamedPipeW(
                         windows::core::PCWSTR(wide.as_ptr()),
                         ms.min(250),
                     )
                 };
+                if !waited.as_bool() {
+                    std::thread::sleep(Duration::from_millis(10).min(left));
+                }
             }
             Err(e) => return Err(unavailable(format!("no broker pipe: {e}"))),
         }
@@ -393,6 +614,8 @@ fn connect_windows(
     let mut client = Client {
         file,
         pending: VecDeque::new(),
+        read_buf: Vec::new(),
+        broken: false,
     };
     let left = deadline.saturating_duration_since(Instant::now());
     let budget = u32::try_from(left.as_millis()).unwrap_or(u32::MAX).max(1);

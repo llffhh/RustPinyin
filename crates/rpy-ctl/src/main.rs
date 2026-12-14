@@ -24,6 +24,7 @@ pub enum Command {
     CheckConfig,
     Enable,
     DeleteMyData,
+    Shutdown,
 }
 
 /// A usage error: the message is printed, and the process exits 2.
@@ -102,6 +103,10 @@ pub fn parse(args: &[String]) -> Result<(Command, bool), UsageError> {
         "delete-my-data" => {
             no_extra(true)?;
             Command::DeleteMyData
+        }
+        "shutdown" => {
+            no_extra(false)?;
+            Command::Shutdown
         }
         other => return Err(UsageError(format!("unknown command {other:?}"))),
     };
@@ -316,7 +321,24 @@ fn run(command: Command) -> ExitCode {
             false => fail("E-29"),
         },
         Command::DeleteMyData => delete_my_data(&pipe),
+        Command::Shutdown => shutdown_broker(&pipe),
     }
+}
+
+/// Sends `Request::Shutdown` to the running broker (if any) and waits up to 5 s for it to exit (C-87, F-18).
+fn shutdown_broker(pipe: &str) -> ExitCode {
+    if let Ok(mut client) = Client::connect(pipe, ClientKind::Ctl, 1_000).map(|(c, _)| c) {
+        let _ = client.request(&Request::Shutdown, 2_000);
+        drop(client);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            if Client::connect(pipe, ClientKind::Ctl, 200).is_err() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+    ExitCode::SUCCESS
 }
 
 /// C-82: `InstallLayoutOrTip("0804:{CLSID}{PROFILE}", 0)` for the current user. The function lives in
@@ -386,32 +408,55 @@ fn braced(g: &windows::core::GUID) -> String {
     )
 }
 
-/// C-83: asks the broker to shut down, waits up to five seconds for it to exit, then removes the per-user
-/// folder. Prints what it removed.
+/// C-83: asks the broker to shut down, waits up to five seconds for it to exit and release file handles,
+/// then removes the per-user folder. Prints what it removed.
 fn delete_my_data(pipe: &str) -> ExitCode {
     if let Ok(mut client) = Client::connect(pipe, ClientKind::Ctl, 1_000).map(|(c, _)| c) {
         let _ = client.request(&Request::Shutdown, 2_000);
+        drop(client);
         let deadline = Instant::now() + Duration::from_secs(5);
         while Instant::now() < deadline {
             if Client::connect(pipe, ClientKind::Ctl, 200).is_err() {
                 break;
             }
-            std::thread::sleep(Duration::from_millis(200));
+            std::thread::sleep(Duration::from_millis(100));
         }
     }
     let Some(root) = user_root() else {
         return fail("E-06");
     };
-    if !root.exists() {
-        println!("nothing to remove at {}", root.display());
-        return ExitCode::SUCCESS;
-    }
-    match std::fs::remove_dir_all(&root) {
-        Ok(()) => {
-            println!("removed {}", root.display());
-            ExitCode::SUCCESS
+    let meta = match std::fs::symlink_metadata(&root) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            println!("nothing to remove at {}", root.display());
+            return ExitCode::SUCCESS;
         }
-        Err(_) => fail("E-06"),
+        Err(_) => return fail("E-06"),
+    };
+    let remove_once = || {
+        if meta.file_type().is_symlink() {
+            std::fs::remove_dir(&root).or_else(|_| std::fs::remove_file(&root))
+        } else {
+            std::fs::remove_dir_all(&root)
+        }
+    };
+    // Retry briefly for ERROR_SHARING_VIOLATION (32) / PermissionDenied while the broker closes SQLite/log handles.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        match remove_once() {
+            Ok(()) => {
+                println!("removed {}", root.display());
+                return ExitCode::SUCCESS;
+            }
+            Err(e)
+                if Instant::now() < deadline
+                    && (e.raw_os_error() == Some(32)
+                        || e.kind() == std::io::ErrorKind::PermissionDenied) =>
+            {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            Err(_) => return fail("E-06"),
+        }
     }
 }
 

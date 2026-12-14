@@ -89,6 +89,7 @@ fn list_backups(dir: &Path) -> Vec<(u64, PathBuf)> {
     let mut out: Vec<(u64, PathBuf)> = match std::fs::read_dir(dir.join("backup")) {
         Ok(rd) => rd
             .flatten()
+            .filter(|e| e.file_type().map(|t| t.is_file()).unwrap_or(false))
             .filter_map(|e| {
                 let name = e.file_name().to_string_lossy().into_owned();
                 parse_backup_time(&name).map(|t| (t, e.path()))
@@ -129,18 +130,54 @@ enum OpenFailure {
     Io(DictError),
 }
 
-/// Opens an existing store file or creates a fresh one. Never modifies a file that is too new.
-fn open_file(db: &Path) -> Result<Connection, OpenFailure> {
-    let conn = Connection::open(db).map_err(|_| OpenFailure::Corrupt)?;
+/// Maps a rusqlite error during open/check to `Corrupt` only for actual corruption codes, keeping busy,
+/// lock, and permission errors as `Io` so a valid database is never moved to `corrupt/` (F-26).
+fn classify_open_error(e: rusqlite::Error) -> OpenFailure {
+    use rusqlite::ErrorCode;
+    match &e {
+        rusqlite::Error::SqliteFailure(err, _)
+            if matches!(
+                err.code,
+                ErrorCode::NotADatabase | ErrorCode::DatabaseCorrupt
+            ) =>
+        {
+            OpenFailure::Corrupt
+        }
+        _ => OpenFailure::Io(sql_error(e)),
+    }
+}
+
+/// Validates a backup file read-only without modifying it (F-17).
+fn validate_backup(path: &Path) -> Result<(), OpenFailure> {
+    let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(classify_open_error)?;
     let version: i64 = conn
         .pragma_query_value(None, "user_version", |r| r.get(0))
-        .map_err(|_| OpenFailure::Corrupt)?;
+        .map_err(classify_open_error)?;
     if version > SCHEMA_VERSION {
         return Err(OpenFailure::TooNew);
     }
     let check: String = conn
         .query_row("PRAGMA quick_check", [], |r| r.get(0))
-        .map_err(|_| OpenFailure::Corrupt)?;
+        .map_err(classify_open_error)?;
+    if check != "ok" {
+        return Err(OpenFailure::Corrupt);
+    }
+    Ok(())
+}
+
+/// Opens an existing store file or creates a fresh one. Never modifies a file that is too new.
+fn open_file(db: &Path) -> Result<Connection, OpenFailure> {
+    let conn = Connection::open(db).map_err(classify_open_error)?;
+    let version: i64 = conn
+        .pragma_query_value(None, "user_version", |r| r.get(0))
+        .map_err(classify_open_error)?;
+    if version > SCHEMA_VERSION {
+        return Err(OpenFailure::TooNew);
+    }
+    let check: String = conn
+        .query_row("PRAGMA quick_check", [], |r| r.get(0))
+        .map_err(classify_open_error)?;
     if check != "ok" {
         return Err(OpenFailure::Corrupt);
     }
@@ -243,18 +280,16 @@ impl UserStore {
             Err(OpenFailure::Corrupt) => {
                 let stamp = now_stamp();
                 move_store_files(dir, &dir.join("corrupt"), stamp)?;
-                let newest = list_backups(dir).into_iter().next();
-                match newest {
-                    Some((time, path)) => {
-                        std::fs::copy(&path, &db).map_err(io_error)?;
-                        let conn = open_file(&db).map_err(|f| match f {
-                            OpenFailure::Io(e) => e,
-                            _ => DictError::new(
-                                DictErrorKind::UserStoreCorrupt,
-                                "backup is unreadable",
-                            ),
-                        })?;
-                        Ok((
+                // Try backups newest-to-oldest, falling through any corrupt backup (F-26).
+                for (time, path) in list_backups(dir) {
+                    if validate_backup(&path).is_err() {
+                        continue;
+                    }
+                    if std::fs::copy(&path, &db).is_err() {
+                        continue;
+                    }
+                    if let Ok(conn) = open_file(&db) {
+                        return Ok((
                             UserStore {
                                 dir: dir.to_path_buf(),
                                 conn,
@@ -262,25 +297,24 @@ impl UserStore {
                             OpenReport {
                                 recovered: Some(Recovery::FromBackup { backup_time: time }),
                             },
-                        ))
+                        ));
                     }
-                    None => {
-                        let conn = Connection::open(&db).map_err(sql_error)?;
-                        init_schema(&conn)?;
-                        let _: String = conn
-                            .query_row("PRAGMA journal_mode=WAL", [], |r| r.get(0))
-                            .map_err(sql_error)?;
-                        Ok((
-                            UserStore {
-                                dir: dir.to_path_buf(),
-                                conn,
-                            },
-                            OpenReport {
-                                recovered: Some(Recovery::Empty),
-                            },
-                        ))
-                    }
+                    let _ = std::fs::remove_file(&db);
                 }
+                let conn = Connection::open(&db).map_err(sql_error)?;
+                init_schema(&conn)?;
+                let _: String = conn
+                    .query_row("PRAGMA journal_mode=WAL", [], |r| r.get(0))
+                    .map_err(sql_error)?;
+                Ok((
+                    UserStore {
+                        dir: dir.to_path_buf(),
+                        conn,
+                    },
+                    OpenReport {
+                        recovered: Some(Recovery::Empty),
+                    },
+                ))
             }
         }
     }
@@ -301,7 +335,10 @@ impl UserStore {
             .map_err(sql_error)?;
         match existing {
             Some((count, last)) => {
-                let count = (count + 1).min(i64::from(u32::MAX));
+                let count = count
+                    .clamp(0, i64::from(u32::MAX))
+                    .saturating_add(1)
+                    .min(i64::from(u32::MAX));
                 tx.execute(
                     "UPDATE entries SET count = ?3, last_used = ?4 WHERE text = ?1 AND syllables = ?2",
                     params![rec.text, key, count, last.max(now_i)],
@@ -370,7 +407,11 @@ impl UserStore {
             out.push(UserEntry {
                 text,
                 syllables,
-                count: u32::try_from(count).unwrap_or(u32::MAX),
+                count: if count < 0 {
+                    0
+                } else {
+                    u32::try_from(count).unwrap_or(u32::MAX)
+                },
                 last_used: u64::try_from(last).unwrap_or(0),
             });
         }
@@ -494,20 +535,27 @@ impl UserStore {
         let dir = self.dir.join("backup");
         std::fs::create_dir_all(&dir).map_err(io_error)?;
         let target = dir.join(backup_name(now));
-        if target.exists() {
-            std::fs::remove_file(&target).map_err(io_error)?;
+        let tmp = dir.join(format!("userdict-{now:020}.{}.tmp", std::process::id()));
+        if tmp.exists() {
+            let _ = std::fs::remove_file(&tmp);
         }
-        let target_text = target.to_string_lossy().into_owned();
-        self.conn
-            .execute("VACUUM INTO ?1", [target_text.as_str()])
-            .map_err(sql_error)?;
+        let tmp_text = tmp.to_string_lossy().into_owned();
+        if let Err(e) = self.conn.execute("VACUUM INTO ?1", [tmp_text.as_str()]) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(sql_error(e));
+        }
+        if let Err(e) = std::fs::rename(&tmp, &target) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(io_error(e));
+        }
         for (_, old) in list_backups(&self.dir).into_iter().skip(BACKUPS_KEPT) {
             std::fs::remove_file(old).map_err(io_error)?;
         }
         Ok(())
     }
 
-    /// C-33: moves the current store to `replaced/`, restores the newest backup, and returns its time.
+    /// C-33: validates the newest backup before touching the live connection, moves the current store to
+    /// `replaced/`, restores the backup, and returns its time (F-17).
     pub fn restore_latest_backup(&mut self, now: u64) -> Result<u64, DictError> {
         let Some((time, backup)) = list_backups(&self.dir).into_iter().next() else {
             return Err(DictError::new(
@@ -515,12 +563,32 @@ impl UserStore {
                 "no backup to restore",
             ));
         };
-        let placeholder = Connection::open_in_memory().map_err(sql_error)?;
+        // Validate the backup BEFORE closing `self.conn` or moving the live store (F-17).
+        validate_backup(&backup).map_err(|_| {
+            DictError::new(DictErrorKind::UserStoreIo, "restored backup is unreadable")
+        })?;
+        let db = self.dir.join(DB_NAME);
+        let staged = self
+            .dir
+            .join(format!("{DB_NAME}.restore-{}.tmp", std::process::id()));
+        std::fs::copy(&backup, &staged).map_err(io_error)?;
+        let placeholder = Connection::open_in_memory().map_err(|e| {
+            let _ = std::fs::remove_file(&staged);
+            sql_error(e)
+        })?;
         let old = std::mem::replace(&mut self.conn, placeholder);
         drop(old);
-        let db = self.dir.join(DB_NAME);
-        move_store_files(&self.dir, &self.dir.join("replaced"), now)?;
-        std::fs::copy(&backup, &db).map_err(io_error)?;
+        if let Err(e) = move_store_files(&self.dir, &self.dir.join("replaced"), now) {
+            let _ = std::fs::remove_file(&staged);
+            if let Ok(reopened) = open_file(&db) {
+                self.conn = reopened;
+            }
+            return Err(e);
+        }
+        if let Err(e) = std::fs::rename(&staged, &db) {
+            let _ = std::fs::remove_file(&staged);
+            return Err(io_error(e));
+        }
         self.conn = match open_file(&db) {
             Ok(conn) => conn,
             Err(OpenFailure::Io(e)) => return Err(e),

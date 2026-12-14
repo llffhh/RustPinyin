@@ -15,8 +15,8 @@ use rpy_core::{
     Theme, ThemeSetting, host_policy, style,
 };
 use rpy_engine::{
-    CompositionView, Engine, InputMode, Key, KeyEvent, KeyOutcome, LexiconSet, LexiconSource,
-    Script, ScriptConverter, Syllable,
+    CompositionView, Engine, InputMode, Key, KeyEvent, LexiconSet, LexiconSource, Script,
+    ScriptConverter, Syllable,
 };
 use windows::Win32::Foundation::{E_FAIL, E_INVALIDARG, LPARAM, WPARAM};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
@@ -30,12 +30,14 @@ use windows::Win32::UI::TextServices::{
     GUID_COMPARTMENT_KEYBOARD_OPENCLOSE, GUID_PROP_ATTRIBUTE, IEnumTfDisplayAttributeInfo,
     ITfCandidateListUIElement, ITfCategoryMgr, ITfCompartmentEventSink,
     ITfCompartmentEventSink_Impl, ITfComposition, ITfCompositionSink, ITfCompositionSink_Impl,
-    ITfContext, ITfContextComposition, ITfDisplayAttributeInfo, ITfDisplayAttributeProvider,
-    ITfDisplayAttributeProvider_Impl, ITfDocumentMgr, ITfKeyEventSink, ITfKeyEventSink_Impl,
-    ITfKeystrokeMgr, ITfRange, ITfSource, ITfTextInputProcessor, ITfTextInputProcessor_Impl,
-    ITfTextInputProcessorEx, ITfTextInputProcessorEx_Impl, ITfThreadMgr, ITfThreadMgrEventSink,
-    ITfThreadMgrEventSink_Impl, ITfThreadMgrEx, ITfUIElement, ITfUIElementMgr, TF_MOD_CONTROL,
-    TF_MOD_SHIFT, TF_PRESERVEDKEY, TF_SD_READONLY, TF_TMAE_SECUREMODE,
+    ITfContext, ITfContextComposition, ITfContextView, ITfDisplayAttributeInfo,
+    ITfDisplayAttributeProvider, ITfDisplayAttributeProvider_Impl, ITfDocumentMgr, ITfEditRecord,
+    ITfKeyEventSink, ITfKeyEventSink_Impl, ITfKeystrokeMgr, ITfRange, ITfSource, ITfTextEditSink,
+    ITfTextEditSink_Impl, ITfTextInputProcessor, ITfTextInputProcessor_Impl,
+    ITfTextInputProcessorEx, ITfTextInputProcessorEx_Impl, ITfTextLayoutSink,
+    ITfTextLayoutSink_Impl, ITfThreadMgr, ITfThreadMgrEventSink, ITfThreadMgrEventSink_Impl,
+    ITfThreadMgrEx, ITfUIElement, ITfUIElementMgr, TF_MOD_CONTROL, TF_MOD_SHIFT, TF_PRESERVEDKEY,
+    TF_SD_READONLY, TF_TMAE_SECUREMODE, TfLayoutCode,
 };
 use windows::core::{BOOL, Error, GUID, HSTRING, Interface, Ref, Result, implement};
 
@@ -62,9 +64,12 @@ const VK_F: u32 = 0x46;
 const KEY_DOWN_REPEAT_BIT: isize = 1 << 30;
 
 /// The state one activation shares between the text service object and its sinks.
+/// `window` lives in its own `RefCell` so Win32/UIA calls inside `CandidateWindow` never hold
+/// `state.borrow_mut()` across potential synchronous re-entrancy (F-02).
 pub struct Core {
     pub poisoned: Cell<bool>,
     pub state: RefCell<Session>,
+    pub window: RefCell<CandidateWindow>,
 }
 
 /// Everything one activation holds. Nothing here is touched while a host edit session is running unless the
@@ -75,6 +80,7 @@ pub struct Session {
     key_sink: Option<ITfKeystrokeMgr>,
     key_advised: bool,
     thread_cookie: Option<(ITfSource, u32)>,
+    context_cookies: Vec<(ITfSource, u32)>,
     preserved: bool,
     comp_sink: Option<ITfCompositionSink>,
     /// C-64: the OPENCLOSE and INPUTMODE_CONVERSION compartments, advised in `activate`.
@@ -90,6 +96,7 @@ pub struct Session {
     ctx: Option<ITfContext>,
     engine: Option<Engine>,
     config: Config,
+    cached_style: Option<Style>,
     policy: HostPolicy,
     policy_stale: bool,
     /// C-64: the OPENCLOSE compartment. A closed IME eats no keys.
@@ -99,7 +106,6 @@ pub struct Session {
     system: Option<Arc<dyn LexiconSource>>,
     converter: Option<Arc<dyn ScriptConverter>>,
     user_layer: Option<Arc<dyn LexiconSource>>,
-    window: CandidateWindow,
     broker: BrokerLink,
     shift: ShiftTapDetector,
     last_good: Option<RectPx>,
@@ -115,6 +121,7 @@ impl Session {
             key_sink: None,
             key_advised: false,
             thread_cookie: None,
+            context_cookies: Vec::new(),
             preserved: false,
             comp_sink: None,
             compartments: None,
@@ -126,6 +133,7 @@ impl Session {
             ctx: None,
             engine: None,
             config: data::load_user_settings(None).config,
+            cached_style: None,
             policy: HostPolicy {
                 composition: false,
                 learning: false,
@@ -139,7 +147,6 @@ impl Session {
             system: None,
             converter: None,
             user_layer: None,
-            window: CandidateWindow::new(),
             broker: BrokerLink::new(),
             shift: ShiftTapDetector::new(),
             last_good: None,
@@ -175,6 +182,7 @@ impl TextService {
             core: Rc::new(Core {
                 poisoned: Cell::new(false),
                 state: RefCell::new(Session::new()),
+                window: RefCell::new(CandidateWindow::new()),
             }),
             _alive: register::Alive::new(),
         }
@@ -198,16 +206,34 @@ fn guard<T>(core: &Core, f: impl FnOnce() -> Result<T>) -> Result<T> {
     }
 }
 
-/// E-24: the instance resets, hides its window and passes keys through from now on. It only tries to borrow
-/// the state, since a panic can happen while it is borrowed.
+/// E-24: the instance resets, hides its window, ends UI-element announcement, queues E-24 diagnostic,
+/// and passes keys through from now on. Uses `try_borrow_mut` since a panic can happen while state is borrowed.
 fn poison(core: &Core) {
     core.poisoned.set(true);
-    if let Ok(mut s) = core.state.try_borrow_mut() {
+    let end_args = if let Ok(mut s) = core.state.try_borrow_mut() {
         s.composition = None;
-        s.window.hide();
+        s.ctx = None;
         if let Some(e) = s.engine.as_mut() {
             e.reset();
         }
+        if s.policy.broker != BrokerAccess::None {
+            s.broker.enqueue(Request::Diag {
+                code: "E-24".to_string(),
+                count: 1,
+            });
+        }
+        s.ui_list
+            .take()
+            .and_then(|l| s.ui_mgr.clone().map(|m| (m, l.id)))
+    } else {
+        None
+    };
+    if let Ok(mut w) = core.window.try_borrow_mut() {
+        w.hide();
+    }
+    if let Some((mgr, id)) = end_args {
+        // SAFETY: undoes BeginUIElement without holding `core.state` borrow (F-02, F-20).
+        let _ = unsafe { mgr.EndUIElement(id) };
     }
 }
 
@@ -319,14 +345,28 @@ fn activate(core: &Rc<Core>, ptim: &ITfThreadMgr, tid: u32) -> Result<()> {
     .into();
     // SAFETY: the sink stays referenced by TSF until UnadviseKeyEventSink in deactivate.
     unsafe { keystroke.AdviseKeyEventSink(tid, &key_sink, true)? };
-    let source: ITfSource = ptim.cast()?;
+    let source: ITfSource = match ptim.cast() {
+        Ok(src) => src,
+        Err(e) => {
+            // Roll back key sink on partial activation failure (F-21).
+            let _ = unsafe { keystroke.UnadviseKeyEventSink(tid) };
+            return Err(e);
+        }
+    };
     let thread_sink: ITfThreadMgrEventSink = ThreadSink {
         core: Rc::downgrade(core),
         _alive: register::Alive::new(),
     }
     .into();
     // SAFETY: the interface id and the sink are valid for the call.
-    let cookie = unsafe { source.AdviseSink(&ITfThreadMgrEventSink::IID, &thread_sink)? };
+    let cookie = match unsafe { source.AdviseSink(&ITfThreadMgrEventSink::IID, &thread_sink) } {
+        Ok(c) => c,
+        Err(e) => {
+            // Roll back key sink on partial activation failure (F-21).
+            let _ = unsafe { keystroke.UnadviseKeyEventSink(tid) };
+            return Err(e);
+        }
+    };
     // C-64: the compartment sink. Advising writes the start state (open, Chinese), which is ignored here
     // because the engine does not exist yet.
     let compartment_sink: ITfCompartmentEventSink = CompartmentSink {
@@ -381,11 +421,14 @@ fn activate(core: &Rc<Core>, ptim: &ITfThreadMgr, tid: u32) -> Result<()> {
         .chain(settings.failures)
         .collect();
     let weak = Rc::downgrade(core);
-    s.window.set_click_handler(Box::new(move |c| {
-        if let Some(core) = weak.upgrade() {
-            on_click(&core, c);
-        }
-    }));
+    drop(s);
+    core.window
+        .borrow_mut()
+        .set_click_handler(Rc::new(move |c| {
+            if let Some(core) = weak.upgrade() {
+                on_click(&core, c);
+            }
+        }));
     Ok(())
 }
 
@@ -410,7 +453,6 @@ fn click(core: &Rc<Core>, c: Click) {
         let Some(ctx) = s.ctx.clone() else {
             return;
         };
-        let learning = s.policy.learning;
         let Some(e) = s.engine.as_mut() else {
             return;
         };
@@ -420,19 +462,49 @@ fn click(core: &Rc<Core>, c: Click) {
             Click::Next => e.page(true),
         };
         let view = e.view();
-        queue_learning(&mut s, &out, learning);
         (ctx, out, view)
     };
-    let _ = deliver(core, &ctx, out.commit, view, budget);
+    let _ = deliver(core, &ctx, out.commit, out.learn, out.forget, view, budget);
+}
+
+fn unadvise_context_sinks(core: &Core) {
+    let cookies = std::mem::take(&mut core.state.borrow_mut().context_cookies);
+    for (source, cookie) in cookies {
+        // SAFETY: undoes AdviseSink on the previously focused context.
+        let _ = unsafe { source.UnadviseSink(cookie) };
+    }
+}
+
+fn advise_context_sinks(core: &Rc<Core>, ctx: &ITfContext) {
+    unadvise_context_sinks(core);
+    let Ok(source): Result<ITfSource> = ctx.cast() else {
+        return;
+    };
+    let sink: ITfTextLayoutSink = ContextSink {
+        core: Rc::downgrade(core),
+        _alive: register::Alive::new(),
+    }
+    .into();
+    let mut cookies = Vec::new();
+    // SAFETY: advises ITfTextLayoutSink on the focused context (C-58, C-72, F-06).
+    if let Ok(c) = unsafe { source.AdviseSink(&ITfTextLayoutSink::IID, &sink) } {
+        cookies.push((source.clone(), c));
+    }
+    if let Ok(edit_sink) = sink.cast::<ITfTextEditSink>() {
+        // SAFETY: advises ITfTextEditSink on the focused context (C-58, F-06).
+        if let Ok(c) = unsafe { source.AdviseSink(&ITfTextEditSink::IID, &edit_sink) } {
+            cookies.push((source, c));
+        }
+    }
+    core.state.borrow_mut().context_cookies = cookies;
 }
 
 fn deactivate(core: &Rc<Core>) -> Result<()> {
+    unadvise_context_sinks(core);
     let (keystroke, tid, key_advised, preserved, thread_cookie) = {
         let mut s = core.state.borrow_mut();
         s.composition = None;
         s.ctx = None;
-        s.window.hide();
-        end_list(&mut s);
         s.broker.disconnect();
         (
             s.key_sink.take(),
@@ -442,6 +514,9 @@ fn deactivate(core: &Rc<Core>) -> Result<()> {
             s.thread_cookie.take(),
         )
     };
+    // Hide window and end UI list OUTSIDE `core.state.borrow_mut()` (F-02).
+    core.window.borrow_mut().hide();
+    end_list(core);
     if let Some(k) = keystroke.as_ref() {
         if key_advised {
             // SAFETY: undoes the advise made in activate.
@@ -464,14 +539,17 @@ fn deactivate(core: &Rc<Core>) -> Result<()> {
     if let Some(c) = compartments {
         compartment::unadvise(c);
     }
-    let mut s = core.state.borrow_mut();
-    s.thread_mgr = None;
-    s.comp_sink = None;
-    s.compartment_sink = None;
-    s.ime_open = true;
-    s.engine = None;
-    s.user_layer = None;
-    s.window = CandidateWindow::new();
+    {
+        let mut s = core.state.borrow_mut();
+        s.thread_mgr = None;
+        s.comp_sink = None;
+        s.compartment_sink = None;
+        s.ime_open = true;
+        s.engine = None;
+        s.user_layer = None;
+        s.cached_style = None;
+    }
+    *core.window.borrow_mut() = CandidateWindow::new();
     Ok(())
 }
 
@@ -499,19 +577,33 @@ fn scope_decision(read: Option<Vec<rpy_core::ScopeKind>>) -> ScopeDecision {
 /// runs an edit session. When the host refuses that session (E-26), the previous policy is kept and stays stale:
 /// no key is eaten until a later read succeeds, and the next key tries again (C-93).
 fn refresh_policy(core: &Core, ctx: Option<&ITfContext>) {
-    let read_only = ctx
-        .and_then(|c| unsafe { c.GetStatus() }.ok())
+    let Some(c) = ctx else {
+        // F-04: without a focused context, keep a restrictive default policy and remain stale so the next
+        // key event reads the focused context before eating any key.
+        let mut s = core.state.borrow_mut();
+        s.policy = HostPolicy {
+            composition: false,
+            learning: false,
+            user_layer: false,
+            broker: BrokerAccess::None,
+        };
+        s.policy_stale = true;
+        s.broker.disconnect();
+        if let Some(e) = s.engine.as_mut() {
+            e.set_learning(false);
+        }
+        return;
+    };
+    let read_only = unsafe { c.GetStatus() }
+        .ok()
         .is_some_and(|st| st.dwDynamicFlags & TF_SD_READONLY != 0);
     let tid = core.state.borrow().tid;
-    let scopes = match ctx {
-        Some(c) => match scope_decision(input_scope::read_scopes(c, tid)) {
-            ScopeDecision::Apply(scopes) => scopes,
-            ScopeDecision::KeepStale => {
-                core.state.borrow_mut().policy_stale = true;
-                return;
-            }
-        },
-        None => Vec::new(),
+    let scopes = match scope_decision(input_scope::read_scopes(c, tid)) {
+        ScopeDecision::Apply(scopes) => scopes,
+        ScopeDecision::KeepStale => {
+            core.state.borrow_mut().policy_stale = true;
+            return;
+        }
     };
     let mut s = core.state.borrow_mut();
     let secure = s.thread_mgr.as_ref().map_or(s.secure, read_secure);
@@ -525,10 +617,64 @@ fn refresh_policy(core: &Core, ctx: Option<&ITfContext>) {
     );
     s.policy = host_policy(&traits, s.config.learning);
     s.policy_stale = false;
+    if s.policy.broker == BrokerAccess::None {
+        s.broker.disconnect();
+    }
     let learn = s.config.learning && s.policy.learning;
     if let Some(e) = s.engine.as_mut() {
         e.set_learning(learn);
     }
+}
+
+/// Reloads `shared\config.toml` and `shared\state.toml` at composition start (C-38, C-40, C-79, F-05)
+/// and caches the resolved style for the duration of the composition.
+fn reload_settings_at_start(core: &Core) {
+    let settings = data::load_user_settings(data::shared_dir().as_deref());
+    let mut s = core.state.borrow_mut();
+    let cfg_changed = settings.config != s.config;
+    if cfg_changed {
+        let new_eng_cfg = settings.config.engine_config();
+        let old_eng_cfg = s.config.engine_config();
+        s.config = settings.config;
+        let traits = host::host_traits(
+            s.identity.as_ref().is_some_and(|i| i.app_container),
+            s.identity.as_ref().map(|i| i.integrity_rid),
+            s.secure,
+            false,
+            Vec::new(),
+        );
+        // Only recompute learning flag against existing policy; full scope check runs in refresh_policy.
+        if !s.policy_stale {
+            let allow_learn = s.config.learning && s.policy.learning;
+            if let Some(e) = s.engine.as_mut() {
+                if new_eng_cfg != old_eng_cfg {
+                    let _ = e.set_config(new_eng_cfg);
+                }
+                e.set_learning(allow_learn);
+            }
+        } else {
+            let _ = traits;
+            if let Some(e) = s.engine.as_mut()
+                && new_eng_cfg != old_eng_cfg
+            {
+                let _ = e.set_config(new_eng_cfg);
+            }
+        }
+    }
+    let allow_learn = s.config.learning && s.policy.learning;
+    if let Some(e) = s.engine.as_mut() {
+        if e.script() != settings.script {
+            e.set_script(settings.script);
+        }
+        e.set_learning(allow_learn);
+    }
+    for code in settings.failures {
+        if !s.pending_diag.contains(&code) {
+            s.pending_diag.push(code);
+        }
+    }
+    // C-79: sample Windows theme and accent once at composition start.
+    s.cached_style = Some(style_now(&s));
 }
 
 // ----------------------------------------------------------------------------- broker (C-65)
@@ -662,7 +808,6 @@ fn feed_shift(core: &Rc<Core>, ctx: &ITfContext, raw: RawKeyEvent, budget: IpcBu
         if !s.policy.composition || !s.ime_open || s.policy_stale {
             return;
         }
-        let learning = s.policy.learning;
         let Some(e) = s.engine.as_mut() else {
             return;
         };
@@ -677,10 +822,9 @@ fn feed_shift(core: &Rc<Core>, ctx: &ITfContext, raw: RawKeyEvent, budget: IpcBu
         }
         let out = e.handle_key(&ev);
         let view = e.view();
-        queue_learning(&mut s, &out, learning);
         (out, view)
     };
-    let _ = deliver(core, ctx, out.commit, view, budget);
+    let _ = deliver(core, ctx, out.commit, out.learn, out.forget, view, budget);
     sync_mode_compartment(core);
 }
 
@@ -702,6 +846,7 @@ fn key_down(core: &Rc<Core>, ctx: &ITfContext, vk: u16, lparam: isize) -> bool {
         .as_ref()
         .is_none_or(|e| !e.view().composing);
     if idle {
+        reload_settings_at_start(core);
         let stale = core.state.borrow().policy_stale;
         if stale {
             refresh_policy(core, Some(ctx));
@@ -721,13 +866,11 @@ fn key_down(core: &Rc<Core>, ctx: &ITfContext, vk: u16, lparam: isize) -> bool {
         }
         let out = e.handle_key(&key);
         let view = e.view();
-        let learning = s.policy.learning;
-        queue_learning(&mut s, &out, learning);
         (out, view)
     };
     let (out, view) = decided;
     let handled = out.handled;
-    match deliver(core, ctx, out.commit, view, budget) {
+    match deliver(core, ctx, out.commit, out.learn, out.forget, view, budget) {
         Ok(()) => handled,
         Err(()) => false,
     }
@@ -743,14 +886,18 @@ fn key_up(core: &Rc<Core>, ctx: &ITfContext, vk: u16, lparam: isize) {
 }
 
 /// Queues the learn and forget records of an outcome when the host policy allows learning (C-63).
-fn queue_learning(s: &mut Session, out: &KeyOutcome, learning: bool) {
-    if !learning {
+fn queue_learning(
+    s: &mut Session,
+    learn: Option<&rpy_engine::LearnRecord>,
+    forget: Option<&rpy_engine::LearnRecord>,
+) {
+    if !s.policy.learning || !s.config.learning {
         return;
     }
-    if let Some(l) = out.learn.as_ref() {
+    if let Some(l) = learn {
         s.broker.enqueue(Request::Learn { record: wire(l) });
     }
-    if let Some(f) = out.forget.as_ref() {
+    if let Some(f) = forget {
         s.broker.enqueue(Request::Forget { record: wire(f) });
     }
 }
@@ -767,11 +914,14 @@ fn wire(l: &rpy_engine::LearnRecord) -> LearnRecordWire {
 }
 
 /// Applies an outcome to the document. On a refused session (E-26) the engine resets and the key is passed
-/// through (C-61). The learn records are flushed within the key press's `budget` (C-65).
+/// through (C-61). Learn/forget records are queued and flushed only after the edit session succeeds (F-05),
+/// and only when `BrokerAccess != None` (F-04).
 fn deliver(
     core: &Rc<Core>,
     ctx: &ITfContext,
     commit: Option<String>,
+    learn: Option<rpy_engine::LearnRecord>,
+    forget: Option<rpy_engine::LearnRecord>,
     view: CompositionView,
     budget: IpcBudget,
 ) -> std::result::Result<(), ()> {
@@ -788,18 +938,25 @@ fn deliver(
     let result = edit::run(ctx, tid, false, move |ec| apply(&core2, &ctx2, ec, frame));
     match result {
         Ok(()) => {
-            core.state.borrow_mut().broker.flush(budget);
+            let mut s = core.state.borrow_mut();
+            queue_learning(&mut s, learn.as_ref(), forget.as_ref());
+            if s.policy.broker != BrokerAccess::None {
+                s.broker.flush(budget);
+            }
             Ok(())
         }
         Err(_) => {
-            // E-26: the host refused the write. Reset, hide, and let the key through.
-            let mut s = core.state.borrow_mut();
-            s.composition = None;
-            s.window.hide();
-            end_list(&mut s);
-            if let Some(e) = s.engine.as_mut() {
-                e.reset();
+            // E-26: the host refused the write. Reset, hide, and let the key through (outside state borrow, F-02).
+            {
+                let mut s = core.state.borrow_mut();
+                s.composition = None;
+                s.ctx = None;
+                if let Some(e) = s.engine.as_mut() {
+                    e.reset();
+                }
             }
+            core.window.borrow_mut().hide();
+            end_list(core);
             Err(())
         }
     }
@@ -872,6 +1029,7 @@ fn apply(core: &Rc<Core>, ctx: &ITfContext, ec: u32, frame: Frame) -> Result<()>
 
 /// Shows the candidate window near the composition, or hides it (C-71, C-72). E-27 is queued when the caret
 /// comes from somewhere other than the host (C-90). E-25 is queued when the window cannot be created.
+/// Releases `core.state` borrow before all Win32/TSF/UIA calls (F-02).
 fn show_window(
     core: &Rc<Core>,
     ctx: &ITfContext,
@@ -880,9 +1038,8 @@ fn show_window(
     model: Option<Model>,
 ) -> Result<()> {
     let Some(model) = model else {
-        let mut s = core.state.borrow_mut();
-        s.window.hide();
-        end_list(&mut s);
+        core.window.borrow_mut().hide();
+        end_list(core);
         return Ok(());
     };
     // SAFETY: a query on the live context inside the session.
@@ -892,16 +1049,21 @@ fn show_window(
         _ => None,
     };
     let owner = owner_window(view.as_ref());
-    let mut s = core.state.borrow_mut();
-    if publish_list(&mut s, &model) {
-        s.window.hide();
+    if publish_list(core, &model) {
+        core.window.borrow_mut().hide();
         return Ok(());
     }
-    let style = style_now(&s);
-    let Session {
-        window, last_good, ..
-    } = &mut *s;
-    let source = window.show(owner, model, style, host_rect, last_good);
+    let (style, mut last_good) = {
+        let s = core.state.borrow();
+        let st = s.cached_style.clone().unwrap_or_else(|| style_now(&s));
+        (st, s.last_good)
+    };
+    let source = core
+        .window
+        .borrow_mut()
+        .show(owner, model, style, host_rect, &mut last_good);
+    let mut s = core.state.borrow_mut();
+    s.last_good = last_good;
     match source {
         Some(CaretSource::Host) => {}
         Some(_) => s.broker.enqueue(Request::Diag {
@@ -918,16 +1080,28 @@ fn show_window(
 
 /// C-67: announces the candidate list to the UI-element manager, or updates it when it is already announced.
 /// Returns true when the host draws the list itself (pbShow was FALSE), in which case the TIP draws nothing.
-fn publish_list(s: &mut Session, model: &Model) -> bool {
-    let Some(mgr) = s.ui_mgr.clone() else {
+/// Releases `core.state` borrow before calling `BeginUIElement`/`UpdateUIElement` (F-02).
+fn publish_list(core: &Core, model: &Model) -> bool {
+    let existing = {
+        let mut s = core.state.borrow_mut();
+        let Some(mgr) = s.ui_mgr.clone() else {
+            return false;
+        };
+        if let Some(list) = s.ui_list.as_mut() {
+            *list.model.borrow_mut() = model.clone();
+            Some((mgr, list.id, list.host_draws))
+        } else {
+            None
+        }
+    };
+    if let Some((mgr, id, host_draws)) = existing {
+        // SAFETY: the element id was returned by BeginUIElement and is ended only in `end_list`.
+        let _ = unsafe { mgr.UpdateUIElement(id) };
+        return host_draws;
+    }
+    let Some(mgr) = core.state.borrow().ui_mgr.clone() else {
         return false;
     };
-    if let Some(list) = s.ui_list.as_mut() {
-        *list.model.borrow_mut() = model.clone();
-        // SAFETY: the element id was returned by BeginUIElement and is ended only in `end_list`.
-        let _ = unsafe { mgr.UpdateUIElement(list.id) };
-        return list.host_draws;
-    }
     let shared = Rc::new(RefCell::new(model.clone()));
     let element: ITfCandidateListUIElement = CandidateList {
         model: shared.clone(),
@@ -940,12 +1114,12 @@ fn publish_list(s: &mut Session, model: &Model) -> bool {
     };
     let mut show = BOOL(1);
     let mut id = 0u32;
-    // SAFETY: the element stays referenced by the manager until EndUIElement; the out pointers are locals.
+    // SAFETY: the element stays referenced by the manager until EndUIElement; no `core.state` borrow held.
     if unsafe { mgr.BeginUIElement(&ui, &mut show, &mut id) }.is_err() {
         return false;
     }
     let host_draws = !show.as_bool();
-    s.ui_list = Some(UiList {
+    core.state.borrow_mut().ui_list = Some(UiList {
         id,
         model: shared,
         host_draws,
@@ -953,35 +1127,43 @@ fn publish_list(s: &mut Session, model: &Model) -> bool {
     host_draws
 }
 
-/// C-67: the candidate list closes. Ends the announcement, if there is one.
-fn end_list(s: &mut Session) {
-    if let Some(list) = s.ui_list.take()
-        && let Some(mgr) = s.ui_mgr.clone()
-    {
+/// C-67: the candidate list closes. Ends the announcement, if there is one, outside `core.state` borrow (F-02).
+fn end_list(core: &Core) {
+    let args = {
+        let mut s = core.state.borrow_mut();
+        s.ui_list
+            .take()
+            .and_then(|list| s.ui_mgr.clone().map(|mgr| (mgr, list.id)))
+    };
+    if let Some((mgr, id)) = args {
         // SAFETY: undoes the BeginUIElement made in `publish_list`.
-        let _ = unsafe { mgr.EndUIElement(list.id) };
+        let _ = unsafe { mgr.EndUIElement(id) };
     }
 }
 
 /// The preserved Ctrl+Shift+F key (C-60): toggles the script in both modes and is not passed on.
 fn toggle_script(core: &Rc<Core>, ctx: &ITfContext) -> bool {
+    let budget = IpcBudget::start();
     let view = {
         let mut s = core.state.borrow_mut();
         // INV-16: where composition is not allowed the key reaches the application (returns false).
         if !s.policy.composition || !s.ime_open || s.policy_stale {
             return false;
         }
-        let Some(e) = s.engine.as_mut() else {
-            return false;
+        let (next, view) = {
+            let Some(e) = s.engine.as_mut() else {
+                return false;
+            };
+            let next = match e.script() {
+                Script::Simplified => Script::Traditional,
+                Script::Traditional => Script::Simplified,
+            };
+            e.set_script(next);
+            (next, e.view())
         };
-        let next = match e.script() {
-            Script::Simplified => Script::Traditional,
-            Script::Traditional => Script::Simplified,
-        };
-        e.set_script(next);
-        let view = e.view();
-        let allowed = s.policy.broker != BrokerAccess::None;
-        if allowed {
+        s.cached_style = Some(style_now(&s));
+        let broker_access = s.policy.broker;
+        if broker_access != BrokerAccess::None {
             let name = match next {
                 Script::Simplified => "simplified",
                 Script::Traditional => "traditional",
@@ -989,42 +1171,62 @@ fn toggle_script(core: &Rc<Core>, ctx: &ITfContext) -> bool {
             s.broker.enqueue(Request::SetScript {
                 script: name.to_string(),
             });
+            // F-05 / C-60: when idle, flush SetScript immediately so it is persisted even if nothing is typed.
+            if !view.composing {
+                let exe = s.broker_exe.clone();
+                if s.broker.ensure(broker_access, exe.as_deref(), budget) {
+                    s.broker.flush(budget);
+                }
+            }
         }
         view
     };
     if view.composing {
-        let _ = deliver(core, ctx, None, view, IpcBudget::start());
+        let _ = deliver(core, ctx, None, None, None, view, budget);
     }
     true
 }
 
 /// Focus left the context: reset without learning, leave the inline text in place, hide the window (C-62).
 fn focus_lost(core: &Core) {
-    let mut s = core.state.borrow_mut();
-    s.composition = None;
-    s.ctx = None;
-    s.window.hide();
-    end_list(&mut s);
-    if let Some(e) = s.engine.as_mut() {
-        e.reset();
+    {
+        let mut s = core.state.borrow_mut();
+        s.composition = None;
+        s.ctx = None;
+        s.cached_style = None;
+        if let Some(e) = s.engine.as_mut() {
+            e.reset();
+        }
+        s.policy_stale = true;
     }
-    s.policy_stale = true;
+    core.window.borrow_mut().hide();
+    end_list(core);
 }
 
 fn composition_terminated(core: &Core) {
-    let mut s = core.state.borrow_mut();
-    s.composition = None;
-    s.ctx = None;
-    s.window.hide();
-    end_list(&mut s);
-    if let Some(e) = s.engine.as_mut() {
-        e.reset();
+    {
+        let mut s = core.state.borrow_mut();
+        s.composition = None;
+        s.ctx = None;
+        s.cached_style = None;
+        if let Some(e) = s.engine.as_mut() {
+            e.reset();
+        }
     }
+    core.window.borrow_mut().hide();
+    end_list(core);
 }
 
 // ----------------------------------------------------------------------------- COM methods
 
-apartment_bound!(TextService, KeySink, ThreadSink, CompSink, CompartmentSink);
+apartment_bound!(
+    TextService,
+    KeySink,
+    ThreadSink,
+    CompSink,
+    CompartmentSink,
+    ContextSink
+);
 
 impl ITfTextInputProcessor_Impl for TextService_Impl {
     fn Activate(&self, ptim: Ref<ITfThreadMgr>, tid: u32) -> Result<()> {
@@ -1154,6 +1356,9 @@ impl ITfThreadMgrEventSink_Impl for ThreadSink_Impl {
         let Some(core) = self.core.upgrade() else {
             return Ok(());
         };
+        if core.poisoned.get() {
+            return Ok(());
+        }
         let ctx = match pdimfocus.ok() {
             // SAFETY: a query on the document manager TSF passed in.
             Ok(d) => unsafe { d.GetTop() }.ok(),
@@ -1161,16 +1366,114 @@ impl ITfThreadMgrEventSink_Impl for ThreadSink_Impl {
         };
         guard(&core, || {
             focus_lost(&core);
+            if let Some(c) = ctx.as_ref() {
+                advise_context_sinks(&core, c);
+            } else {
+                unadvise_context_sinks(&core);
+            }
             refresh_policy(&core, ctx.as_ref());
             Ok(())
         })
     }
 
-    fn OnPushContext(&self, _pic: Ref<ITfContext>) -> Result<()> {
-        crate::com_guard(|| Ok(()))
+    fn OnPushContext(&self, pic: Ref<ITfContext>) -> Result<()> {
+        let Some(core) = self.core.upgrade() else {
+            return Ok(());
+        };
+        if core.poisoned.get() {
+            return Ok(());
+        }
+        let ctx = pic.ok().ok().cloned();
+        guard(&core, || {
+            focus_lost(&core);
+            if let Some(c) = ctx.as_ref() {
+                advise_context_sinks(&core, c);
+            }
+            refresh_policy(&core, ctx.as_ref());
+            Ok(())
+        })
     }
 
     fn OnPopContext(&self, _pic: Ref<ITfContext>) -> Result<()> {
+        let Some(core) = self.core.upgrade() else {
+            return Ok(());
+        };
+        if core.poisoned.get() {
+            return Ok(());
+        }
+        guard(&core, || {
+            focus_lost(&core);
+            unadvise_context_sinks(&core);
+            Ok(())
+        })
+    }
+}
+
+/// Context layout and edit sink: repositions the candidate window when the host scrolls, moves, or
+/// resizes mid-composition (C-58, C-72, F-06).
+#[implement(ITfTextLayoutSink, ITfTextEditSink)]
+pub struct ContextSink {
+    core: Weak<Core>,
+    _alive: register::Alive,
+}
+
+impl ITfTextLayoutSink_Impl for ContextSink_Impl {
+    fn OnLayoutChange(
+        &self,
+        pic: Ref<ITfContext>,
+        _lcode: TfLayoutCode,
+        _pview: Ref<ITfContextView>,
+    ) -> Result<()> {
+        let Some(core) = self.core.upgrade() else {
+            return Ok(());
+        };
+        if core.poisoned.get() {
+            return Ok(());
+        }
+        let Ok(ctx) = pic.ok().cloned() else {
+            return Ok(());
+        };
+        let _ = guard(&core, || {
+            let (tid, comp, model) = {
+                let s = core.state.borrow();
+                let Some(comp) = s.composition.clone() else {
+                    return Ok(());
+                };
+                let Some(e) = s.engine.as_ref() else {
+                    return Ok(());
+                };
+                let view = e.view();
+                if !view.composing || view.candidates.is_empty() {
+                    return Ok(());
+                }
+                (s.tid, comp, Model::of(&view))
+            };
+            let core2 = core.clone();
+            let ctx2 = ctx.clone();
+            let _ = edit::run(&ctx, tid, true, move |ec| {
+                // SAFETY: `comp` is live in this context during the read-only edit session `ec`.
+                let range = unsafe { comp.GetRange() }.ok();
+                show_window(&core2, &ctx2, ec, range.as_ref(), Some(model))
+            });
+            Ok(())
+        });
+        Ok(())
+    }
+}
+
+impl ITfTextEditSink_Impl for ContextSink_Impl {
+    fn OnEndEdit(
+        &self,
+        _pic: Ref<ITfContext>,
+        _ecreadonly: u32,
+        _peditrecord: Ref<ITfEditRecord>,
+    ) -> Result<()> {
+        let Some(core) = self.core.upgrade() else {
+            return Ok(());
+        };
+        if core.poisoned.get() {
+            return Ok(());
+        }
         crate::com_guard(|| Ok(()))
     }
 }
@@ -1189,6 +1492,9 @@ impl ITfCompositionSink_Impl for CompSink_Impl {
         _pcomposition: Ref<ITfComposition>,
     ) -> Result<()> {
         if let Some(core) = self.core.upgrade() {
+            if core.poisoned.get() {
+                return Ok(());
+            }
             let _ = guard(&core, || {
                 composition_terminated(&core);
                 Ok(())
@@ -1212,6 +1518,9 @@ impl ITfCompartmentEventSink_Impl for CompartmentSink_Impl {
         let Some(core) = self.core.upgrade() else {
             return Ok(());
         };
+        if core.poisoned.get() {
+            return Ok(());
+        }
         // SAFETY: TSF passes the GUID of the compartment that changed, or null.
         let guid = unsafe { rguid.as_ref() }.copied();
         let _ = guard(&core, || {
@@ -1287,7 +1596,15 @@ fn set_chinese(core: &Rc<Core>, native: bool) {
         (ctx, out, view)
     };
     if let (Some(ctx), Some(out)) = (ctx, out) {
-        let _ = deliver(core, &ctx, out.commit, view, IpcBudget::start());
+        let _ = deliver(
+            core,
+            &ctx,
+            out.commit,
+            out.learn,
+            out.forget,
+            view,
+            IpcBudget::start(),
+        );
     }
 }
 
@@ -1359,6 +1676,7 @@ mod tests {
         Core {
             poisoned: Cell::new(false),
             state: RefCell::new(Session::new()),
+            window: RefCell::new(CandidateWindow::new()),
         }
     }
 

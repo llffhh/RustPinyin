@@ -34,6 +34,7 @@ pub(crate) enum DictErrorKind {
     DataFormat,
     DataCorrupt,
     UserStoreIo,
+    #[allow(dead_code)]
     UserStoreCorrupt,
     UserStoreVersionTooNew,
     ImportFormat,
@@ -113,24 +114,9 @@ struct Node {
     values: Box<[u32]>,
 }
 
-/// Backing bytes of a compiled file: memory-mapped from disk, or owned.
-enum Storage {
-    Mapped(memmap2::Mmap),
-    Owned(Vec<u8>),
-}
-
-impl Storage {
-    fn bytes(&self) -> &[u8] {
-        match self {
-            Storage::Mapped(m) => m,
-            Storage::Owned(v) => v,
-        }
-    }
-}
-
 /// Implements `rpy_engine::LexiconSource`.
 pub struct CompiledLexicon {
-    storage: Storage,
+    bytes: Vec<u8>,
     meta: LexiconMeta,
     /// Offset of each entry record, relative to the whole file.
     records: Vec<u32>,
@@ -139,30 +125,23 @@ pub struct CompiledLexicon {
 
 impl CompiledLexicon {
     pub fn open(path: &Path) -> Result<CompiledLexicon, DictError> {
-        let file = std::fs::File::open(path).map_err(|e| {
+        // Read into an owned buffer rather than exposing an `unsafe` mmap slice to avoid SIGBUS/aliasing UB
+        // if the file is truncated or modified concurrently (F-25).
+        let bytes = std::fs::read(path).map_err(|e| {
             DictError::new(
                 DictErrorKind::DataIo,
                 format!("cannot open {}: {e}", path.display()),
             )
         })?;
-        // SAFETY: the map is read-only and every access goes through bounds-checked slices (C-27).
-        // A file changed on disk after mapping can make lookups return different entries, but it
-        // cannot make them read out of bounds, because the mapping length is fixed at map time.
-        let map = unsafe { memmap2::Mmap::map(&file) }.map_err(|e| {
-            DictError::new(
-                DictErrorKind::DataIo,
-                format!("cannot map {}: {e}", path.display()),
-            )
-        })?;
-        Self::build(Storage::Mapped(map))
+        Self::build(bytes)
     }
 
     pub fn from_bytes(bytes: Vec<u8>) -> Result<CompiledLexicon, DictError> {
-        Self::build(Storage::Owned(bytes))
+        Self::build(bytes)
     }
 
-    fn build(storage: Storage) -> Result<CompiledLexicon, DictError> {
-        let data = storage.bytes();
+    fn build(bytes: Vec<u8>) -> Result<CompiledLexicon, DictError> {
+        let data = bytes.as_slice();
         let (meta, count, body_start) = format::read_lex_header(data)?;
         if !matches!(meta.kind, DataKind::SystemLexicon | DataKind::UserLayer) {
             return Err(DictError::new(
@@ -170,6 +149,7 @@ impl CompiledLexicon {
                 "not a lexicon file",
             ));
         }
+        format::verify_checksum(data)?;
         let mut r = Reader::at(data, body_start);
         let mut records = Vec::with_capacity(count.min(1 << 20));
         let mut builder: Vec<BTreeMap<u16, u32>> = vec![BTreeMap::new()];
@@ -195,6 +175,9 @@ impl CompiledLexicon {
             }
             values[node].push(u32::try_from(i).map_err(|_| corrupt("too many entries"))?);
         }
+        if !r.is_done() {
+            return Err(corrupt("trailing bytes"));
+        }
         let nodes = builder
             .into_iter()
             .zip(values)
@@ -204,7 +187,7 @@ impl CompiledLexicon {
             })
             .collect();
         Ok(CompiledLexicon {
-            storage,
+            bytes,
             meta,
             records,
             nodes,
@@ -226,12 +209,12 @@ impl CompiledLexicon {
 
     /// Recomputes the checksum of the body and compares it with the header (C-26).
     pub fn verify_checksum(&self) -> Result<(), DictError> {
-        format::verify_checksum(self.storage.bytes())
+        format::verify_checksum(&self.bytes)
     }
 
     fn record(&self, index: u32) -> Option<Record> {
         let off = *self.records.get(index as usize)? as usize;
-        format::read_record(&mut Reader::at(self.storage.bytes(), off)).ok()
+        format::read_record(&mut Reader::at(&self.bytes, off)).ok()
     }
 
     /// Nodes reached by walking the pattern from the root, one syllable element per level.
@@ -338,6 +321,7 @@ impl CompiledConverter {
                 "not a converter file",
             ));
         }
+        format::verify_checksum(data)?;
         let mut r = Reader::at(data, body_start);
         let phrase_count = r.u32()?;
         let mut phrases = HashMap::new();

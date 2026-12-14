@@ -2,9 +2,10 @@
 //! by `render` with Direct2D and DirectWrite and presented with `UpdateLayeredWindow` (design B.1). The window is
 //! created only while candidates exist (C-71), and it never takes focus or activation.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use rpy_core::{CaretSource, RectPx, SizePx, Style, place_candidate_window, resolve_caret};
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -17,16 +18,17 @@ use windows::Win32::UI::Accessibility::{
     UiaDisconnectProvider, UiaReturnRawElementProvider,
 };
 use windows::Win32::UI::HiDpi::{
-    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForMonitor, GetDpiForWindow,
-    MDT_EFFECTIVE_DPI, SetThreadDpiAwarenessContext,
+    DPI_AWARENESS_CONTEXT, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForMonitor,
+    GetDpiForWindow, MDT_EFFECTIVE_DPI, SetThreadDpiAwarenessContext,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CREATESTRUCTW, CreateWindowExW, DefWindowProcW, DestroyWindow, EVENT_OBJECT_IME_CHANGE,
     EVENT_OBJECT_IME_HIDE, EVENT_OBJECT_IME_SHOW, GWLP_USERDATA, GetClientRect, GetWindowLongPtrW,
-    GetWindowRect, HWND_TOPMOST, IsWindowVisible, RegisterClassExW, SW_HIDE, SWP_NOACTIVATE,
-    SWP_SHOWWINDOW, SetWindowLongPtrW, SetWindowPos, ShowWindow, UnregisterClassW, WM_DESTROY,
-    WM_GETOBJECT, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEWHEEL, WM_NCCREATE, WM_NCDESTROY,
-    WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    HWND_TOPMOST, IsWindow, PostMessageW, RegisterClassExW, SW_HIDE, SWP_NOACTIVATE,
+    SWP_SHOWWINDOW, SetWindowLongPtrW, SetWindowPos, ShowWindow, UnregisterClassW, WM_APP,
+    WM_DESTROY, WM_GETOBJECT, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEWHEEL, WM_NCCREATE,
+    WM_NCDESTROY, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_POPUP,
 };
 use windows::core::{BOOL, PCWSTR};
 
@@ -55,20 +57,27 @@ const HIGHLIGHT_PAD_DIP: f32 = 4.0;
 const ARROW_W_DIP: f32 = 12.0;
 /// MA_NOACTIVATE.
 const MA_NOACTIVATE: isize = 3;
+/// Custom STA message posted by UIA `ISelectionItemProvider::Select` to commit a candidate safely (F-01).
+const WM_RPY_SELECT_CANDIDATE: u32 = WM_APP + 1;
 const WINDOW_CLASS: &str = "RustPinyin.CandidateWindow";
 
-/// The window's state, shared with the window procedure. It lives in a box owned by `CandidateWindow`, so
-/// its address is stable while the window exists.
+/// The window's state, shared with the window procedure via reference-counted `Rc<Shared>` so re-entrant
+/// deactivation during a click callback can never free `Shared` while `wnd_proc` is still on the stack (F-02).
 struct Shared {
     painted: RefCell<Option<Painted>>,
     on_click: RefCell<Option<ClickHandler>>,
     /// The UI Automation root provider this window handed out, if any. Kept so that teardown can disconnect it
     /// (C-76, fix_note.md §4 item 3).
     uia_root: RefCell<Option<IRawElementProviderSimple>>,
+    /// Thread-safe snapshot read by UIA providers (F-01).
+    uia_snapshot: Arc<Mutex<Option<UiaSnapshot>>>,
+    /// Set to true in `WM_NCDESTROY` so `CandidateWindow` detects owner-triggered destruction (F-03).
+    destroyed: Cell<bool>,
 }
 
-/// The mouse-click callback installed by the text service.
-type ClickHandler = Box<dyn Fn(Click)>;
+/// The mouse-click callback installed by the text service (ref-counted so the RefCell borrow is dropped
+/// before invoking the callback, F-02).
+type ClickHandler = Rc<dyn Fn(Click)>;
 
 /// Everything the paint and hit-test code needs, computed when the window is shown. Sizes are physical pixels.
 #[derive(Clone)]
@@ -95,7 +104,8 @@ pub(crate) struct Painted {
 /// The candidate window owned by a text service instance.
 pub struct CandidateWindow {
     hwnd: Option<HWND>,
-    shared: Box<Shared>,
+    owner: Option<HWND>,
+    shared: Rc<Shared>,
     visible: bool,
     /// The Direct2D and DirectWrite resources. Dropped after a failed call, so the next attempt recreates them
     /// (C-78).
@@ -208,12 +218,21 @@ unsafe extern "system" fn monitor_proc(
     rect: *mut RECT,
     lp: LPARAM,
 ) -> BOOL {
-    // SAFETY: `lp` is the address of a Vec<RECT> that `monitor_rects` keeps alive for the enumeration.
-    unsafe {
-        let out = &mut *(lp.0 as *mut Vec<RECT>);
-        out.push(*rect);
-    }
-    BOOL(1)
+    contain(
+        || {
+            if rect.is_null() || lp.0 == 0 {
+                return BOOL(1);
+            }
+            // SAFETY: `lp` is the non-null address of a Vec<RECT> kept alive by `monitor_rects`,
+            // and `rect` is non-null.
+            unsafe {
+                let out = &mut *(lp.0 as *mut Vec<RECT>);
+                out.push(*rect);
+            }
+            BOOL(1)
+        },
+        || BOOL(0),
+    )
 }
 
 fn monitor_rects() -> Vec<RectPx> {
@@ -252,9 +271,14 @@ fn work_area_of(caret: RectPx) -> RectPx {
     }
 }
 
-/// C-73: the DPI of the monitor that holds the caret, which is where the window is placed. Falls back to the
-/// window's own DPI, and then to 96.
+/// C-73: prefers the per-monitor-v2 window's own DPI (`GetDpiForWindow`) so DPI-unaware hosts do not
+/// virtualize it to 96 DPI (F-19); falls back to `GetDpiForMonitor`, and then to 96.
 fn dpi_for(hwnd: HWND, caret: RectPx) -> u32 {
+    // SAFETY: plain DPI query on our per-monitor-v2 candidate window.
+    let win_dpi = unsafe { GetDpiForWindow(hwnd) };
+    if win_dpi != 0 {
+        return win_dpi;
+    }
     let r = RECT {
         left: caret.left,
         top: caret.top,
@@ -268,11 +292,8 @@ fn dpi_for(hwnd: HWND, caret: RectPx) -> u32 {
         if GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &mut x, &mut y).is_ok() && x != 0 {
             return x;
         }
-        match GetDpiForWindow(hwnd) {
-            0 => 96,
-            d => d,
-        }
     }
+    96
 }
 
 /// Hit-tests a client point against the painted rectangles.
@@ -318,7 +339,8 @@ unsafe fn handle_message(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESUL
     match msg {
         WM_NCCREATE => {
             // SAFETY: for WM_NCCREATE, lParam points to the CREATESTRUCTW that CreateWindowExW built, and its
-            // lpCreateParams is the Shared box address passed by `CandidateWindow::create`.
+            // lpCreateParams is the `Rc::into_raw` pointer passed by `CandidateWindow::create`, balanced in
+            // `WM_NCDESTROY`.
             unsafe {
                 let cs = &*(lp.0 as *const CREATESTRUCTW);
                 SetWindowLongPtrW(hwnd, GWLP_USERDATA, cs.lpCreateParams as isize);
@@ -329,9 +351,16 @@ unsafe fn handle_message(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESUL
             LRESULT(1)
         }
         WM_NCDESTROY => {
-            // SAFETY: clears the pointer before the box can be dropped.
-            unsafe {
-                SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+            // SAFETY: reclaims the `Rc<Shared>` stored in `WM_NCCREATE` and clears `GWLP_USERDATA`.
+            let ptr = unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0) } as *const Shared;
+            if !ptr.is_null() {
+                // SAFETY: `ptr` came from `Rc::into_raw` in `create` and is reclaimed exactly once here.
+                let shared = unsafe { Rc::from_raw(ptr) };
+                shared.destroyed.set(true);
+                *shared
+                    .uia_snapshot
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner()) = None;
             }
             let _ = WINDOWS.try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1));
             LRESULT(0)
@@ -354,25 +383,33 @@ unsafe fn handle_message(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESUL
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE),
         WM_LBUTTONUP => {
             let (x, y) = (signed_low(lp.0), signed_high(lp.0));
-            // SAFETY: the user data pointer is the live Shared box while the window exists.
-            if let Some(shared) = unsafe { shared_of(hwnd) } {
-                dispatch_click(shared, x, y);
+            // SAFETY: clones the `Rc<Shared>` so it stays alive even if the click handler destroys the window.
+            if let Some(shared) = unsafe { shared_clone(hwnd) } {
+                dispatch_click(&shared, x, y);
             }
             LRESULT(0)
         }
         WM_MOUSEWHEEL => {
             let delta = signed_high(wp.0 as isize);
             // SAFETY: see WM_LBUTTONUP.
-            if let Some(shared) = unsafe { shared_of(hwnd) } {
+            if let Some(shared) = unsafe { shared_clone(hwnd) } {
                 let click = if delta > 0 { Click::Prev } else { Click::Next };
-                fire(shared, click);
+                fire(&shared, click);
+            }
+            LRESULT(0)
+        }
+        WM_RPY_SELECT_CANDIDATE => {
+            // SAFETY: see WM_LBUTTONUP.
+            if let Some(shared) = unsafe { shared_clone(hwnd) } {
+                fire(&shared, Click::Candidate(wp.0));
             }
             LRESULT(0)
         }
         WM_GETOBJECT => {
             // SAFETY: see WM_LBUTTONUP.
-            let answer = unsafe { shared_of(hwnd) }
-                .and_then(|shared| crate::uia::answer_get_object(hwnd, wp, lp, &shared.uia_root));
+            let answer = unsafe { shared_clone(hwnd) }.and_then(|shared| {
+                crate::uia::answer_get_object(hwnd, wp, lp, &shared.uia_root, &shared.uia_snapshot)
+            });
             match answer {
                 Some(r) => r,
                 // SAFETY: forwards the unchanged arguments to the default procedure.
@@ -385,15 +422,22 @@ unsafe fn handle_message(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESUL
     }
 }
 
-/// The Shared box behind the window, or None before WM_NCCREATE or after WM_NCDESTROY.
+/// Clones the `Rc<Shared>` behind the window on the STA UI thread, or None before WM_NCCREATE or after
+/// WM_NCDESTROY. Holding a cloned `Rc` keeps `Shared` alive across re-entrant callbacks (F-02).
 ///
 /// # Safety
-/// `hwnd` must be a window created by `CandidateWindow`.
-unsafe fn shared_of<'a>(hwnd: HWND) -> Option<&'a Shared> {
-    // SAFETY: the user data is either 0 or the address of a live Shared box.
+/// `hwnd` must be a window created by `CandidateWindow` on the current STA thread.
+unsafe fn shared_clone(hwnd: HWND) -> Option<Rc<Shared>> {
+    // SAFETY: `GWLP_USERDATA` is either 0 or an `Rc::into_raw` pointer alive until `WM_NCDESTROY`.
     let p = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const Shared;
-    // SAFETY: a non-null pointer here is the live box, kept alive by its owner.
-    unsafe { p.as_ref() }
+    if p.is_null() {
+        return None;
+    }
+    // SAFETY: increment the strong count without taking ownership of the window's reference.
+    unsafe {
+        Rc::increment_strong_count(p);
+        Some(Rc::from_raw(p))
+    }
 }
 
 fn dispatch_click(shared: &Shared, x: i32, y: i32) {
@@ -409,6 +453,7 @@ fn dispatch_click(shared: &Shared, x: i32, y: i32) {
 
 /// C-76: the state the UI Automation provider reports, read from the window. None when the window is gone or
 /// nothing has been painted. Items are listed only while the window is visible.
+#[derive(Clone)]
 pub struct UiaSnapshot {
     /// The displayed text and the screen rectangle of each candidate on the page.
     pub items: Vec<(String, RectPx)>,
@@ -418,63 +463,63 @@ pub struct UiaSnapshot {
     pub bounds: RectPx,
 }
 
-/// The UI Automation snapshot of a candidate window (C-76).
-pub fn uia_snapshot(hwnd: HWND) -> Option<UiaSnapshot> {
-    // SAFETY: the window handle comes from a provider; the shared box is read only while the window exists.
-    let shared = unsafe { shared_of(hwnd) }?;
-    let painted = shared.painted.try_borrow().ok()?;
-    let p = painted.as_ref()?;
-    let mut origin = POINT::default();
-    let mut bounds = RECT::default();
-    // SAFETY: plain queries on the window handle; both out pointers are locals.
-    let visible = unsafe {
-        let _ = windows::Win32::Graphics::Gdi::ClientToScreen(hwnd, &mut origin);
-        let _ = GetWindowRect(hwnd, &mut bounds);
-        IsWindowVisible(hwnd).as_bool()
-    };
-    let items = if visible {
-        p.model
-            .items
-            .iter()
-            .zip(&p.spans)
-            .map(|(it, span)| {
-                (
-                    it.text.clone(),
-                    RectPx {
-                        left: origin.x + span.left,
-                        top: origin.y,
-                        right: origin.x + span.right,
-                        bottom: origin.y + p.height,
-                    },
-                )
-            })
-            .collect()
-    } else {
-        Vec::new()
-    };
-    Some(UiaSnapshot {
+/// Builds a screen-space UIA snapshot from `painted` and `(x, y)` (C-76, F-01).
+fn build_uia_snapshot(x: i32, y: i32, painted: &Painted) -> UiaSnapshot {
+    let items = painted
+        .model
+        .items
+        .iter()
+        .zip(&painted.spans)
+        .map(|(it, span)| {
+            (
+                it.text.clone(),
+                RectPx {
+                    left: x + span.left,
+                    top: y,
+                    right: x + span.right,
+                    bottom: y + painted.height,
+                },
+            )
+        })
+        .collect();
+    UiaSnapshot {
         items,
-        highlight: p.model.highlighted,
-        bounds: to_rectpx(bounds),
-    })
+        highlight: painted.model.highlighted,
+        bounds: RectPx {
+            left: x,
+            top: y,
+            right: x + painted.width,
+            bottom: y + painted.height,
+        },
+    }
 }
 
-/// C-75 and C-76: selects candidate `index` on the page, as a click does. False when the window is gone.
+/// C-75 and C-76: posts a selection message to the candidate window's STA UI thread (F-01). False when the
+/// window is gone.
 pub fn select_candidate(hwnd: HWND, index: usize) -> bool {
-    // SAFETY: see `uia_snapshot`.
-    let Some(shared) = (unsafe { shared_of(hwnd) }) else {
-        return false;
-    };
-    fire(shared, Click::Candidate(index));
-    true
+    // SAFETY: plain validity check and async post to the window's STA thread.
+    unsafe {
+        if !IsWindow(Some(hwnd)).as_bool() {
+            return false;
+        }
+        PostMessageW(
+            Some(hwnd),
+            WM_RPY_SELECT_CANDIDATE,
+            WPARAM(index),
+            LPARAM(0),
+        )
+        .is_ok()
+    }
 }
 
 fn fire(shared: &Shared, click: Click) {
+    // Clone the `Rc` and drop the `RefCell` borrow BEFORE invoking the callback so re-entrant teardown or
+    // handler replacement cannot panic or UAF (F-02).
     let handler = match shared.on_click.try_borrow() {
-        Ok(h) => h,
+        Ok(h) => h.clone(),
         Err(_) => return,
     };
-    if let Some(f) = handler.as_ref() {
+    if let Some(f) = handler {
         f(click);
     }
 }
@@ -547,31 +592,49 @@ fn register_class() -> bool {
 }
 
 /// Removes the window class of this DLL image. Called when the image is unmapped (DLL_PROCESS_DETACH in lib.rs), so
-/// the process keeps no class whose window procedure lies in unmapped code (C-68, fix_note.md §4 item 2). A class that
-/// still has windows cannot be removed; `DllCanUnloadNow` keeps the DLL loaded while such a window exists.
+/// the process keeps no class whose window procedure lies in unmapped code (C-68, fix_note.md §4 item 2).
+/// Lock-free so it never acquires `CLASS_LOCK` under the OS Loader Lock (F-22).
 pub(crate) fn unregister_class(hinst: HINSTANCE) {
-    let _lock = lock_class();
+    CLASS_OK.store(false, Ordering::SeqCst);
     // SAFETY: the class name is a static NUL-terminated string; `hinst` is this DLL's module handle.
     let _ = unsafe { UnregisterClassW(PCWSTR(CLASS_NAME.as_ptr()), Some(hinst)) };
-    CLASS_OK.store(false, Ordering::SeqCst);
+}
+
+/// RAII guard restoring the thread DPI awareness context even on panic (F-19, INV-15).
+struct DpiGuard(DPI_AWARENESS_CONTEXT);
+
+impl Drop for DpiGuard {
+    fn drop(&mut self) {
+        // SAFETY: restores the context returned by `SetThreadDpiAwarenessContext`.
+        unsafe {
+            SetThreadDpiAwarenessContext(self.0);
+        }
+    }
+}
+
+fn new_shared(on_click: Option<ClickHandler>) -> Rc<Shared> {
+    Rc::new(Shared {
+        painted: RefCell::new(None),
+        on_click: RefCell::new(on_click),
+        uia_root: RefCell::new(None),
+        uia_snapshot: Arc::new(Mutex::new(None)),
+        destroyed: Cell::new(false),
+    })
 }
 
 impl CandidateWindow {
     pub fn new() -> CandidateWindow {
         CandidateWindow {
             hwnd: None,
-            shared: Box::new(Shared {
-                painted: RefCell::new(None),
-                on_click: RefCell::new(None),
-                uia_root: RefCell::new(None),
-            }),
+            owner: None,
+            shared: new_shared(None),
             visible: false,
             renderer: None,
         }
     }
 
     /// Sets the handler that receives clicks and wheel ticks (C-75).
-    pub fn set_click_handler(&mut self, f: Box<dyn Fn(Click)>) {
+    pub fn set_click_handler(&mut self, f: Rc<dyn Fn(Click)>) {
         *self.shared.on_click.borrow_mut() = Some(f);
     }
 
@@ -581,17 +644,49 @@ impl CandidateWindow {
         self.hwnd
     }
 
+    fn is_live(&self, hwnd: HWND) -> bool {
+        // SAFETY: plain validity check on the handle.
+        !self.shared.destroyed.get() && unsafe { IsWindow(Some(hwnd)).as_bool() }
+    }
+
+    fn destroy_current(&mut self) {
+        if let Some(hwnd) = self.hwnd.take() {
+            let root = self.shared.uia_root.borrow_mut().take();
+            if let Some(root) = root {
+                // SAFETY: `root` is a live provider this window handed out; disconnecting it is a UIA system call.
+                let _ = unsafe { UiaDisconnectProvider(&root) };
+            }
+            *self
+                .shared
+                .uia_snapshot
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = None;
+            if self.is_live(hwnd) {
+                // SAFETY: destroys the live window this object created; WM_NCDESTROY reclaims `Shared`.
+                unsafe {
+                    let _ = DestroyWindow(hwnd);
+                }
+            }
+        }
+        self.owner = None;
+        self.visible = false;
+    }
+
     fn create(&mut self, owner: HWND) -> Option<HWND> {
         if !register_class() {
             return None;
         }
-        // C-73: the window is created under the per-monitor-v2 context of this thread; the previous context
-        // is restored straight away, so the process awareness is never changed (INV-15).
-        // SAFETY: the context switch is paired with the restore below.
-        let prev =
-            unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
-        // SAFETY: the class is registered; the Shared box outlives the window (CandidateWindow owns both and
-        // destroys the window first in Drop).
+        // Start with a fresh `Shared` preserving the click handler so `destroyed` starts false.
+        let click = self.shared.on_click.borrow().clone();
+        self.shared = new_shared(click);
+        let raw_shared = Rc::into_raw(self.shared.clone());
+        // C-73: the window is created under the per-monitor-v2 context of this thread; the RAII guard
+        // restores the previous context even on panic (INV-15, F-19).
+        // SAFETY: the context switch is paired with `DpiGuard::drop`.
+        let _dpi_guard = DpiGuard(unsafe {
+            SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)
+        });
+        // SAFETY: the class is registered; `raw_shared` is stored in `WM_NCCREATE` and reclaimed in `WM_NCDESTROY`.
         let hwnd = unsafe {
             CreateWindowExW(
                 WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST,
@@ -605,14 +700,25 @@ impl CandidateWindow {
                 if owner.0.is_null() { None } else { Some(owner) },
                 None,
                 Some(crate::register::module_handle().into()),
-                Some(&*self.shared as *const Shared as *const std::ffi::c_void),
+                Some(raw_shared as *const std::ffi::c_void),
             )
         };
-        // SAFETY: restores the context captured above.
-        unsafe {
-            SetThreadDpiAwarenessContext(prev);
+        match hwnd {
+            Ok(h) => {
+                self.owner = Some(owner);
+                Some(h)
+            }
+            Err(_) => {
+                // If WM_NCCREATE never ran (so WM_NCDESTROY did not reclaim `raw_shared`), reclaim it here.
+                if !self.shared.destroyed.get() {
+                    // SAFETY: `raw_shared` was created by `Rc::into_raw` above and not reclaimed by `WM_NCDESTROY`.
+                    unsafe {
+                        let _ = Rc::from_raw(raw_shared);
+                    }
+                }
+                None
+            }
         }
-        hwnd.ok()
     }
 
     /// Runs a drawing or measuring call with the renderer. A failed call drops the Direct2D and DirectWrite
@@ -646,6 +752,13 @@ impl CandidateWindow {
         host_rect: Option<RectPx>,
         last_good: &mut Option<RectPx>,
     ) -> Option<CaretSource> {
+        // F-03: if the owner window closed and destroyed our owned popup, or the owner changed, discard the
+        // dead/stale HWND and recreate cleanly.
+        if let Some(h) = self.hwnd
+            && (!self.is_live(h) || self.owner != Some(owner))
+        {
+            self.destroy_current();
+        }
         let was_visible = self.visible;
         if self.hwnd.is_none() {
             self.hwnd = Some(self.create(owner)?);
@@ -685,6 +798,12 @@ impl CandidateWindow {
             .as_ref()
             .map(|p| p.model.highlighted);
         let highlight = painted.model.highlighted;
+        let snap = build_uia_snapshot(x, y, &painted);
+        *self
+            .shared
+            .uia_snapshot
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(snap);
         *self.shared.painted.borrow_mut() = Some(painted);
         // SAFETY: the window is live; SWP_NOACTIVATE keeps focus where it is (C-70). The layered contents and
         // position were set by `render`; this makes the window visible on top without activating it.
@@ -711,27 +830,43 @@ impl CandidateWindow {
         }
         self.visible = true;
         // C-76: the list opens, and its highlight moved.
+        let uia_snap = self.shared.uia_snapshot.clone();
         if !was_visible {
-            crate::uia::raise_list_event(hwnd, UIA_MenuOpenedEventId);
+            crate::uia::raise_list_event(hwnd, uia_snap.clone(), UIA_MenuOpenedEventId);
         }
         if !was_visible || prev_highlight != Some(highlight) {
-            crate::uia::raise_item_selected(hwnd, highlight);
+            crate::uia::raise_item_selected(hwnd, uia_snap, highlight);
         }
         Some(source)
     }
 
     /// Hides the window (C-62, C-71). Raises the hide event when it was visible (C-77).
     pub fn hide(&mut self) {
-        if let Some(hwnd) = self.hwnd
-            && self.visible
-        {
-            // SAFETY: the window is live while `self.hwnd` is Some.
-            unsafe {
-                let _ = ShowWindow(hwnd, SW_HIDE);
-                NotifyWinEvent(EVENT_IME_HIDE, hwnd, OBJID_CLIENT, 0);
+        *self
+            .shared
+            .uia_snapshot
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = None;
+        if let Some(hwnd) = self.hwnd {
+            if !self.is_live(hwnd) {
+                self.hwnd = None;
+                self.owner = None;
+                self.visible = false;
+                return;
             }
-            // C-76: the list closes.
-            crate::uia::raise_list_event(hwnd, UIA_MenuClosedEventId);
+            if self.visible {
+                // SAFETY: `self.is_live(hwnd)` confirmed the window is still alive.
+                unsafe {
+                    let _ = ShowWindow(hwnd, SW_HIDE);
+                    NotifyWinEvent(EVENT_IME_HIDE, hwnd, OBJID_CLIENT, 0);
+                }
+                // C-76: the list closes.
+                crate::uia::raise_list_event(
+                    hwnd,
+                    self.shared.uia_snapshot.clone(),
+                    UIA_MenuClosedEventId,
+                );
+            }
         }
         self.visible = false;
     }
@@ -770,19 +905,7 @@ fn client_rect_on_screen(owner: HWND) -> RectPx {
 
 impl Drop for CandidateWindow {
     fn drop(&mut self) {
-        if let Some(hwnd) = self.hwnd.take() {
-            // C-76, fix_note.md §4 item 3: UI Automation releases the root provider before the window goes, so no
-            // provider of this window is held on its behalf afterwards.
-            let root = self.shared.uia_root.borrow_mut().take();
-            if let Some(root) = root {
-                // SAFETY: `root` is a live provider this window handed out; disconnecting it is a UIA system call.
-                let _ = unsafe { UiaDisconnectProvider(&root) };
-            }
-            // SAFETY: destroys the window this object created; WM_NCDESTROY clears its user data pointer.
-            unsafe {
-                let _ = DestroyWindow(hwnd);
-            }
-        }
+        self.destroy_current();
     }
 }
 
@@ -941,8 +1064,10 @@ mod tests {
         // The wheel and the click paths reach the handler through `fire`, inside `contain`, as `wnd_proc` does.
         let shared = Shared {
             painted: RefCell::new(None),
-            on_click: RefCell::new(Some(Box::new(|_| panic!("handler fails")))),
+            on_click: RefCell::new(Some(Rc::new(|_| panic!("handler fails")))),
             uia_root: RefCell::new(None),
+            uia_snapshot: Arc::new(Mutex::new(None)),
+            destroyed: Cell::new(false),
         };
         let result = contain(
             || {

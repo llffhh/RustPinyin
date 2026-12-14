@@ -1,11 +1,12 @@
 //! The broker's shared state and request handling (C-39, C-47 to C-54). Everything the server threads
 //! touch sits behind one mutex, so requests are applied one at a time.
 
-use std::io::{BufReader, BufWriter, Write};
+use std::collections::VecDeque;
+use std::io::{Cursor, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::Sender;
+use std::sync::mpsc::{SyncSender, TrySendError};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use rpy_core::ipc::{ClientKind, LearnRecordWire, Request, Response};
@@ -50,6 +51,24 @@ fn error(code: &str) -> Response {
     }
 }
 
+/// Previous section handles kept briefly so in-flight `OpenFileMappingW` calls do not race with `publish`.
+const LAYER_GRACE_KEEP: usize = 2;
+
+/// Maximum bytes `reload_config` reads when snapshotting `config.toml` (64 KiB + 1 sentinel byte).
+const CONFIG_SNAP_LIMIT: usize = 64 * 1024 + 1;
+
+/// Maximum bytes `import` reads outside the mutex (50 MiB store cap + 1 sentinel byte so `UserStore::import`
+/// still returns `E-09` for oversized files).
+const IMPORT_READ_LIMIT: usize = 50 * 1024 * 1024 + 1;
+
+/// Snapshot of `config.toml` used by `reload_config` so `Missing` and `ReadError` never collide.
+#[derive(PartialEq, Eq)]
+enum ConfigSnapshot {
+    Missing,
+    Bytes(Vec<u8>),
+    ReadError,
+}
+
 /// The currently published user layer (C-47).
 struct Layer {
     name: String,
@@ -62,14 +81,15 @@ struct Inner {
     /// The UTC day (seconds / 86400) of the last backup taken for a write (C-33).
     backed_up_day: Option<u64>,
     config: Config,
-    config_text: Option<String>,
+    config_snap: Option<ConfigSnapshot>,
     config_error: Option<String>,
     script: Script,
     generation: u64,
     layer: Option<Layer>,
+    prev_layers: VecDeque<Layer>,
     last_error: Option<String>,
     recovered: Option<String>,
-    subscribers: Vec<(u64, Sender<Response>)>,
+    subscribers: Vec<(u64, SyncSender<Response>)>,
     next_subscriber: u64,
     owner_sid: String,
 }
@@ -130,11 +150,12 @@ impl Service {
                 store,
                 backed_up_day: newest_backup(data_dir).map(|t| t / SECONDS_PER_DAY),
                 config: Config::default(),
-                config_text: None,
+                config_snap: None,
                 config_error: None,
                 script,
                 generation: 0,
                 layer: None,
+                prev_layers: VecDeque::new(),
                 last_error: None,
                 recovered,
                 subscribers: Vec::new(),
@@ -162,7 +183,7 @@ impl Service {
     }
 
     /// Registers a Tip client for `UserLayerChanged` pushes. Returns the subscription id.
-    pub fn subscribe(&self, tx: Sender<Response>) -> u64 {
+    pub fn subscribe(&self, tx: SyncSender<Response>) -> u64 {
         let mut inner = self.lock();
         let id = inner.next_subscriber;
         inner.next_subscriber += 1;
@@ -174,13 +195,23 @@ impl Service {
         self.lock().subscribers.retain(|(s, _)| *s != id);
     }
 
-    /// Re-reads `config.toml` when its text changed (C-38, C-53). A missing file means the default config. An
-    /// invalid file keeps the last valid config and records its error code.
+    /// Re-reads `config.toml` when its contents or state changed (C-38, C-53). A missing file means the
+    /// default config. An invalid or unreadable file keeps the last valid config and records its error code.
     pub fn reload_config(&self) {
         let path = self.shared_dir.join("config.toml");
-        let text = std::fs::read_to_string(&path).ok();
+        let snap = match std::fs::File::open(&path) {
+            Ok(f) => {
+                let mut buf = Vec::new();
+                match f.take(CONFIG_SNAP_LIMIT as u64).read_to_end(&mut buf) {
+                    Ok(_) => ConfigSnapshot::Bytes(buf),
+                    Err(_) => ConfigSnapshot::ReadError,
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => ConfigSnapshot::Missing,
+            Err(_) => ConfigSnapshot::ReadError,
+        };
         let mut inner = self.lock();
-        if text == inner.config_text {
+        if inner.config_snap.as_ref() == Some(&snap) {
             return;
         }
         match load_config(&path) {
@@ -198,7 +229,7 @@ impl Service {
                 inner.config_error = Some(code);
             }
         }
-        inner.config_text = text;
+        inner.config_snap = Some(snap);
     }
 
     /// Records an event in the broker log.
@@ -210,6 +241,9 @@ impl Service {
     pub fn close_layers(&self) {
         let mut inner = self.lock();
         if let Some(l) = inner.layer.take() {
+            section::close(l.handle);
+        }
+        while let Some(l) = inner.prev_layers.pop_front() {
             section::close(l.handle);
         }
     }
@@ -334,19 +368,30 @@ impl Service {
         if !valid_local_path(path) {
             return error("E-22");
         }
-        let inner = self.lock();
-        let file = match std::fs::File::create(path) {
+        // Serialize under lock, then perform all disk I/O outside `Mutex<Inner>` so slow or failing I/O
+        // never stalls other clients (F-10).
+        let (buf, entries) = {
+            let inner = self.lock();
+            let mut buf = Vec::new();
+            match inner.store.export(&mut buf) {
+                Ok(entries) => (buf, entries),
+                Err(_) => return error("E-11"),
+            }
+        };
+        let mut file = match std::fs::File::create(path) {
             Ok(f) => f,
             Err(_) => return error("E-11"),
         };
-        let mut out = BufWriter::new(file);
-        let written = inner.store.export(&mut out);
-        let flushed = out.flush();
-        match (written, flushed) {
-            (Ok(entries), Ok(())) => Response::Exported { entries },
-            _ => {
+        if !is_disk_file(&file) {
+            drop(file);
+            let _ = std::fs::remove_file(path);
+            return error("E-22");
+        }
+        match file.write_all(&buf).and_then(|()| file.flush()) {
+            Ok(()) => Response::Exported { entries },
+            Err(_) => {
                 // C-49 / E-11: a partial export file is removed.
-                drop(out);
+                drop(file);
                 let _ = std::fs::remove_file(path);
                 error("E-11")
             }
@@ -357,13 +402,25 @@ impl Service {
         if !valid_local_path(path) {
             return error("E-22");
         }
+        // Open, verify disk file, and buffer outside `Mutex<Inner>` before taking the daily backup or lock.
         let file = match std::fs::File::open(path) {
             Ok(f) => f,
             Err(_) => return error("E-09"),
         };
+        if !is_disk_file(&file) {
+            return error("E-22");
+        }
+        let mut bytes = Vec::new();
+        if file
+            .take(IMPORT_READ_LIMIT as u64)
+            .read_to_end(&mut bytes)
+            .is_err()
+        {
+            return error("E-09");
+        }
         let mut inner = self.lock();
-        let mut input = BufReader::new(file);
         self.backup_before_write(&mut inner);
+        let mut input = Cursor::new(&bytes);
         match inner.store.import(&mut input) {
             Ok(report) => {
                 let first_errors: Vec<(usize, String)> = report
@@ -383,6 +440,7 @@ impl Service {
                     Err(code) => self.stored_error(&mut inner, code),
                 }
             }
+            Err(e) if e.code() == "E-06" => self.stored_error(&mut inner, e.code()),
             Err(e) => error(e.code()),
         }
     }
@@ -476,13 +534,36 @@ fn create_layer(
     Err("E-06")
 }
 
-/// Compiles the store into a fresh section and announces it (C-47). The old section is closed.
+/// Verifies that an opened handle refers to an on-disk file, not a console, pipe, or char device (F-10).
+#[cfg(windows)]
+fn is_disk_file(file: &std::fs::File) -> bool {
+    use std::os::windows::io::AsRawHandle;
+
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::Storage::FileSystem::{FILE_TYPE_DISK, GetFileType};
+
+    // SAFETY: `file` owns the live OS handle for the duration of the call.
+    unsafe { GetFileType(HANDLE(file.as_raw_handle())) == FILE_TYPE_DISK }
+}
+
+#[cfg(not(windows))]
+fn is_disk_file(_file: &std::fs::File) -> bool {
+    true
+}
+
+/// Compiles the store into a fresh section and announces it (C-47). Previous sections are kept briefly in a
+/// small grace ring so in-flight `OpenFileMappingW` calls complete cleanly.
 fn publish(inner: &mut Inner, log: &Log) -> Result<(), &'static str> {
     let bytes = inner.store.compile_layer().map_err(|e| e.code())?;
     let next = inner.generation + 1;
     let (name, handle) = create_layer(&bytes, &inner.owner_sid, next)?;
     if let Some(old) = inner.layer.take() {
-        section::close(old.handle);
+        inner.prev_layers.push_back(old);
+        while inner.prev_layers.len() > LAYER_GRACE_KEEP {
+            if let Some(expired) = inner.prev_layers.pop_front() {
+                section::close(expired.handle);
+            }
+        }
     }
     inner.generation = next;
     inner.layer = Some(Layer {
@@ -491,8 +572,10 @@ fn publish(inner: &mut Inner, log: &Log) -> Result<(), &'static str> {
         handle,
     });
     inner.subscribers.retain(|(_, tx)| {
-        tx.send(Response::UserLayerChanged { generation: next })
-            .is_ok()
+        !matches!(
+            tx.try_send(Response::UserLayerChanged { generation: next }),
+            Err(TrySendError::Disconnected(_))
+        )
     });
     log.event(
         "layer_published",

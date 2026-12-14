@@ -16,6 +16,7 @@ use windows::Win32::Foundation::{
 use windows::Win32::Security::Authorization::{
     ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
 };
+use windows::Win32::Security::Cryptography::{BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom};
 use windows::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
 use windows::Win32::System::Memory::{
     CreateFileMappingW, FILE_MAP_WRITE, MapViewOfFile, PAGE_READWRITE, UnmapViewOfFile,
@@ -83,10 +84,19 @@ impl Drop for Descriptor {
 /// it only existed because a colliding name could hand back another broker's section (C-47).
 pub fn create(name: &str, bytes: &[u8], owner_sid: &str) -> Result<isize, CreateError> {
     // The OWNER RIGHTS ACE removes the owner's implicit READ_CONTROL and WRITE_DAC, so even the owning user cannot
-    // change the DACL of the section (hardening; same-user processes are inside TB-2 in any case).
-    let descriptor = Descriptor::from_sddl(&format!(
-        "D:(A;;0x{SECTION_MAP_READ:04X};;;{owner_sid})(A;;0x{SECTION_MAP_READ:04X};;;OW)"
-    ))?;
+    // change the DACL of the section. When running at Medium integrity or higher (production), also set
+    // `S:(ML;;NRNW;;;ME)` (NO_READ_UP | NO_WRITE_UP) so Low-IL processes cannot read the user layer (C-47, C-48).
+    let medium_or_higher = rpy_core::win::own_identity()
+        .map(|i| i.integrity_rid >= rpy_core::win::INTEGRITY_MEDIUM)
+        .unwrap_or(true);
+    let sddl = if medium_or_higher {
+        format!(
+            "D:(A;;0x{SECTION_MAP_READ:04X};;;{owner_sid})(A;;0x{SECTION_MAP_READ:04X};;;OW)S:(ML;;NRNW;;;ME)"
+        )
+    } else {
+        format!("D:(A;;0x{SECTION_MAP_READ:04X};;;{owner_sid})(A;;0x{SECTION_MAP_READ:04X};;;OW)")
+    };
+    let descriptor = Descriptor::from_sddl(&sddl)?;
     let attributes = SECURITY_ATTRIBUTES {
         nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
         lpSecurityDescriptor: descriptor.0.0,
@@ -156,11 +166,27 @@ pub fn close(handle: isize) {
     }
 }
 
-/// A section name unique to this process (C-47). The pid keeps the name readable in diagnostics, and the sequence
-/// number makes it unique. A name left over from a squatting process is caught by `ERROR_ALREADY_EXISTS`.
+/// Returns 64 bits of OS cryptographic randomness for unpredictable section names.
+fn random_u64() -> u64 {
+    let mut bytes = [0u8; 8];
+    // SAFETY: `bytes` is a valid 8-byte stack buffer; `None` selects the system-preferred RNG.
+    let ok = unsafe { BCryptGenRandom(None, &mut bytes, BCRYPT_USE_SYSTEM_PREFERRED_RNG) };
+    if ok.is_ok() {
+        u64::from_ne_bytes(bytes)
+    } else {
+        // Fallback mixes pointer address and monotonic counter if BCryptGenRandom ever fails.
+        let addr = (&bytes as *const [u8; 8]) as u64;
+        addr.rotate_left(17) ^ NAME_SEQ.load(Ordering::Relaxed)
+    }
+}
+
+/// A section name unique and unpredictable to this process (C-47). The pid keeps the name readable in
+/// diagnostics, the sequence number prevents same-process collisions, and the CSPRNG suffix prevents
+/// squatting/DoS of predictable names.
 pub fn name_for(pid: u32, generation: u64) -> String {
     let seq = NAME_SEQ.fetch_add(1, Ordering::Relaxed);
-    format!("Local\\rpy-layer-{pid}-{generation}-{seq}")
+    let rand = random_u64();
+    format!("Local\\rpy-layer-{pid}-{generation}-{seq}-{rand:016x}")
 }
 
 #[cfg(test)]
