@@ -29,7 +29,7 @@ Download the MSI and its `.sha256` file from the [Releases page](https://github.
 | Shift (tap) | Chinese / English |
 | Ctrl+Shift+F | Simplified / Traditional |
 | `1`-`9`, Space, mouse click | Choose a candidate |
-| `=` / `-` (also PageDown / PageUp) | Next / previous page |
+| `/` / `.` (also PageDown / PageUp) | Next / previous page |
 | Enter / Esc | Commit the pinyin as typed / cancel |
 
 ## Building from source

@@ -31,7 +31,7 @@
 
   <Package Name="RustPinyin" Manufacturer="RustPinyin contributors" Version="$(var.Version)"
            UpgradeCode="88C338F3-1FAF-4733-BD88-34636F91EAF2" Scope="perMachine"
-           InstallerVersion="500" Compressed="yes" Language="2052">
+           InstallerVersion="500" Compressed="yes" Language="1028">
     <SummaryInformation Description="RustPinyin: Windows 11 full-pinyin input method (M1)" />
 
     <!-- C-84: the build number is read from the registry, 64-bit view, as a raw REG_SZ value. The Installer's own
@@ -183,11 +183,15 @@
                  Before="ShutdownBroker" Sequence="execute" />
     <CustomAction Id="ShutdownBroker" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec64" Execute="deferred"
                   Impersonate="yes" Return="ignore" />
-    <SetProperty Id="StartBroker"
-                 Value="&quot;[System64Folder]cmd.exe&quot; /c start &quot;&quot; /b &quot;[INSTALLFOLDER]rpy-broker.exe&quot;"
-                 Before="StartBroker" Sequence="execute" />
-    <CustomAction Id="StartBroker" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec64" Execute="deferred"
-                  Impersonate="yes" Return="ignore" />
+    <!-- Launch rpy-broker.exe asynchronously after InstallFinalize so Windows Installer does not block waiting on
+         WixQuietExec64's stdout/stderr pipes held open by the long-running broker process. rpy-broker.exe is a
+         GUI-subsystem executable (no console window). -->
+    <CustomAction Id="StartBroker"
+                  FileRef="RpyBrokerExe"
+                  ExeCommand=""
+                  Execute="immediate"
+                  Impersonate="yes"
+                  Return="asyncNoWait" />
 
     <!-- Order: shut down broker before RemoveFiles on uninstall/upgrade; unregistration before RemoveFiles on
          uninstall only (not on a major upgrade, which must keep the new registration); registration after
@@ -197,7 +201,7 @@
       <Custom Action="UnregisterTip" Before="RemoveFiles" Condition="REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
       <Custom Action="RegisterTip" After="InstallFiles" Condition="NOT REMOVE" />
       <Custom Action="EnableIme" After="RegisterTip" Condition="NOT REMOVE AND ENABLE_FOR_USER = 1" />
-      <Custom Action="StartBroker" After="EnableIme" Condition="NOT REMOVE" />
+      <Custom Action="StartBroker" After="InstallFinalize" Condition="NOT REMOVE" />
     </InstallExecuteSequence>
   </Package>
 </Wix>

@@ -135,7 +135,7 @@ pub fn load_user_settings(shared: Option<&Path>) -> UserSettings {
 fn unreachable_default() -> Config {
     Config {
         fuzzy: Vec::new(),
-        abbreviation: true,
+        abbreviation: false,
         traditional_hotkey: true,
         page_size: 5,
         learning: true,

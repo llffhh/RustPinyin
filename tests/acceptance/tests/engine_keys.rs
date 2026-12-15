@@ -476,8 +476,14 @@ fn c16_period_slash_apostrophe_keep_their_composing_meaning() {
     let o = press(&mut e, Key::Punct('.'));
     assert_eq!(o.commit, None, "C-16: . pages while composing");
     assert_eq!(e.view().page, 0);
-    assert!(!press(&mut e, Key::Punct('-')).handled, "C-16: - is not handled while composing");
-    assert!(!press(&mut e, Key::Punct('=')).handled, "C-16: = is not handled while composing");
+    assert!(
+        !press(&mut e, Key::Punct('-')).handled,
+        "C-16: - is not handled while composing"
+    );
+    assert!(
+        !press(&mut e, Key::Punct('=')).handled,
+        "C-16: = is not handled while composing"
+    );
     let o = press(&mut e, Key::Punct('\''));
     assert_eq!(o.commit, None, "C-16: ' is the separator while composing");
     assert_eq!(e.view().inline_text, "shi'");
@@ -647,7 +653,7 @@ fn c20_would_handle_matches_handle_key_and_changes_nothing() {
 fn c21_engine_config_defaults() {
     let d = EngineConfig::default();
     assert!(d.fuzzy.is_empty(), "A.2: default fuzzy is empty");
-    assert!(d.abbreviation, "A.2: default abbreviation is true");
+    assert!(!d.abbreviation, "A.2: default abbreviation is false");
     assert_eq!(d.page_size, 5, "A.2: default page_size is 5");
 }
 

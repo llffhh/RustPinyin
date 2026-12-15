@@ -241,6 +241,68 @@ fn parse_essay(file: &str, text: &str) -> Result<HashMap<String, u32>, Failure> 
     Ok(out)
 }
 
+/// Normalizes OpenCC orthodox / legacy Traditional character variants to modern Taiwan standard
+/// Traditional forms (e.g., `喫` -> `吃`, `爲` -> `為`, `裏` -> `裡`, `羣` -> `群`).
+fn tw_variant(c: char) -> char {
+    match c {
+        '喫' => '吃',
+        '爲' => '為',
+        '羣' => '群',
+        '啓' => '啟',
+        '峯' => '峰',
+        '綫' => '線',
+        '衞' => '衛',
+        '裏' => '裡',
+        '衆' => '眾',
+        '着' => '著',
+        '牀' => '床',
+        '祕' => '秘',
+        '眞' => '真',
+        '麪' => '麵',
+        '歎' => '嘆',
+        '畧' => '略',
+        '敍' => '敘',
+        '敎' => '教',
+        '靑' => '青',
+        '纔' => '才',
+        '溼' => '濕',
+        '硏' => '研',
+        '絶' => '絕',
+        '鷄' => '雞',
+        '舘' => '館',
+        '窓' => '窗',
+        '氷' => '冰',
+        '册' => '冊',
+        '説' => '說',
+        '閲' => '閱',
+        '脱' => '脫',
+        '悦' => '悅',
+        '税' => '稅',
+        '鋭' => '銳',
+        '兑' => '兌',
+        '恒' => '恆',
+        '却' => '卻',
+        '卽' => '即',
+        '旣' => '既',
+        '槪' => '概',
+        '値' => '值',
+        '飜' => '翻',
+        '鑒' => '鑑',
+        '粧' => '妝',
+        '户' => '戶',
+        '温' => '溫',
+        '强' => '強',
+        '猪' => '豬',
+        '猫' => '貓',
+        '脚' => '腳',
+        other => other,
+    }
+}
+
+fn normalize_tw(s: &str) -> String {
+    s.chars().map(tw_variant).collect()
+}
+
 /// Builds the system lexicon (C-28). Weights come from the essay, or from the dict when the essay has no
 /// entry. Essay-only words get their readings from the dict's single-syllable character readings; a word
 /// whose reading cannot be settled (unknown or ambiguous character) is dropped and counted.
@@ -264,7 +326,7 @@ fn rime_entries(pairs: &[DictPair], essay: &HashMap<String, u32>) -> (Vec<LexEnt
         dict_texts.insert(p.text.clone());
         let weight = essay.get(&p.text).copied().unwrap_or(p.weight);
         let slot = merged
-            .entry((p.text.clone(), p.syllables.clone()))
+            .entry((normalize_tw(&p.text), p.syllables.clone()))
             .or_insert(0);
         *slot = (*slot).max(weight);
     }
@@ -291,7 +353,8 @@ fn rime_entries(pairs: &[DictPair], essay: &HashMap<String, u32>) -> (Vec<LexEnt
             }
         }
         if settled && !syllables.is_empty() {
-            merged.insert((word.clone(), syllables), *count);
+            let slot = merged.entry((normalize_tw(word), syllables)).or_insert(0);
+            *slot = (*slot).max(*count);
         } else {
             dropped += 1;
         }
@@ -388,14 +451,20 @@ fn build_opencc(
 ) -> Result<String, Failure> {
     let phrases_text = read_input(phrases_path)?;
     let chars_text = read_input(chars_path)?;
-    let phrases = parse_opencc(phrases_path, &phrases_text, false)?;
+    let phrases: Vec<(String, Vec<String>)> = parse_opencc(phrases_path, &phrases_text, false)?
+        .into_iter()
+        .map(|(k, v)| (k, v.into_iter().map(|s| normalize_tw(&s)).collect()))
+        .collect();
     let chars_rows = parse_opencc(chars_path, &chars_text, true)?;
     let chars: Vec<(char, Vec<char>)> = chars_rows
         .into_iter()
         .map(|(k, v)| {
             (
                 k.chars().next().unwrap_or('\0'),
-                v.iter().filter_map(|s| s.chars().next()).collect(),
+                v.iter()
+                    .filter_map(|s| s.chars().next())
+                    .map(tw_variant)
+                    .collect(),
             )
         })
         .collect();
@@ -510,5 +579,48 @@ mod tests {
         assert!(parse_opencc("STPhrases.txt", "发\t\n", false).is_err());
         assert!(parse_opencc("STPhrases.txt", "\t發\n", false).is_err());
         assert!(parse_opencc("STPhrases.txt", "没有制表符\n", false).is_err());
+    }
+
+    #[test]
+    fn taiwan_variants_normalize_orthodox_forms_and_keep_max_weight() {
+        assert_eq!(normalize_tw("喫飯"), "吃飯");
+        assert_eq!(
+            normalize_tw("爲什麼在這裏看羣眾説話"),
+            "為什麼在這裡看群眾說話"
+        );
+        let pairs = vec![
+            DictPair {
+                text: "吃".into(),
+                syllables: vec![syl("chi")],
+                weight: 10,
+            },
+            DictPair {
+                text: "喫".into(),
+                syllables: vec![syl("chi")],
+                weight: 10,
+            },
+            DictPair {
+                text: "飯".into(),
+                syllables: vec![syl("fan")],
+                weight: 10,
+            },
+        ];
+        let mut essay = HashMap::new();
+        essay.insert("吃".into(), 805);
+        essay.insert("喫".into(), 65597);
+        essay.insert("喫飯".into(), 31690);
+        let (entries, dropped) = rime_entries(&pairs, &essay);
+        assert_eq!(dropped, 0);
+        let chi = entries
+            .iter()
+            .find(|e| e.text == "吃" && e.syllables == vec![syl("chi")])
+            .expect("normalized 吃");
+        assert_eq!(chi.weight, 65597);
+        let chifan = entries
+            .iter()
+            .find(|e| e.text == "吃飯" && e.syllables == vec![syl("chi"), syl("fan")])
+            .expect("normalized 吃飯");
+        assert_eq!(chifan.weight, 31690);
+        assert!(!entries.iter().any(|e| e.text.contains('喫')));
     }
 }

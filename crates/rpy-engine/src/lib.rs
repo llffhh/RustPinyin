@@ -114,7 +114,7 @@ impl Default for EngineConfig {
     fn default() -> Self {
         EngineConfig {
             fuzzy: Vec::new(),
-            abbreviation: true,
+            abbreviation: false,
             page_size: 5,
         }
     }

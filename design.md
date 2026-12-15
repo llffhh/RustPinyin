@@ -140,7 +140,7 @@ pub enum FuzzyPair { ZZh, CCh, SSh, LN, FH, RL, AnAng, EnEng, InIng, IanIang, Ua
 
 pub struct EngineConfig {
     pub fuzzy: Vec<FuzzyPair>,   // duplicates ignored; default empty
-    pub abbreviation: bool,      // default true
+    pub abbreviation: bool,      // default false
     pub page_size: u8,           // 3..=9, default 5
 }
 impl Default for EngineConfig;
@@ -418,7 +418,7 @@ pub fn scopes_from_query(q: ScopeQuery<'_>) -> Vec<ScopeKind>;
   schema = 1
   [input]
   fuzzy = []                  # any of "z-zh","c-ch","s-sh","l-n","f-h","r-l","an-ang","en-eng","in-ing","ian-iang","uan-uang"
-  abbreviation = true
+  abbreviation = false
   traditional_hotkey = true   # false turns Ctrl+Shift+F off (it then reaches the app)
   [candidates]
   page_size = 5               # 3..=9

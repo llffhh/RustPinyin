@@ -179,7 +179,7 @@ impl Default for Config {
     fn default() -> Self {
         Config {
             fuzzy: Vec::new(),
-            abbreviation: true,
+            abbreviation: false,
             traditional_hotkey: true,
             page_size: 5,
             learning: true,
@@ -235,7 +235,7 @@ pub fn default_config_text() -> &'static str {
      # Any of \"z-zh\", \"c-ch\", \"s-sh\", \"l-n\", \"f-h\", \"r-l\", \"an-ang\", \"en-eng\", \"in-ing\",\n\
      # \"ian-iang\", \"uan-uang\".\n\
      fuzzy = []\n\
-     abbreviation = true\n\
+     abbreviation = false\n\
      # false turns Ctrl+Shift+F off, so the key reaches the application.\n\
      traditional_hotkey = true\n\
      \n\

@@ -38,14 +38,14 @@ fn c37_missing_keys_take_defaults() {
         parse("[dictionary]\nlearning = true\n[appearance]\ntheme = \"system\"\nfont_size_pt = 0\n")
             == Config::default()
     );
-    assert!(parse("[input]\nfuzzy = []\nabbreviation = true\ntraditional_hotkey = true\n") == Config::default());
+    assert!(parse("[input]\nfuzzy = []\nabbreviation = false\ntraditional_hotkey = true\n") == Config::default());
 }
 
 #[test]
 fn c37_default_engine_config() {
     let e = Config::default().engine_config();
     assert!(e.fuzzy.is_empty(), "C-37: fuzzy = []");
-    assert!(e.abbreviation, "C-37: abbreviation = true");
+    assert!(!e.abbreviation, "C-37: abbreviation = false");
     assert_eq!(e.page_size, 5, "C-37: page_size = 5");
 }
 

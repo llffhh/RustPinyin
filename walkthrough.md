@@ -42,8 +42,8 @@ Press **Win+Space** until RustPinyin appears, or pick it from the language switc
 | Space | Choose the highlighted candidate. |
 | Enter | Commit the pinyin text as shown, with no learning. |
 | Esc | Cancel the composition. |
-| `=`, PageDown, Down | Next page. |
-| `-`, PageUp, Up | Previous page. |
+| `/`, PageDown, Down | Next page. |
+| `.`, PageUp, Up | Previous page. |
 | Left, Right | Move the highlight. |
 | Mouse click | Click a candidate to choose it. |
 
@@ -69,7 +69,7 @@ no later than the start of your next composition.
 schema = 1
 [input]
 fuzzy = []                  # any of "z-zh","c-ch","s-sh","l-n","f-h","r-l","an-ang","en-eng","in-ing","ian-iang","uan-uang"
-abbreviation = true
+abbreviation = false
 traditional_hotkey = true   # false turns Ctrl+Shift+F off (it then reaches the app)
 [candidates]
 page_size = 5               # 3 to 9
