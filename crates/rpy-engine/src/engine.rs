@@ -26,7 +26,10 @@ const USER_WEIGHT: f64 = u32::MAX as f64;
 /// Maximum walk steps per starting position to prevent exponential blowup on ambiguous input (C-24, F-15).
 const MAX_WALK_VISITS: usize = 2048;
 /// Maximum matches collected per starting position (F-15).
-const MAX_MATCHES_PER_POS: usize = 512;
+const MAX_MATCHES_PER_POS: usize = 4096;
+/// Maximum matches kept from a single `(pattern, source)` lookup so high-cardinality prefix syllables
+/// (e.g. `yu` or `ji` with >512 entries) cannot starve longer syllables (`yue`, `jia`, ...).
+const MAX_MATCHES_PER_LOOKUP: usize = 256;
 /// Maximum number of session overlay entries kept in memory (F-34).
 const MAX_OVERLAY: usize = 256;
 /// Tag of each lexicon source in the search, for the origin of a match.
@@ -287,6 +290,20 @@ fn walk(
             prefix = true;
             let mut found = Vec::new();
             source.lookup(pattern, &mut found);
+            if found.len() > MAX_MATCHES_PER_LOOKUP {
+                found.sort_by(|a, b| {
+                    let ra = match *tag {
+                        TAG_SYSTEM => u64::from(a.weight),
+                        _ => a.last_used.unwrap_or(0),
+                    };
+                    let rb = match *tag {
+                        TAG_SYSTEM => u64::from(b.weight),
+                        _ => b.last_used.unwrap_or(0),
+                    };
+                    rb.cmp(&ra).then_with(|| a.text.cmp(&b.text))
+                });
+                found.truncate(MAX_MATCHES_PER_LOOKUP);
+            }
             for entry in found {
                 if out.len() >= MAX_MATCHES_PER_POS {
                     break;
@@ -590,6 +607,11 @@ impl Engine {
         let mut from: Vec<Vec<usize>> = vec![Vec::new(); n + 1];
         for (i, e) in edges.iter().enumerate() {
             from[e.start].push(i);
+        }
+        // Visit longer-covering edges first (e.g. `yue` before `yu`, `jia` before `ji`) so whole-syllable
+        // matches are always explored before shorter prefixes.
+        for list in &mut from {
+            list.sort_by(|&a, &b| edges[b].end.cmp(&edges[a].end));
         }
         let lexicons = self.lexicons();
         let exact: Vec<Option<Syllable>> = edges
@@ -1435,5 +1457,62 @@ mod tests {
             start.elapsed()
         );
         assert!(!engine.view().candidates.is_empty());
+    }
+
+    #[test]
+    fn long_syllable_is_not_starved_by_large_prefix_syllable() {
+        let mut entries = Vec::new();
+        for i in 0..700u32 {
+            entries.push(LexEntry {
+                text: format!("鱼{i}"),
+                syllables: vec![syl("yu")],
+                weight: 1000 - i,
+                last_used: None,
+            });
+            entries.push(LexEntry {
+                text: format!("机{i}"),
+                syllables: vec![syl("ji")],
+                weight: 1000 - i,
+                last_used: None,
+            });
+        }
+        entries.push(LexEntry {
+            text: "月".into(),
+            syllables: vec![syl("yue")],
+            weight: 66349,
+            last_used: None,
+        });
+        entries.push(LexEntry {
+            text: "家".into(),
+            syllables: vec![syl("jia")],
+            weight: 50000,
+            last_used: None,
+        });
+        let sources = LexiconSet {
+            system: Some(Arc::new(MemoryLexicon::new(SourceKind::System, entries))),
+            ..LexiconSet::default()
+        };
+        let mut engine = Engine::new(EngineConfig::default(), sources).unwrap();
+        for (input, expected) in [("yue", "月"), ("jia", "家")] {
+            for ch in input.chars() {
+                engine.handle_key(&KeyEvent {
+                    key: Key::Letter(ch),
+                    shift: false,
+                    ctrl: false,
+                    alt: false,
+                });
+            }
+            assert_eq!(
+                engine.view().candidates[0].text,
+                expected,
+                "{input} should not be starved by >512 prefix-syllable entries"
+            );
+            engine.handle_key(&KeyEvent {
+                key: Key::Escape,
+                shift: false,
+                ctrl: false,
+                alt: false,
+            });
+        }
     }
 }
