@@ -605,8 +605,11 @@ fn register_class() -> bool {
 }
 
 /// Removes the window class of this DLL image when called outside `DllMain` (never under the OS Loader Lock, SEC-04).
-#[allow(dead_code)]
 pub(crate) fn unregister_class(hinst: HINSTANCE) {
+    let _lock = lock_class();
+    if windows_alive() > 0 || !CLASS_OK.load(Ordering::SeqCst) {
+        return;
+    }
     CLASS_OK.store(false, Ordering::SeqCst);
     // SAFETY: the class name is a static NUL-terminated string; `hinst` is this DLL's module handle.
     let _ = unsafe { UnregisterClassW(PCWSTR(CLASS_NAME.as_ptr()), Some(hinst)) };

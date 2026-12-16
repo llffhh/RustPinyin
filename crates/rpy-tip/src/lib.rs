@@ -217,7 +217,17 @@ compile_error!(
 #[cfg(windows)]
 #[unsafe(no_mangle)]
 pub extern "system" fn DllCanUnloadNow() -> i32 {
-    rpy_core::ffi_guard(|| if register::in_use() { 1 } else { 0 })
+    rpy_core::ffi_guard(|| {
+        if register::in_use() {
+            1
+        } else {
+            // C-68 / SEC-04: unregister the window class outside DllMain (never under the OS Loader Lock)
+            // once no COM objects, server locks, or candidate windows remain. If the host keeps the DLL
+            // loaded after S_OK, `register_class()` re-registers the class on next window creation.
+            window::unregister_class(register::module_handle().into());
+            0
+        }
+    })
 }
 
 /// Exported: C-56. Registers the COM class and the TSF profile and categories, or rolls back and returns a
