@@ -11,6 +11,5 @@ store = ["dep:rusqlite"]
 
 [dependencies]
 rpy-engine.workspace = true
-memmap2.workspace = true
 xxhash-rust.workspace = true
 rusqlite = { workspace = true, optional = true }

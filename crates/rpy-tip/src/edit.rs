@@ -20,6 +20,7 @@ pub type EditFn = Box<dyn FnOnce(u32) -> Result<()>>;
 /// A one-shot `ITfEditSession` that runs a closure with the cookie TSF grants.
 #[implement(ITfEditSession)]
 pub struct EditSession {
+    owner_tid: u32,
     f: RefCell<Option<EditFn>>,
     _alive: crate::register::Alive,
 }
@@ -28,6 +29,7 @@ apartment_bound!(EditSession);
 
 impl ITfEditSession_Impl for EditSession_Impl {
     fn DoEditSession(&self, ec: u32) -> Result<()> {
+        crate::check_apartment(self.owner_tid)?;
         crate::com_guard(|| {
             // A session runs once; a second call finds nothing to do.
             let f = self.f.borrow_mut().take();
@@ -56,6 +58,7 @@ pub fn run(
     f: impl FnOnce(u32) -> Result<()> + 'static,
 ) -> Result<()> {
     let session: ITfEditSession = EditSession {
+        owner_tid: crate::current_thread_id(),
         f: RefCell::new(Some(Box::new(f))),
         _alive: crate::register::Alive::new(),
     }

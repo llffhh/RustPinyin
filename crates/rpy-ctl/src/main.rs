@@ -163,16 +163,30 @@ fn user_root() -> Option<PathBuf> {
     Some(PathBuf::from(base).join("RustPinyin"))
 }
 
+/// Expected `rpy-broker.exe` path when using the default production pipe (SEC-02).
+fn expected_broker_exe() -> Option<PathBuf> {
+    if std::env::var("RPY_PIPE_NAME")
+        .map(|v| !v.is_empty())
+        .unwrap_or(false)
+    {
+        return None;
+    }
+    std::env::current_exe()
+        .ok()
+        .map(|exe| exe.with_file_name("rpy-broker.exe"))
+}
+
 /// Connects as a Ctl client. When the broker is not running, starts it once from this program's folder and
-/// waits up to five seconds for it (C-80).
+/// waits up to five seconds for it (C-80). Refuses to auto-launch at High IL (SEC-10).
 fn connect(pipe: &str) -> Result<Client, IpcError> {
-    match Client::connect(pipe, ClientKind::Ctl, 1_000) {
+    let expected = expected_broker_exe();
+    match Client::connect_expected(pipe, ClientKind::Ctl, 1_000, expected.as_deref()) {
         Ok((c, _)) => Ok(c),
         Err(e) if e.code() == "E-16" => {
-            start_broker(pipe);
+            start_broker(pipe)?;
             let deadline = Instant::now() + Duration::from_secs(5);
             loop {
-                match Client::connect(pipe, ClientKind::Ctl, 500) {
+                match Client::connect_expected(pipe, ClientKind::Ctl, 500, expected.as_deref()) {
                     Ok((c, _)) => return Ok(c),
                     Err(err) if Instant::now() >= deadline => return Err(err),
                     Err(_) => std::thread::sleep(Duration::from_millis(200)),
@@ -183,9 +197,22 @@ fn connect(pipe: &str) -> Result<Client, IpcError> {
     }
 }
 
-fn start_broker(pipe: &str) {
+fn start_broker(pipe: &str) -> Result<(), IpcError> {
+    // SEC-10: do not auto-launch rpy-broker.exe at High IL (elevated), which would lock out Medium-IL apps.
+    #[cfg(windows)]
+    if let Ok(own) = rpy_core::win::own_identity()
+        && own.integrity_rid > rpy_core::win::INTEGRITY_MEDIUM
+    {
+        eprintln!(
+            "Refusing to auto-launch rpy-broker.exe from an elevated shell; start rpy-broker.exe non-elevated first."
+        );
+        return Err(IpcError::new(
+            rpy_core::ipc::IpcErrorKind::BrokerUnavailable,
+            "elevated auto-launch refused",
+        ));
+    }
     let Ok(exe) = std::env::current_exe() else {
-        return;
+        return Ok(());
     };
     let broker = exe.with_file_name("rpy-broker.exe");
     let mut cmd = std::process::Command::new(broker);
@@ -196,6 +223,7 @@ fn start_broker(pipe: &str) {
         cmd.args(["--pipe-name", pipe]);
     }
     let _ = cmd.spawn();
+    Ok(())
 }
 
 fn request(pipe: &str, req: &Request) -> Result<Response, IpcError> {

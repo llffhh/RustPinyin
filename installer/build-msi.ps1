@@ -62,7 +62,7 @@ if ($LASTEXITCODE -ne 0) { throw 'wix build failed.' }
 
 # C-88: optional signing with SHA-256 and an RFC 3161 timestamp. Skipped when no certificate is configured.
 if ($env:RPY_SIGN_CERT_THUMBPRINT) {
-    $timestamp = if ($env:RPY_TIMESTAMP_URL) { $env:RPY_TIMESTAMP_URL } else { 'http://timestamp.digicert.com' }
+    $timestamp = if ($env:RPY_TIMESTAMP_URL) { $env:RPY_TIMESTAMP_URL } else { 'https://timestamp.digicert.com' }
     & signtool sign /sha1 $env:RPY_SIGN_CERT_THUMBPRINT /fd SHA256 /tr $timestamp /td SHA256 $msi
     if ($LASTEXITCODE -ne 0) { throw 'signtool failed.' }
 } else {

@@ -496,7 +496,10 @@ impl UserStore {
             let last_i = i64::try_from(row.last_used).unwrap_or(i64::MAX);
             match existing {
                 Some((count, last)) => {
-                    let count = (count + i64::from(row.count)).min(i64::from(u32::MAX));
+                    let count = count
+                        .clamp(0, i64::from(u32::MAX))
+                        .saturating_add(i64::from(row.count))
+                        .min(i64::from(u32::MAX));
                     tx.execute(
                         "UPDATE entries SET count = ?3, last_used = ?4 WHERE text = ?1 AND syllables = ?2",
                         params![row.text, key, count, last.max(last_i)],
@@ -513,6 +516,18 @@ impl UserStore {
                     added += 1;
                 }
             }
+        }
+        // SEC-18: enforce the same MAX_ENTRIES cap as `learn()` so bulk imports cannot bloat userdict.sqlite3.
+        let total: i64 = tx
+            .query_row("SELECT COUNT(*) FROM entries", [], |r| r.get(0))
+            .map_err(sql_error)?;
+        if total > MAX_ENTRIES {
+            tx.execute(
+                "DELETE FROM entries WHERE rowid IN (
+                     SELECT rowid FROM entries ORDER BY count ASC, last_used ASC LIMIT ?1)",
+                params![total - MAX_ENTRIES],
+            )
+            .map_err(sql_error)?;
         }
         tx.commit().map_err(sql_error)?;
         Ok(ImportReport {

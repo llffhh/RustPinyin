@@ -233,6 +233,9 @@ fn unavailable(detail: impl Into<String>) -> IpcError {
     IpcError::new(IpcErrorKind::BrokerUnavailable, detail)
 }
 
+/// Maximum number of queued push notifications kept in `Client::pending` (SEC-15).
+const MAX_PENDING_NOTIFICATIONS: usize = 64;
+
 impl Client {
     /// Connects as `kind`. The server must pass C-50 before anything is sent. Returns the client and the
     /// generation from `Welcome`.
@@ -241,13 +244,24 @@ impl Client {
         kind: ClientKind,
         timeout_ms: u32,
     ) -> Result<(Client, u64), IpcError> {
+        Self::connect_expected(pipe_name, kind, timeout_ms, None)
+    }
+
+    /// Connects as `kind` and additionally verifies that the pipe server's executable image path
+    /// matches `expected_exe` when provided (SEC-02).
+    pub fn connect_expected(
+        pipe_name: &str,
+        kind: ClientKind,
+        timeout_ms: u32,
+        expected_exe: Option<&std::path::Path>,
+    ) -> Result<(Client, u64), IpcError> {
         #[cfg(windows)]
         {
-            connect_windows(pipe_name, kind, timeout_ms)
+            connect_windows(pipe_name, kind, timeout_ms, expected_exe)
         }
         #[cfg(not(windows))]
         {
-            let _ = (pipe_name, kind, timeout_ms);
+            let _ = (pipe_name, kind, timeout_ms, expected_exe);
             Err(unavailable("named pipes are available on Windows only"))
         }
     }
@@ -279,6 +293,9 @@ impl Client {
                 }
             };
             if let Response::UserLayerChanged { .. } = resp {
+                if self.pending.len() >= MAX_PENDING_NOTIFICATIONS {
+                    self.pending.pop_front();
+                }
                 self.pending.push_back(resp);
                 continue;
             }
@@ -393,12 +410,16 @@ fn wait_overlapped(
     let wait = unsafe { WaitForSingleObject(event, ms) };
     if wait != WAIT_OBJECT_0 {
         // Cancel the pending I/O and wait for cancellation to complete before returning so `ov` and the buffer
-        // are never accessed by the kernel after this stack frame returns.
+        // are never accessed by the kernel after this stack frame returns. If the I/O completed before
+        // CancelIoEx took effect, return those bytes so the stream stays synchronized.
+        let mut transferred = 0u32;
         // SAFETY: `handle` and `ov` are valid for the duration of `CancelIoEx` and `GetOverlappedResult`.
-        unsafe {
+        let res = unsafe {
             let _ = CancelIoEx(handle, Some(ov as *const _));
-            let mut ignored = 0u32;
-            let _ = GetOverlappedResult(handle, ov, &mut ignored, true);
+            GetOverlappedResult(handle, ov, &mut transferred, true)
+        };
+        if res.is_ok() && transferred > 0 {
+            return Ok(transferred);
         }
         return Err(unavailable(format!("{label} timed out")));
     }
@@ -437,11 +458,24 @@ fn write_all_deadline(file: &mut File, mut buf: &[u8], deadline: Instant) -> Res
             hEvent: event.0,
             ..Default::default()
         };
-        let mut written = 0u32;
-        // SAFETY: `handle` is an overlapped pipe handle; `buf` and `ov` stay alive until completion/cancel.
-        let res = unsafe { WriteFile(handle, Some(buf), Some(&mut written), Some(&mut ov)) };
+        // SAFETY: `handle` is an overlapped pipe handle; per Win32 spec, pass `None` for the byte-count
+        // out-pointer and retrieve the count via `GetOverlappedResult` (SEC-11).
+        let res = unsafe { WriteFile(handle, Some(buf), None, Some(&mut ov)) };
         let n = match res {
-            Ok(()) => written as usize,
+            Ok(()) => {
+                let mut transferred = 0u32;
+                // SAFETY: `WriteFile` completed synchronously on `ov`.
+                unsafe {
+                    windows::Win32::System::IO::GetOverlappedResult(
+                        handle,
+                        &ov,
+                        &mut transferred,
+                        false,
+                    )
+                }
+                .map_err(|e| unavailable(format!("pipe write result failed: {e}")))?;
+                transferred as usize
+            }
             Err(e) if e.code() == HRESULT::from(ERROR_IO_PENDING) => {
                 wait_overlapped(handle, &mut ov, event.0, deadline, "pipe write")? as usize
             }
@@ -493,11 +527,24 @@ fn read_exact_deadline(
             hEvent: event.0,
             ..Default::default()
         };
-        let mut read = 0u32;
-        // SAFETY: `handle` is an overlapped pipe handle; `buf` and `ov` stay alive until completion/cancel.
-        let res = unsafe { ReadFile(handle, Some(buf), Some(&mut read), Some(&mut ov)) };
+        // SAFETY: `handle` is an overlapped pipe handle; pass `None` for byte-count and query
+        // `GetOverlappedResult` on synchronous completion (SEC-11).
+        let res = unsafe { ReadFile(handle, Some(buf), None, Some(&mut ov)) };
         let n = match res {
-            Ok(()) => read as usize,
+            Ok(()) => {
+                let mut transferred = 0u32;
+                // SAFETY: `ReadFile` completed synchronously on `ov`.
+                unsafe {
+                    windows::Win32::System::IO::GetOverlappedResult(
+                        handle,
+                        &ov,
+                        &mut transferred,
+                        false,
+                    )
+                }
+                .map_err(|e| unavailable(format!("pipe read result failed: {e}")))?;
+                transferred as usize
+            }
             Err(e) if e.code() == HRESULT::from(ERROR_IO_PENDING) => {
                 wait_overlapped(handle, &mut ov, event.0, deadline, "pipe read")? as usize
             }
@@ -553,6 +600,7 @@ fn connect_windows(
     pipe_name: &str,
     kind: ClientKind,
     timeout_ms: u32,
+    expected_exe: Option<&std::path::Path>,
 ) -> Result<(Client, u64), IpcError> {
     use std::os::windows::fs::OpenOptionsExt;
     use std::os::windows::io::AsRawHandle;
@@ -599,8 +647,9 @@ fn connect_windows(
         }
     };
 
-    // C-50: the server must run as this user, outside an AppContainer, at Medium integrity or higher.
-    let server = win::pipe_server_identity(HANDLE(file.as_raw_handle()))
+    // C-50 / SEC-09: the server must run as this user, in this session, outside an AppContainer, at Medium IL+.
+    let raw_handle = HANDLE(file.as_raw_handle());
+    let server = win::pipe_server_identity(raw_handle)
         .map_err(|e| IpcError::new(IpcErrorKind::ServerIdentityInvalid, e.to_string()))?;
     let own = win::own_identity()
         .map_err(|e| IpcError::new(IpcErrorKind::ServerIdentityInvalid, e.to_string()))?;
@@ -609,6 +658,17 @@ fn connect_windows(
             IpcErrorKind::ServerIdentityInvalid,
             "the pipe server is not this user's Medium-integrity process",
         ));
+    }
+    // SEC-02: when an expected broker executable path is provided, verify the pipe server's image path.
+    if let Some(expected) = expected_exe {
+        let actual = win::pipe_server_image_path(raw_handle)
+            .map_err(|e| IpcError::new(IpcErrorKind::ServerIdentityInvalid, e.to_string()))?;
+        if !win::paths_match_case_insensitive(&actual, expected) {
+            return Err(IpcError::new(
+                IpcErrorKind::ServerIdentityInvalid,
+                "the pipe server executable does not match the installed broker",
+            ));
+        }
     }
 
     let mut client = Client {

@@ -2,9 +2,12 @@
 //! install's `data\` directory. The per-user settings are read from `%LOCALAPPDATA%\RustPinyin\shared\`. The
 //! TIP never writes a file (INV-12).
 
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+
+/// Maximum size of `state.toml` read by the TIP (SEC-14).
+const MAX_STATE_BYTES: u64 = 4096;
 
 use rpy_core::{Config, load_config, parse_state};
 use rpy_dict::{CompiledConverter, CompiledLexicon};
@@ -34,10 +37,45 @@ pub fn find_data_dir(dll_dir: &Path) -> Option<PathBuf> {
         .cloned()
 }
 
-/// `%LOCALAPPDATA%\RustPinyin\shared\` (C-40, C-80).
+/// `%LOCALAPPDATA%\RustPinyin\shared\` (C-40, C-80, SEC-14).
+/// On Windows, resolves `FOLDERID_LocalAppData` via `SHGetKnownFolderPath` instead of trusting the
+/// `LOCALAPPDATA` environment variable.
 pub fn shared_dir() -> Option<PathBuf> {
-    let base = std::env::var_os("LOCALAPPDATA")?;
-    Some(PathBuf::from(base).join("RustPinyin").join("shared"))
+    #[cfg(windows)]
+    {
+        use windows::Win32::System::Com::CoTaskMemFree;
+        use windows::Win32::UI::Shell::{
+            FOLDERID_LocalAppData, KF_FLAG_DEFAULT, SHGetKnownFolderPath,
+        };
+        // SAFETY: `FOLDERID_LocalAppData` is a static GUID; returned PWSTR is freed via `CoTaskMemFree`.
+        let ptr =
+            unsafe { SHGetKnownFolderPath(&FOLDERID_LocalAppData, KF_FLAG_DEFAULT, None) }.ok()?;
+        // SAFETY: `ptr` is a NUL-terminated wide string allocated by the shell.
+        let base = unsafe { ptr.to_string() }.ok();
+        // SAFETY: `ptr` was allocated by `SHGetKnownFolderPath` and is freed once here.
+        unsafe {
+            CoTaskMemFree(Some(ptr.0 as *const std::ffi::c_void));
+        }
+        base.map(|b| PathBuf::from(b).join("RustPinyin").join("shared"))
+    }
+    #[cfg(not(windows))]
+    {
+        let base = std::env::var_os("LOCALAPPDATA")?;
+        Some(PathBuf::from(base).join("RustPinyin").join("shared"))
+    }
+}
+
+/// Reads `state.toml` with a hard size bound (SEC-14).
+fn read_state_bounded(path: &Path) -> Result<String, ErrorKind> {
+    let file = std::fs::File::open(path).map_err(|e| e.kind())?;
+    let mut buf = Vec::new();
+    file.take(MAX_STATE_BYTES + 1)
+        .read_to_end(&mut buf)
+        .map_err(|e| e.kind())?;
+    if buf.len() as u64 > MAX_STATE_BYTES {
+        return Err(ErrorKind::InvalidData);
+    }
+    String::from_utf8(buf).map_err(|_| ErrorKind::InvalidData)
 }
 
 /// The system data the engine starts with, and the failures to report as `Diag` (C-66).
@@ -109,7 +147,7 @@ pub fn load_user_settings(shared: Option<&Path>) -> UserSettings {
         },
         None => Config::parse("").unwrap_or_else(|_| unreachable_default()),
     };
-    let script = match shared.map(|dir| std::fs::read_to_string(dir.join("state.toml"))) {
+    let script = match shared.map(|dir| read_state_bounded(&dir.join("state.toml"))) {
         Some(Ok(text)) => match parse_state(&text) {
             Ok(s) => s.script,
             Err(e) => {
@@ -117,7 +155,7 @@ pub fn load_user_settings(shared: Option<&Path>) -> UserSettings {
                 Script::Simplified
             }
         },
-        Some(Err(e)) if e.kind() == ErrorKind::NotFound => Script::Simplified,
+        Some(Err(ErrorKind::NotFound)) => Script::Simplified,
         Some(Err(_)) => {
             failures.push("E-15");
             Script::Simplified
@@ -219,5 +257,20 @@ mod tests {
     #[test]
     fn user_layer_rejects_non_lexicon_bytes() {
         assert!(user_layer(b"junk".to_vec()).is_err());
+    }
+
+    #[test]
+    fn sec14_oversized_state_toml_is_rejected_with_e15() {
+        let dir = std::env::temp_dir().join(format!("rpy-tip-big-state-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let big = format!(
+            "schema = 1\nscript = \"simplified\"\n# {}",
+            "x".repeat(5000)
+        );
+        std::fs::write(dir.join("state.toml"), big).unwrap();
+        let s = load_user_settings(Some(&dir));
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(s.failures, vec!["E-15"]);
+        assert_eq!(s.script, Script::Simplified);
     }
 }

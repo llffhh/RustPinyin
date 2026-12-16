@@ -6,7 +6,13 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
+use std::io::Read;
 use std::path::Path;
+
+/// Maximum `.rpylex` / `.rpyconv` file size read from disk (SEC-17).
+const MAX_DICT_FILE_BYTES: u64 = 64 * 1024 * 1024;
+/// Maximum trie frontier size during a single pattern walk (SEC-19).
+const MAX_FRONTIER_NODES: usize = 1024;
 
 use rpy_engine::{
     LOOKUP_LIMIT, LexEntry, LexiconSource, ScriptConverter, SourceKind, Syllable, SyllablePattern,
@@ -123,16 +129,37 @@ pub struct CompiledLexicon {
     nodes: Vec<Node>,
 }
 
+fn read_bounded(path: &Path, limit: u64) -> Result<Vec<u8>, DictError> {
+    let file = std::fs::File::open(path).map_err(|e| {
+        DictError::new(
+            DictErrorKind::DataIo,
+            format!("cannot open {}: {e}", path.display()),
+        )
+    })?;
+    let mut bytes = Vec::new();
+    file.take(limit + 1).read_to_end(&mut bytes).map_err(|e| {
+        DictError::new(
+            DictErrorKind::DataIo,
+            format!("cannot read {}: {e}", path.display()),
+        )
+    })?;
+    if bytes.len() as u64 > limit {
+        return Err(DictError::new(
+            DictErrorKind::DataFormat,
+            format!(
+                "{} exceeds maximum allowed size ({limit} bytes)",
+                path.display()
+            ),
+        ));
+    }
+    Ok(bytes)
+}
+
 impl CompiledLexicon {
     pub fn open(path: &Path) -> Result<CompiledLexicon, DictError> {
-        // Read into an owned buffer rather than exposing an `unsafe` mmap slice to avoid SIGBUS/aliasing UB
-        // if the file is truncated or modified concurrently (F-25).
-        let bytes = std::fs::read(path).map_err(|e| {
-            DictError::new(
-                DictErrorKind::DataIo,
-                format!("cannot open {}: {e}", path.display()),
-            )
-        })?;
+        // Read into an owned bounded buffer rather than exposing an `unsafe` mmap slice to avoid
+        // SIGBUS/aliasing UB (F-25) and unbounded OOM reads (SEC-17).
+        let bytes = read_bounded(path, MAX_DICT_FILE_BYTES)?;
         Self::build(bytes)
     }
 
@@ -238,13 +265,22 @@ impl CompiledLexicon {
                         for (syl, child) in node.children.iter() {
                             if Syllable::from_index(*syl).is_some_and(|s| s.initial() == *ini) {
                                 next.push(*child);
+                                if next.len() >= MAX_FRONTIER_NODES {
+                                    break;
+                                }
                             }
                         }
                     }
                 }
+                if next.len() >= MAX_FRONTIER_NODES {
+                    break;
+                }
             }
             next.sort_unstable();
             next.dedup();
+            if next.len() > MAX_FRONTIER_NODES {
+                next.truncate(MAX_FRONTIER_NODES);
+            }
             if next.is_empty() {
                 return next;
             }
@@ -303,12 +339,7 @@ pub struct CompiledConverter {
 
 impl CompiledConverter {
     pub fn open(path: &Path) -> Result<CompiledConverter, DictError> {
-        let bytes = std::fs::read(path).map_err(|e| {
-            DictError::new(
-                DictErrorKind::DataIo,
-                format!("cannot read {}: {e}", path.display()),
-            )
-        })?;
+        let bytes = read_bounded(path, MAX_DICT_FILE_BYTES)?;
         Self::from_bytes(bytes)
     }
 
@@ -490,3 +521,18 @@ pub struct ImportReport {
 
 #[cfg(feature = "store")]
 pub use store::{UserStore, backup_time_of};
+
+#[cfg(test)]
+mod sec_tests {
+    use super::*;
+
+    #[test]
+    fn sec17_read_bounded_rejects_files_over_limit() {
+        let path =
+            std::env::temp_dir().join(format!("rpy-dict-bounded-{}.bin", std::process::id()));
+        std::fs::write(&path, vec![0u8; 64]).unwrap();
+        let err = read_bounded(&path, 32).unwrap_err();
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(err.kind, DictErrorKind::DataFormat);
+    }
+}

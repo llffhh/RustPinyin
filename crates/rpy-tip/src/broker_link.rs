@@ -32,7 +32,10 @@ pub const QUEUE_CAPACITY: usize = 256;
 /// C-92: at most one connection attempt every 30 s after a failure.
 pub const RETRY_INTERVAL_MS: u64 = 30_000;
 /// A sanity bound on the user layer size; the decoder checks the content (C-47, C-27).
-const MAX_LAYER_BYTES: u64 = 512 * 1024 * 1024;
+/// Maximum shared-section size mapped into a host process (SEC-03).
+const MAX_LAYER_BYTES: u64 = 32 * 1024 * 1024;
+/// Maximum broker notifications drained per `poll()` call on the host UI thread (SEC-15).
+const MAX_POLL_ITERATIONS: usize = 16;
 
 /// Milliseconds since the first call in this process, monotonic.
 pub fn now_ms() -> u64 {
@@ -128,7 +131,7 @@ impl BrokerLink {
             return false;
         }
         let pipe = default_pipe_name();
-        match Client::connect(&pipe, ClientKind::Tip, timeout) {
+        match Client::connect_expected(&pipe, ClientKind::Tip, timeout, broker_exe) {
             Ok((client, generation)) => {
                 self.client = Some(client);
                 self.generation = Some(generation);
@@ -140,7 +143,16 @@ impl BrokerLink {
                     && let Some(exe) = broker_exe
                 {
                     // The broker is a separate per-user process; its launch is the only process the TIP starts.
-                    let _ = Command::new(exe).spawn();
+                    // SEC-15: detach cleanly without a console window and use the install folder as CWD.
+                    use std::os::windows::process::CommandExt;
+                    const DETACHED_PROCESS: u32 = 0x0000_0008;
+                    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+                    let mut cmd = Command::new(exe);
+                    cmd.creation_flags(DETACHED_PROCESS | CREATE_NO_WINDOW);
+                    if let Some(dir) = exe.parent() {
+                        cmd.current_dir(dir);
+                    }
+                    let _ = cmd.spawn();
                 }
                 false
             }
@@ -172,12 +184,16 @@ impl BrokerLink {
         }
     }
 
-    /// Reads the notifications the broker pushed, and marks the user layer stale when it changed (C-47).
+    /// Reads the notifications the broker pushed (bounded per call, SEC-15), and marks the user layer stale
+    /// when it changed (C-47).
     pub fn poll(&mut self) {
         let Some(client) = self.client.as_mut() else {
             return;
         };
-        while let Some(note) = client.poll_notification() {
+        for _ in 0..MAX_POLL_ITERATIONS {
+            let Some(note) = client.poll_notification() else {
+                break;
+            };
             if matches!(note, Response::UserLayerChanged { .. }) {
                 self.layer_stale = true;
             }
@@ -237,9 +253,24 @@ impl BrokerLink {
     }
 }
 
-/// Maps the shared section read-only and copies its bytes (C-47). The size is bounded here and the content is
-/// checked by the decoder.
+/// Validates that a broker-supplied section name follows the `Local\rpy-*` convention (SEC-03).
+fn is_valid_section_name(name: &str) -> bool {
+    let Some(rest) = name.strip_prefix(r"Local\rpy-") else {
+        return false;
+    };
+    !rest.is_empty()
+        && name.len() <= 128
+        && !rest.contains('\\')
+        && !rest.contains('/')
+        && !rest.contains('\0')
+}
+
+/// Maps the shared section read-only and copies its bytes without constructing `&[u8]` over shared memory
+/// (C-47, SEC-03). The name, owner SID, and size are validated before mapping.
 fn read_section(name: &str, size: u64) -> Result<Vec<u8>, &'static str> {
+    if !is_valid_section_name(name) {
+        return Err("E-03");
+    }
     if size == 0 || size > MAX_LAYER_BYTES {
         return Err("E-05");
     }
@@ -247,6 +278,22 @@ fn read_section(name: &str, size: u64) -> Result<Vec<u8>, &'static str> {
     let wide = HSTRING::from(name);
     // SAFETY: the name is a valid wide string for the call; the handle is closed below.
     let handle = unsafe { OpenFileMappingW(FILE_MAP_READ.0, false, &wide) }.map_err(|_| "E-03")?;
+    let owner_ok = rpy_core::win::section_owner_matches_self(handle).unwrap_or(false);
+    if !owner_ok {
+        // SAFETY: `handle` came from `OpenFileMappingW` above.
+        unsafe {
+            let _ = CloseHandle(handle);
+        }
+        return Err("E-03");
+    }
+    let mut bytes = Vec::new();
+    if bytes.try_reserve_exact(len).is_err() {
+        // SAFETY: `handle` came from `OpenFileMappingW` above.
+        unsafe {
+            let _ = CloseHandle(handle);
+        }
+        return Err("E-05");
+    }
     // SAFETY: maps a read-only view of the section; unmapped below before the handle is closed.
     let view = unsafe { MapViewOfFile(handle, FILE_MAP_READ, 0, 0, len) };
     if view.Value.is_null() {
@@ -256,8 +303,12 @@ fn read_section(name: &str, size: u64) -> Result<Vec<u8>, &'static str> {
         }
         return Err("E-03");
     }
-    // SAFETY: the view maps at least `len` readable bytes until UnmapViewOfFile.
-    let bytes = unsafe { std::slice::from_raw_parts(view.Value as *const u8, len) }.to_vec();
+    // SAFETY: `view.Value` maps `len` readable bytes until `UnmapViewOfFile`. Using `read_volatile`
+    // avoids creating a Rust `&[u8]` reference over shared memory that another process could mutate.
+    let src = view.Value as *const u8;
+    for i in 0..len {
+        bytes.push(unsafe { std::ptr::read_volatile(src.add(i)) });
+    }
     // SAFETY: releases the view and the handle, both obtained above.
     unsafe {
         let _ = UnmapViewOfFile(view);
@@ -347,5 +398,20 @@ mod tests {
         link.flush(b);
         assert!(link.user_layer(b).is_none());
         assert!(!link.ensure(BrokerAccess::None, None, b));
+    }
+
+    #[test]
+    fn sec03_section_name_and_size_validation() {
+        assert!(is_valid_section_name(r"Local\rpy-1234-1-abcdef0123456789"));
+        assert!(!is_valid_section_name(r"Global\rpy-1234"));
+        assert!(!is_valid_section_name(r"Local\other-section"));
+        assert!(!is_valid_section_name(r"Local\rpy-"));
+        assert!(!is_valid_section_name(r"Local\rpy-foo\bar"));
+        assert_eq!(read_section(r"Global\evil", 16), Err("E-03"));
+        assert_eq!(
+            read_section(r"Local\rpy-valid", MAX_LAYER_BYTES + 1),
+            Err("E-05")
+        );
+        assert_eq!(read_section(r"Local\rpy-valid", 0), Err("E-05"));
     }
 }

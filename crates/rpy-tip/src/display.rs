@@ -28,6 +28,7 @@ pub fn input_attribute() -> TF_DISPLAYATTRIBUTE {
 /// One display attribute info object (`ITfDisplayAttributeInfo`).
 #[implement(ITfDisplayAttributeInfo)]
 pub struct Info {
+    owner_tid: u32,
     attr: RefCell<TF_DISPLAYATTRIBUTE>,
     _alive: crate::register::Alive,
 }
@@ -37,6 +38,7 @@ apartment_bound!(Info);
 impl Info {
     pub fn new() -> Info {
         Info {
+            owner_tid: crate::current_thread_id(),
             attr: RefCell::new(input_attribute()),
             _alive: crate::register::Alive::new(),
         }
@@ -53,6 +55,7 @@ impl ITfDisplayAttributeInfo_Impl for Info_Impl {
     }
 
     fn GetAttributeInfo(&self, pda: *mut TF_DISPLAYATTRIBUTE) -> Result<()> {
+        crate::check_apartment(self.owner_tid)?;
         com_guard(|| {
             if pda.is_null() {
                 return Err(windows::core::Error::from(E_POINTER));
@@ -64,6 +67,7 @@ impl ITfDisplayAttributeInfo_Impl for Info_Impl {
     }
 
     fn SetAttributeInfo(&self, pda: *const TF_DISPLAYATTRIBUTE) -> Result<()> {
+        crate::check_apartment(self.owner_tid)?;
         com_guard(|| {
             if pda.is_null() {
                 return Err(windows::core::Error::from(E_POINTER));
@@ -75,6 +79,7 @@ impl ITfDisplayAttributeInfo_Impl for Info_Impl {
     }
 
     fn Reset(&self) -> Result<()> {
+        crate::check_apartment(self.owner_tid)?;
         com_guard(|| {
             *self.attr.borrow_mut() = input_attribute();
             Ok(())
@@ -85,6 +90,7 @@ impl ITfDisplayAttributeInfo_Impl for Info_Impl {
 /// The enumerator over the provider's attributes. There is one, the input attribute.
 #[implement(IEnumTfDisplayAttributeInfo)]
 pub struct Enumerator {
+    owner_tid: u32,
     next: Cell<usize>,
     _alive: crate::register::Alive,
 }
@@ -94,6 +100,7 @@ apartment_bound!(Enumerator);
 impl Enumerator {
     pub fn new() -> Enumerator {
         Enumerator {
+            owner_tid: crate::current_thread_id(),
             next: Cell::new(0),
             _alive: crate::register::Alive::new(),
         }
@@ -108,8 +115,10 @@ impl Default for Enumerator {
 
 impl IEnumTfDisplayAttributeInfo_Impl for Enumerator_Impl {
     fn Clone(&self) -> Result<IEnumTfDisplayAttributeInfo> {
+        crate::check_apartment(self.owner_tid)?;
         com_guard(|| {
             let copy = Enumerator {
+                owner_tid: crate::current_thread_id(),
                 next: Cell::new(self.next.get()),
                 _alive: crate::register::Alive::new(),
             };
@@ -123,6 +132,7 @@ impl IEnumTfDisplayAttributeInfo_Impl for Enumerator_Impl {
         rginfo: *mut Option<ITfDisplayAttributeInfo>,
         pcfetched: *mut u32,
     ) -> Result<()> {
+        crate::check_apartment(self.owner_tid)?;
         com_guard(|| {
             if ulcount > 0 && rginfo.is_null() {
                 return Err(windows::core::Error::from(E_POINTER));
@@ -151,6 +161,7 @@ impl IEnumTfDisplayAttributeInfo_Impl for Enumerator_Impl {
     }
 
     fn Reset(&self) -> Result<()> {
+        crate::check_apartment(self.owner_tid)?;
         com_guard(|| {
             self.next.set(0);
             Ok(())
@@ -158,6 +169,7 @@ impl IEnumTfDisplayAttributeInfo_Impl for Enumerator_Impl {
     }
 
     fn Skip(&self, ulcount: u32) -> Result<()> {
+        crate::check_apartment(self.owner_tid)?;
         com_guard(|| {
             let after = self.next.get().saturating_add(ulcount as usize);
             self.next.set(after.min(1));

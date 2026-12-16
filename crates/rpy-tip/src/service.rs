@@ -67,6 +67,7 @@ const KEY_DOWN_REPEAT_BIT: isize = 1 << 30;
 /// `window` lives in its own `RefCell` so Win32/UIA calls inside `CandidateWindow` never hold
 /// `state.borrow_mut()` across potential synchronous re-entrancy (F-02).
 pub struct Core {
+    pub owner_tid: u32,
     pub poisoned: Cell<bool>,
     pub state: RefCell<Session>,
     pub window: RefCell<CandidateWindow>,
@@ -108,6 +109,9 @@ pub struct Session {
     user_layer: Option<Arc<dyn LexiconSource>>,
     broker: BrokerLink,
     shift: ShiftTapDetector,
+    /// Last key event already fed to `shift` during `OnTestKeyDown`/`OnTestKeyUp`, used to avoid
+    /// double-feeding when a host also calls `OnKeyDown`/`OnKeyUp` for the same keystroke.
+    last_test_key: Option<(u16, bool, isize)>,
     last_good: Option<RectPx>,
     broker_exe: Option<PathBuf>,
     pending_diag: Vec<&'static str>,
@@ -149,6 +153,7 @@ impl Session {
             user_layer: None,
             broker: BrokerLink::new(),
             shift: ShiftTapDetector::new(),
+            last_test_key: None,
             last_good: None,
             broker_exe: None,
             pending_diag: Vec::new(),
@@ -180,6 +185,7 @@ impl TextService {
     pub fn new() -> TextService {
         TextService {
             core: Rc::new(Core {
+                owner_tid: crate::current_thread_id(),
                 poisoned: Cell::new(false),
                 state: RefCell::new(Session::new()),
                 window: RefCell::new(CandidateWindow::new()),
@@ -195,12 +201,14 @@ impl Default for TextService {
     }
 }
 
-/// Runs `f` under `catch_unwind` (C-68). A caught panic poisons the instance and returns `E_FAIL`.
+/// Runs `f` under `catch_unwind` (C-68, SEC-12, SEC-13). Rejects cross-thread calls before touching
+/// apartment-bound `Rc`/`RefCell` state, and protects `poison(core)` itself with `catch_unwind`.
 fn guard<T>(core: &Core, f: impl FnOnce() -> Result<T>) -> Result<T> {
+    crate::check_apartment(core.owner_tid)?;
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
         Ok(r) => r,
         Err(_) => {
-            poison(core);
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| poison(core)));
             Err(Error::from(E_FAIL))
         }
     }
@@ -596,7 +604,8 @@ fn refresh_policy(core: &Core, ctx: Option<&ITfContext>) {
     };
     let read_only = unsafe { c.GetStatus() }
         .ok()
-        .is_some_and(|st| st.dwDynamicFlags & TF_SD_READONLY != 0);
+        .is_some_and(|st| st.dwDynamicFlags & TF_SD_READONLY != 0)
+        || compartment::is_keyboard_disabled_or_empty(c);
     let tid = core.state.borrow().tid;
     let scopes = match scope_decision(input_scope::read_scopes(c, tid)) {
         ScopeDecision::Apply(scopes) => scopes,
@@ -684,7 +693,7 @@ fn reload_settings_at_start(core: &Core) {
 fn prepare_broker(core: &Core, budget: IpcBudget) {
     let mut guard_state = core.state.borrow_mut();
     let s = &mut *guard_state;
-    if s.policy.broker == BrokerAccess::None {
+    if s.policy_stale || s.policy.broker == BrokerAccess::None {
         return;
     }
     let exe = s.broker_exe.clone();
@@ -784,7 +793,15 @@ fn test_key(core: &Core, ctx: Option<&ITfContext>, vk: u16, lparam: isize) -> bo
     let Some(key) = keymap::key_event(vk, current_mods(), printable(vk, lparam)) else {
         return false;
     };
-    if core.state.borrow().policy_stale
+    let idle = core
+        .state
+        .borrow()
+        .engine
+        .as_ref()
+        .is_none_or(|e| !e.view().composing);
+    // SEC-01: when idle, always re-read InputScope on single-context hosts (Chromium/Edge/Firefox/RichEdit)
+    // that move between normal and password fields without firing OnSetFocus.
+    if (idle || core.state.borrow().policy_stale)
         && let Some(c) = ctx
     {
         refresh_policy(core, Some(c));
@@ -802,6 +819,9 @@ fn feed_shift(core: &Rc<Core>, ctx: &ITfContext, raw: RawKeyEvent, budget: IpcBu
     let tap = core.state.borrow_mut().shift.feed(&raw);
     if !tap {
         return;
+    }
+    if core.state.borrow().policy_stale {
+        refresh_policy(core, Some(ctx));
     }
     let (out, view) = {
         let mut s = core.state.borrow_mut();
@@ -834,8 +854,11 @@ fn key_down(core: &Rc<Core>, ctx: &ITfContext, vk: u16, lparam: isize) -> bool {
         return false;
     }
     let budget = IpcBudget::start();
-    let raw = raw_event(vk, true, lparam);
-    feed_shift(core, ctx, raw, budget);
+    let already_fed = core.state.borrow_mut().last_test_key.take() == Some((vk, true, lparam));
+    if !already_fed {
+        let raw = raw_event(vk, true, lparam);
+        feed_shift(core, ctx, raw, budget);
+    }
     let Some(key) = keymap::key_event(vk, current_mods(), printable(vk, lparam)) else {
         return false;
     };
@@ -846,11 +869,16 @@ fn key_down(core: &Rc<Core>, ctx: &ITfContext, vk: u16, lparam: isize) -> bool {
         .as_ref()
         .is_none_or(|e| !e.view().composing);
     if idle {
-        reload_settings_at_start(core);
-        let stale = core.state.borrow().policy_stale;
-        if stale {
-            refresh_policy(core, Some(ctx));
+        // SEC-01 / M-09: always refresh policy first when idle (catches single-context password fields),
+        // then bail out immediately before touching config/state or the broker if composition is disallowed.
+        refresh_policy(core, Some(ctx));
+        {
+            let s = core.state.borrow();
+            if !s.policy.composition || !s.ime_open || s.policy_stale {
+                return false;
+            }
         }
+        reload_settings_at_start(core);
         prepare_broker(core, budget);
     }
     let decided = {
@@ -881,8 +909,11 @@ fn key_up(core: &Rc<Core>, ctx: &ITfContext, vk: u16, lparam: isize) {
     if core.poisoned.get() {
         return;
     }
-    let budget = IpcBudget::start();
-    feed_shift(core, ctx, raw_event(vk, false, lparam), budget);
+    let already_fed = core.state.borrow_mut().last_test_key.take() == Some((vk, false, lparam));
+    if !already_fed {
+        let budget = IpcBudget::start();
+        feed_shift(core, ctx, raw_event(vk, false, lparam), budget);
+    }
 }
 
 /// Queues the learn and forget records of an outcome when the host policy allows learning (C-63).
@@ -1104,6 +1135,7 @@ fn publish_list(core: &Core, model: &Model) -> bool {
     };
     let shared = Rc::new(RefCell::new(model.clone()));
     let element: ITfCandidateListUIElement = CandidateList {
+        owner_tid: core.owner_tid,
         model: shared.clone(),
         shown: Cell::new(false),
         _alive: register::Alive::new(),
@@ -1198,6 +1230,8 @@ fn focus_lost(core: &Core) {
             e.reset();
         }
         s.policy_stale = true;
+        s.shift = ShiftTapDetector::new();
+        s.last_test_key = None;
     }
     core.window.borrow_mut().hide();
     end_list(core);
@@ -1278,14 +1312,42 @@ impl ITfKeyEventSink_Impl for KeySink_Impl {
             return Ok(BOOL(0));
         };
         let ctx = pic.ok().ok().cloned();
+        let vk = wparam.0 as u16;
         let eaten = guard(&core, || {
-            Ok(test_key(&core, ctx.as_ref(), wparam.0 as u16, lparam.0))
+            let eaten = test_key(&core, ctx.as_ref(), vk, lparam.0);
+            if !eaten {
+                // Strict TSF hosts (e.g. Qt/LINE, Chromium) do not call OnKeyDown when OnTestKeyDown
+                // returns FALSE. Feed the Shift tap detector here and deduplicate against OnKeyDown.
+                if let Some(c) = ctx.as_ref() {
+                    let budget = IpcBudget::start();
+                    feed_shift(&core, c, raw_event(vk, true, lparam.0), budget);
+                    core.state.borrow_mut().last_test_key = Some((vk, true, lparam.0));
+                }
+            } else {
+                core.state.borrow_mut().last_test_key = None;
+            }
+            Ok(eaten)
         });
         Ok(BOOL::from(eaten.unwrap_or(false)))
     }
 
-    fn OnTestKeyUp(&self, _pic: Ref<ITfContext>, _wparam: WPARAM, _lparam: LPARAM) -> Result<BOOL> {
-        crate::com_guard(|| Ok(BOOL(0)))
+    fn OnTestKeyUp(&self, pic: Ref<ITfContext>, wparam: WPARAM, lparam: LPARAM) -> Result<BOOL> {
+        let Some(core) = self.live() else {
+            return Ok(BOOL(0));
+        };
+        let ctx = pic.ok().ok().cloned();
+        let vk = wparam.0 as u16;
+        let _ = guard(&core, || {
+            // OnTestKeyUp always returns FALSE (Shift is never eaten), so strict TSF hosts never call
+            // OnKeyUp. Feed the Shift tap detector here and deduplicate against OnKeyUp.
+            if let Some(c) = ctx.as_ref() {
+                let budget = IpcBudget::start();
+                feed_shift(&core, c, raw_event(vk, false, lparam.0), budget);
+                core.state.borrow_mut().last_test_key = Some((vk, false, lparam.0));
+            }
+            Ok(())
+        });
+        Ok(BOOL(0))
     }
 
     fn OnKeyDown(&self, pic: Ref<ITfContext>, wparam: WPARAM, lparam: LPARAM) -> Result<BOOL> {
@@ -1359,12 +1421,12 @@ impl ITfThreadMgrEventSink_Impl for ThreadSink_Impl {
         if core.poisoned.get() {
             return Ok(());
         }
-        let ctx = match pdimfocus.ok() {
-            // SAFETY: a query on the document manager TSF passed in.
-            Ok(d) => unsafe { d.GetTop() }.ok(),
-            Err(_) => None,
-        };
         guard(&core, || {
+            let ctx = match pdimfocus.ok() {
+                // SAFETY: a query on the document manager TSF passed in.
+                Ok(d) => unsafe { d.GetTop() }.ok(),
+                Err(_) => None,
+            };
             focus_lost(&core);
             if let Some(c) = ctx.as_ref() {
                 advise_context_sinks(&core, c);
@@ -1474,7 +1536,13 @@ impl ITfTextEditSink_Impl for ContextSink_Impl {
         if core.poisoned.get() {
             return Ok(());
         }
-        crate::com_guard(|| Ok(()))
+        guard(&core, || {
+            // SEC-01: mark policy stale on edit/selection changes in single-context hosts.
+            if let Ok(mut s) = core.state.try_borrow_mut() {
+                s.policy_stale = true;
+            }
+            Ok(())
+        })
     }
 }
 
@@ -1674,6 +1742,7 @@ mod tests {
 
     fn core() -> Core {
         Core {
+            owner_tid: crate::current_thread_id(),
             poisoned: Cell::new(false),
             state: RefCell::new(Session::new()),
             window: RefCell::new(CandidateWindow::new()),
@@ -1695,6 +1764,15 @@ mod tests {
     fn a_normal_click_path_result_is_passed_through_and_does_not_poison() {
         let core = core();
         assert!(guard(&core, || Ok(3)).is_ok_and(|v| v == 3));
+        assert!(!core.poisoned.get());
+    }
+
+    #[test]
+    fn sec13_cross_thread_guard_returns_wrong_thread() {
+        let mut core = core();
+        core.owner_tid = core.owner_tid.wrapping_add(1);
+        let err = guard(&core, || Ok(())).unwrap_err();
+        assert_eq!(err.code(), windows::Win32::Foundation::RPC_E_WRONG_THREAD);
         assert!(!core.poisoned.get());
     }
 

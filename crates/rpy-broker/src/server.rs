@@ -226,7 +226,7 @@ fn create_instance(
     let path = HSTRING::from(pipe_path(name));
     let sddl = if medium_or_higher {
         format!(
-            "D:(A;;0x{PIPE_CLIENT_ACCESS:08X};;;{owner_sid})(A;;GA;;;SY)(A;;GA;;;BA)S:(ML;;NW;;;ME)"
+            "D:(A;;0x{PIPE_CLIENT_ACCESS:08X};;;{owner_sid})(A;;GA;;;SY)(A;;GA;;;BA)S:(ML;;NRNW;;;ME)"
         )
     } else {
         format!("D:(A;;0x{PIPE_CLIENT_ACCESS:08X};;;{owner_sid})(A;;GA;;;SY)(A;;GA;;;BA)")
@@ -485,11 +485,16 @@ fn wait_io(
         Ok(transferred)
     } else {
         // Cancel pending I/O and wait for cancellation so `ov` and buffer are never dangling on return.
+        // If the I/O actually completed before CancelIoEx took effect, preserve those bytes so the
+        // byte-mode pipe stream never desynchronizes (SEC-07).
+        let mut transferred = 0u32;
         // SAFETY: `handle` and `ov` are valid until `GetOverlappedResult` completes.
-        unsafe {
+        let res = unsafe {
             let _ = CancelIoEx(handle, Some(ov as *const _));
-            let mut ignored = 0u32;
-            let _ = GetOverlappedResult(handle, ov, &mut ignored, true);
+            GetOverlappedResult(handle, ov, &mut transferred, true)
+        };
+        if res.is_ok() && transferred > 0 {
+            return Ok(transferred);
         }
         if wait.0 == WAIT_OBJECT_0.0 + 1 {
             Err(ReadStatus::Stopped)
@@ -503,10 +508,11 @@ fn read_exact_deadline(
     handle: HANDLE,
     io_event: HANDLE,
     stop_event: HANDLE,
-    mut buf: &mut [u8],
+    buf: &mut [u8],
+    filled: &mut usize,
     deadline: Instant,
 ) -> ReadStatus {
-    while !buf.is_empty() {
+    while *filled < buf.len() {
         let left = deadline.saturating_duration_since(Instant::now());
         if left.is_zero() {
             return ReadStatus::Timeout;
@@ -519,11 +525,18 @@ fn read_exact_deadline(
             hEvent: io_event,
             ..Default::default()
         };
-        let mut read = 0u32;
-        // SAFETY: `handle` is an overlapped pipe handle; `buf` and `ov` live until completion or cancel.
-        let res = unsafe { ReadFile(handle, Some(buf), Some(&mut read), Some(&mut ov)) };
+        // SAFETY: `handle` is an overlapped pipe handle; pass `None` for byte-count and query
+        // `GetOverlappedResult` on synchronous completion (SEC-11).
+        let res = unsafe { ReadFile(handle, Some(&mut buf[*filled..]), None, Some(&mut ov)) };
         let n = match res {
-            Ok(()) => read as usize,
+            Ok(()) => {
+                let mut transferred = 0u32;
+                // SAFETY: `ReadFile` completed synchronously on `ov`.
+                match unsafe { GetOverlappedResult(handle, &ov, &mut transferred, false) } {
+                    Ok(()) => transferred as usize,
+                    Err(_) => return ReadStatus::Failed,
+                }
+            }
             Err(e) if e.code() == HRESULT::from(ERROR_IO_PENDING) => {
                 match wait_io(handle, &mut ov, io_event, stop_event, left) {
                     Ok(n) => n as usize,
@@ -535,7 +548,7 @@ fn read_exact_deadline(
         if n == 0 {
             return ReadStatus::Failed;
         }
-        buf = &mut buf[n..];
+        *filled += n;
     }
     ReadStatus::Ok
 }
@@ -560,11 +573,18 @@ fn write_all_deadline(
             hEvent: io_event,
             ..Default::default()
         };
-        let mut written = 0u32;
-        // SAFETY: `handle` is an overlapped pipe handle; `buf` and `ov` live until completion or cancel.
-        let res = unsafe { WriteFile(handle, Some(buf), Some(&mut written), Some(&mut ov)) };
+        // SAFETY: `handle` is an overlapped pipe handle; pass `None` for byte-count and query
+        // `GetOverlappedResult` on synchronous completion (SEC-11).
+        let res = unsafe { WriteFile(handle, Some(buf), None, Some(&mut ov)) };
         let n = match res {
-            Ok(()) => written as usize,
+            Ok(()) => {
+                let mut transferred = 0u32;
+                // SAFETY: `WriteFile` completed synchronously on `ov`.
+                match unsafe { GetOverlappedResult(handle, &ov, &mut transferred, false) } {
+                    Ok(()) => transferred as usize,
+                    Err(_) => return false,
+                }
+            }
             Err(e) if e.code() == HRESULT::from(ERROR_IO_PENDING) => {
                 match wait_io(handle, &mut ov, io_event, stop_event, left) {
                     Ok(n) => n as usize,
@@ -602,18 +622,26 @@ enum FrameRead {
     Invalid,
 }
 
+/// Persistent 4-byte length-header accumulator across `FrameRead::Timeout` polls (SEC-07).
+#[derive(Default)]
+struct HeaderBuf {
+    bytes: [u8; 4],
+    len: usize,
+}
+
 fn read_frame(
     handle: HANDLE,
     io_event: HANDLE,
     stop_event: HANDLE,
+    hdr: &mut HeaderBuf,
     header_wait: Duration,
 ) -> FrameRead {
-    let mut len_bytes = [0u8; 4];
     match read_exact_deadline(
         handle,
         io_event,
         stop_event,
-        &mut len_bytes,
+        &mut hdr.bytes,
+        &mut hdr.len,
         Instant::now() + header_wait,
     ) {
         ReadStatus::Ok => {}
@@ -621,6 +649,8 @@ fn read_frame(
         ReadStatus::Stopped => return FrameRead::Stopped,
         ReadStatus::Failed => return FrameRead::Closed,
     }
+    let len_bytes = hdr.bytes;
+    hdr.len = 0;
     let len = u32::from_le_bytes(len_bytes) as usize;
     if len > MAX_BODY_BYTES {
         return FrameRead::Invalid;
@@ -628,11 +658,13 @@ fn read_frame(
     let mut frame = Vec::with_capacity(4 + len);
     frame.extend_from_slice(&len_bytes);
     frame.resize(4 + len, 0);
+    let mut body_filled = 0usize;
     match read_exact_deadline(
         handle,
         io_event,
         stop_event,
         &mut frame[4..],
+        &mut body_filled,
         Instant::now() + IO_TIMEOUT,
     ) {
         ReadStatus::Ok => FrameRead::Frame(frame),
@@ -664,11 +696,13 @@ fn serve(
         // instead of calling blocking `FlushFileBuffers` (F-11) or immediately discarding unread bytes via
         // `DisconnectNamedPipe`.
         let mut drain = [0u8; 1];
+        let mut drained = 0usize;
         let _ = read_exact_deadline(
             handle,
             io_event.raw(),
             stop_event.raw(),
             &mut drain,
+            &mut drained,
             Instant::now() + Duration::from_millis(50),
         );
     }
@@ -705,7 +739,8 @@ fn run_connection(service: &Arc<Service>, handle: HANDLE, io_event: HANDLE, stop
         }
     }
 
-    let hello_frame = match read_frame(handle, io_event, stop_event, HELLO_WAIT) {
+    let mut hdr = HeaderBuf::default();
+    let hello_frame = match read_frame(handle, io_event, stop_event, &mut hdr, HELLO_WAIT) {
         FrameRead::Frame(f) => f,
         FrameRead::Invalid => {
             let _ = send(
@@ -787,7 +822,13 @@ fn run_connection(service: &Arc<Service>, handle: HANDLE, io_event: HANDLE, stop
             break;
         }
         // Wait up to 50 ms for the next frame header (or stop_event), then loop to flush any push notifications.
-        match read_frame(handle, io_event, stop_event, Duration::from_millis(50)) {
+        match read_frame(
+            handle,
+            io_event,
+            stop_event,
+            &mut hdr,
+            Duration::from_millis(50),
+        ) {
             FrameRead::Timeout => continue,
             FrameRead::Stopped | FrameRead::Closed => break,
             FrameRead::Invalid => {

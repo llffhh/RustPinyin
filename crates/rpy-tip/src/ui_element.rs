@@ -21,6 +21,8 @@ pub const CANDIDATE_LIST_GUID: GUID = GUID::from_u128(0x6f2c9b1e_4d3a_4f70_9c18_
 /// The candidate list as the host sees it: one page of candidates, the highlight and the paging state.
 #[implement(ITfCandidateListUIElement, ITfUIElement)]
 pub struct CandidateList {
+    /// Owning OS thread ID checked on every COM method (SEC-13).
+    pub owner_tid: u32,
     /// The model the text service last published (shared with the session, which updates it).
     pub model: Rc<RefCell<Model>>,
     /// Whether the host has the list on screen (ITfUIElement::Show, IsShown).
@@ -51,14 +53,17 @@ impl ITfCandidateListUIElement_Impl for CandidateList_Impl {
     }
 
     fn GetCount(&self) -> Result<u32> {
+        crate::check_apartment(self.owner_tid)?;
         crate::com_guard(|| Ok(self.model.borrow().items.len() as u32))
     }
 
     fn GetSelection(&self) -> Result<u32> {
+        crate::check_apartment(self.owner_tid)?;
         crate::com_guard(|| Ok(self.model.borrow().highlighted as u32))
     }
 
     fn GetString(&self, uindex: u32) -> Result<BSTR> {
+        crate::check_apartment(self.owner_tid)?;
         crate::com_guard(|| {
             let model = self.model.borrow();
             model
@@ -107,6 +112,7 @@ impl ITfUIElement_Impl for CandidateList_Impl {
     }
 
     fn Show(&self, bshow: BOOL) -> Result<()> {
+        crate::check_apartment(self.owner_tid)?;
         crate::com_guard(|| {
             self.shown.set(bshow.as_bool());
             Ok(())
@@ -114,6 +120,7 @@ impl ITfUIElement_Impl for CandidateList_Impl {
     }
 
     fn IsShown(&self) -> Result<BOOL> {
+        crate::check_apartment(self.owner_tid)?;
         crate::com_guard(|| Ok(BOOL::from(self.shown.get())))
     }
 }

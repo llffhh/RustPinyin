@@ -226,8 +226,16 @@ struct Scratch {
     bits: *mut u32,
 }
 
+/// Maximum candidate-window DIB dimension in pixels (SEC-16).
+const MAX_DIB_DIM: i32 = 8192;
+
 impl Scratch {
     fn new(width: i32, height: i32) -> Result<Scratch> {
+        if !(1..=MAX_DIB_DIM).contains(&width) || !(1..=MAX_DIB_DIM).contains(&height) {
+            return Err(windows::core::Error::from(
+                windows::Win32::Foundation::E_INVALIDARG,
+            ));
+        }
         // SAFETY: a memory DC compatible with the screen; released in Drop.
         let dc = unsafe { CreateCompatibleDC(None) };
         let mut scratch = Scratch {
@@ -258,7 +266,14 @@ impl Scratch {
             unsafe { CreateDIBSection(None, &info, DIB_RGB_COLORS, &mut bits, None, 0) }?;
         scratch.bits = bits.cast::<u32>();
         // SAFETY: selects the section into the DC that owns it; the previous object is restored in Drop.
-        scratch.previous = unsafe { SelectObject(scratch.dc, scratch.bitmap.into()) };
+        let prev = unsafe { SelectObject(scratch.dc, scratch.bitmap.into()) };
+        // SEC-16: SelectObject returns NULL or HGDI_ERROR (-1) on failure.
+        if prev.0.is_null() || prev.0 as isize == -1 {
+            return Err(windows::core::Error::from(
+                windows::Win32::Foundation::E_FAIL,
+            ));
+        }
+        scratch.previous = prev;
         Ok(scratch)
     }
 }

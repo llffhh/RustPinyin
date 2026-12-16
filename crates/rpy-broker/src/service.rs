@@ -368,6 +368,11 @@ impl Service {
         if !valid_local_path(path) {
             return error("E-22");
         }
+        let target = Path::new(path);
+        // SEC-08: reject reparse points (symlinks/junctions) BEFORE creating or truncating anything.
+        if is_reparse_point(target) {
+            return error("E-22");
+        }
         // Serialize under lock, then perform all disk I/O outside `Mutex<Inner>` so slow or failing I/O
         // never stalls other clients (F-10).
         let (buf, entries) = {
@@ -378,21 +383,43 @@ impl Service {
                 Err(_) => return error("E-11"),
             }
         };
-        let mut file = match std::fs::File::create(path) {
+        let Some(parent) = target.parent() else {
+            return error("E-22");
+        };
+        let tmp_name = format!(
+            ".rpy-export-{}-{}.tmp",
+            std::process::id(),
+            EXPORT_TMP_SEQ.fetch_add(1, Ordering::Relaxed)
+        );
+        let tmp_path = parent.join(tmp_name);
+        let mut file = match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp_path)
+        {
             Ok(f) => f,
             Err(_) => return error("E-11"),
         };
-        if !is_disk_file(&file) {
+        if !is_local_disk_file(&file) {
             drop(file);
-            let _ = std::fs::remove_file(path);
+            let _ = std::fs::remove_file(&tmp_path);
             return error("E-22");
         }
-        match file.write_all(&buf).and_then(|()| file.flush()) {
+        if file.write_all(&buf).and_then(|()| file.flush()).is_err() {
+            drop(file);
+            let _ = std::fs::remove_file(&tmp_path);
+            return error("E-11");
+        }
+        drop(file);
+        // Re-check target is not a reparse point right before replacing it atomically.
+        if is_reparse_point(target) {
+            let _ = std::fs::remove_file(&tmp_path);
+            return error("E-22");
+        }
+        match replace_file_atomic(&tmp_path, target) {
             Ok(()) => Response::Exported { entries },
             Err(_) => {
-                // C-49 / E-11: a partial export file is removed.
-                drop(file);
-                let _ = std::fs::remove_file(path);
+                let _ = std::fs::remove_file(&tmp_path);
                 error("E-11")
             }
         }
@@ -402,12 +429,18 @@ impl Service {
         if !valid_local_path(path) {
             return error("E-22");
         }
-        // Open, verify disk file, and buffer outside `Mutex<Inner>` before taking the daily backup or lock.
-        let file = match std::fs::File::open(path) {
+        let target = Path::new(path);
+        // SEC-08: reject symlinks/junctions before opening.
+        if is_reparse_point(target) {
+            return error("E-22");
+        }
+        // Open, verify local non-remote disk file, and buffer outside `Mutex<Inner>` before taking the daily backup or lock.
+        let file = match open_no_reparse(target) {
             Ok(f) => f,
-            Err(_) => return error("E-09"),
+            Err(OpenImportError::Reparse) => return error("E-22"),
+            Err(OpenImportError::Io) => return error("E-09"),
         };
-        if !is_disk_file(&file) {
+        if !is_local_disk_file(&file) {
             return error("E-22");
         }
         let mut bytes = Vec::new();
@@ -534,21 +567,153 @@ fn create_layer(
     Err("E-06")
 }
 
-/// Verifies that an opened handle refers to an on-disk file, not a console, pipe, or char device (F-10).
+static EXPORT_TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+enum OpenImportError {
+    Reparse,
+    Io,
+}
+
+/// Returns true if `path` exists and is a reparse point (symlink or junction) (SEC-08).
 #[cfg(windows)]
-fn is_disk_file(file: &std::fs::File) -> bool {
-    use std::os::windows::io::AsRawHandle;
+fn is_reparse_point(path: &Path) -> bool {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_REPARSE_POINT, GetFileAttributesW, INVALID_FILE_ATTRIBUTES,
+    };
+    use windows::core::PCWSTR;
 
-    use windows::Win32::Foundation::HANDLE;
-    use windows::Win32::Storage::FileSystem::{FILE_TYPE_DISK, GetFileType};
-
-    // SAFETY: `file` owns the live OS handle for the duration of the call.
-    unsafe { GetFileType(HANDLE(file.as_raw_handle())) == FILE_TYPE_DISK }
+    let wide: Vec<u16> = path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    // SAFETY: `wide` is NUL-terminated for the duration of the call.
+    let attrs = unsafe { GetFileAttributesW(PCWSTR(wide.as_ptr())) };
+    attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_REPARSE_POINT.0) != 0
 }
 
 #[cfg(not(windows))]
-fn is_disk_file(_file: &std::fs::File) -> bool {
+fn is_reparse_point(path: &Path) -> bool {
+    std::fs::symlink_metadata(path)
+        .map(|m| m.file_type().is_symlink())
+        .unwrap_or(false)
+}
+
+#[cfg(windows)]
+fn open_no_reparse(path: &Path) -> Result<std::fs::File, OpenImportError> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT,
+        GetFileInformationByHandle,
+    };
+
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
+        .open(path)
+        .map_err(|_| OpenImportError::Io)?;
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: `file` owns the live handle; `info` is valid out memory.
+    if unsafe { GetFileInformationByHandle(HANDLE(file.as_raw_handle()), &mut info) }.is_err() {
+        return Err(OpenImportError::Io);
+    }
+    if (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0) != 0 {
+        return Err(OpenImportError::Reparse);
+    }
+    Ok(file)
+}
+
+#[cfg(not(windows))]
+fn open_no_reparse(path: &Path) -> Result<std::fs::File, OpenImportError> {
+    if is_reparse_point(path) {
+        return Err(OpenImportError::Reparse);
+    }
+    std::fs::File::open(path).map_err(|_| OpenImportError::Io)
+}
+
+/// Verifies that an opened handle refers to an on-disk file on a local (`DRIVE_FIXED` or `DRIVE_REMOVABLE`)
+/// volume, rejecting consoles, pipes, char devices, and mapped SMB/WebDAV network drives (F-10, SEC-08).
+#[cfg(windows)]
+fn is_local_disk_file(file: &std::fs::File) -> bool {
+    use std::os::windows::io::AsRawHandle;
+
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::Storage::FileSystem::{
+        FILE_NAME_NORMALIZED, FILE_TYPE_DISK, GetDriveTypeW, GetFileType, GetFinalPathNameByHandleW,
+    };
+    use windows::core::PCWSTR;
+
+    const DRIVE_REMOVABLE: u32 = 2;
+    const DRIVE_FIXED: u32 = 3;
+
+    let handle = HANDLE(file.as_raw_handle());
+    // SAFETY: `file` owns the live OS handle for the duration of the call.
+    if unsafe { GetFileType(handle) } != FILE_TYPE_DISK {
+        return false;
+    }
+    let mut buf = vec![0u16; 512];
+    // SAFETY: `buf` is valid writable UTF-16 storage.
+    let len = unsafe { GetFinalPathNameByHandleW(handle, &mut buf, FILE_NAME_NORMALIZED) };
+    if len == 0 || (len as usize) >= buf.len() {
+        return false;
+    }
+    let resolved = String::from_utf16_lossy(&buf[..len as usize]);
+    let stripped = resolved.strip_prefix(r"\\?\").unwrap_or(&resolved);
+    // Reject UNC / network paths (`\\?\UNC\...` -> `UNC\...`).
+    if stripped.starts_with(r"UNC\") || stripped.starts_with(r"\\") {
+        return false;
+    }
+    let bytes = stripped.as_bytes();
+    if bytes.len() < 3 || !bytes[0].is_ascii_alphabetic() || bytes[1] != b':' || bytes[2] != b'\\' {
+        return false;
+    }
+    let root: Vec<u16> = format!("{}:\\", bytes[0] as char)
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    // SAFETY: `root` is a NUL-terminated drive root like `C:\`.
+    let drive_type = unsafe { GetDriveTypeW(PCWSTR(root.as_ptr())) };
+    drive_type == DRIVE_FIXED || drive_type == DRIVE_REMOVABLE
+}
+
+#[cfg(not(windows))]
+fn is_local_disk_file(_file: &std::fs::File) -> bool {
     true
+}
+
+#[cfg(windows)]
+fn replace_file_atomic(tmp: &Path, dst: &Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::Win32::Storage::FileSystem::{MOVEFILE_REPLACE_EXISTING, MoveFileExW};
+    use windows::core::PCWSTR;
+
+    let src_w: Vec<u16> = tmp
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let dst_w: Vec<u16> = dst
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    // SAFETY: both slices are NUL-terminated for the duration of the call.
+    unsafe {
+        MoveFileExW(
+            PCWSTR(src_w.as_ptr()),
+            PCWSTR(dst_w.as_ptr()),
+            MOVEFILE_REPLACE_EXISTING,
+        )
+    }
+    .map_err(|e| std::io::Error::other(format!("MoveFileExW: {e}")))
+}
+
+#[cfg(not(windows))]
+fn replace_file_atomic(tmp: &Path, dst: &Path) -> std::io::Result<()> {
+    std::fs::rename(tmp, dst)
 }
 
 /// Compiles the store into a fresh section and announces it (C-47). Previous sections are kept briefly in a

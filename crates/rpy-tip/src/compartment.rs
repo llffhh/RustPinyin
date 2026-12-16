@@ -7,8 +7,10 @@ use std::mem::ManuallyDrop;
 
 use windows::Win32::System::Variant::{VARIANT, VARIANT_0, VARIANT_0_0, VARIANT_0_0_0, VT_I4};
 use windows::Win32::UI::TextServices::{
+    GUID_COMPARTMENT_EMPTYCONTEXT, GUID_COMPARTMENT_KEYBOARD_DISABLED,
     GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION, GUID_COMPARTMENT_KEYBOARD_OPENCLOSE,
-    ITfCompartment, ITfCompartmentEventSink, ITfSource, ITfThreadMgr, TF_CONVERSIONMODE_NATIVE,
+    ITfCompartment, ITfCompartmentEventSink, ITfCompartmentMgr, ITfContext, ITfSource,
+    ITfThreadMgr, TF_CONVERSIONMODE_NATIVE,
 };
 use windows::core::{Interface, Result};
 
@@ -129,6 +131,27 @@ pub fn write_mode(comp: &ITfCompartment, tid: u32, native: bool) -> Result<()> {
 pub fn read(comp: &ITfCompartment) -> Option<VARIANT> {
     // SAFETY: a plain query on the compartment.
     unsafe { comp.GetValue() }.ok()
+}
+
+/// Returns true when the context (or thread manager) marks keyboard input as disabled or empty
+/// (`GUID_COMPARTMENT_KEYBOARD_DISABLED` or `GUID_COMPARTMENT_EMPTYCONTEXT`, SEC-01).
+pub fn is_keyboard_disabled_or_empty(ctx: &ITfContext) -> bool {
+    let Ok(mgr) = ctx.cast::<ITfCompartmentMgr>() else {
+        return false;
+    };
+    for guid in [
+        &GUID_COMPARTMENT_KEYBOARD_DISABLED,
+        &GUID_COMPARTMENT_EMPTYCONTEXT,
+    ] {
+        // SAFETY: static compartment GUID queried on the valid context compartment manager.
+        if let Ok(comp) = unsafe { mgr.GetCompartment(guid) }
+            && let Some(val) = read(&comp)
+            && i4_of(&val).is_some_and(|v| v != 0)
+        {
+            return true;
+        }
+    }
+    false
 }
 
 #[cfg(test)]

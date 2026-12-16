@@ -72,23 +72,21 @@ pub fn layout_row(
     let mut spans = Vec::with_capacity(widths.len());
     for (i, &(label_w, text_w)) in widths.iter().enumerate() {
         if i > 0 {
-            x += m.spacing;
+            x = x.saturating_add(m.spacing);
         }
-        let w = label_w + m.label_gap + text_w;
-        spans.push(Span {
-            left: x,
-            right: x + w,
-        });
-        x += w;
+        let w = label_w.saturating_add(m.label_gap).saturating_add(text_w);
+        let right = x.saturating_add(w);
+        spans.push(Span { left: x, right });
+        x = right;
     }
     let arrows = i32::from(has_prev) + i32::from(has_next);
     if arrows > 0 {
         if !widths.is_empty() {
-            x += m.spacing;
+            x = x.saturating_add(m.spacing);
         }
-        x += arrows * m.arrow_w;
+        x = x.saturating_add(arrows.saturating_mul(m.arrow_w));
     }
-    (spans, x + m.pad_h)
+    (spans, x.saturating_add(m.pad_h))
 }
 
 #[cfg(test)]

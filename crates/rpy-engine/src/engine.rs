@@ -25,6 +25,8 @@ const LITERAL_PENALTY: f64 = 30.0;
 const USER_WEIGHT: f64 = u32::MAX as f64;
 /// Maximum walk steps per starting position to prevent exponential blowup on ambiguous input (C-24, F-15).
 const MAX_WALK_VISITS: usize = 2048;
+/// Maximum total walk steps across all starting positions per keystroke (SEC-19).
+const MAX_TOTAL_WALK_VISITS: usize = 8192;
 /// Maximum matches collected per starting position (F-15).
 const MAX_MATCHES_PER_POS: usize = 4096;
 /// Maximum matches kept from a single `(pattern, source)` lookup so high-cardinality prefix syllables
@@ -270,15 +272,23 @@ fn walk(
     path: &mut Vec<usize>,
     out: &mut Vec<Match>,
     visits: &mut usize,
+    total_visits: &mut usize,
 ) {
-    if *visits >= MAX_WALK_VISITS || out.len() >= MAX_MATCHES_PER_POS {
+    if *visits >= MAX_WALK_VISITS
+        || *total_visits >= MAX_TOTAL_WALK_VISITS
+        || out.len() >= MAX_MATCHES_PER_POS
+    {
         return;
     }
     for &ei in &ctx.from[pos] {
-        if *visits >= MAX_WALK_VISITS || out.len() >= MAX_MATCHES_PER_POS {
+        if *visits >= MAX_WALK_VISITS
+            || *total_visits >= MAX_TOTAL_WALK_VISITS
+            || out.len() >= MAX_MATCHES_PER_POS
+        {
             return;
         }
         *visits += 1;
+        *total_visits += 1;
         let e = &ctx.edges[ei];
         pattern.push(e.pattern.clone());
         path.push(ei);
@@ -325,7 +335,7 @@ fn walk(
         }
         let next_pos = skip_apostrophes(ctx.bytes, e.end);
         if prefix && next_pos < ctx.len && pattern.len() < MAX_WORD_SYL {
-            walk(ctx, next_pos, pattern, path, out, visits);
+            walk(ctx, next_pos, pattern, path, out, visits, total_visits);
         }
         path.pop();
         pattern.pop();
@@ -630,12 +640,21 @@ impl Engine {
             len: n,
         };
         let mut matches: Vec<Vec<Match>> = Vec::with_capacity(n);
+        let mut total_visits = 0usize;
         for p in 0..n {
             let mut out = Vec::new();
             let mut pattern = Vec::new();
             let mut path = Vec::new();
             let mut visits = 0usize;
-            walk(&ctx, p, &mut pattern, &mut path, &mut out, &mut visits);
+            walk(
+                &ctx,
+                p,
+                &mut pattern,
+                &mut path,
+                &mut out,
+                &mut visits,
+                &mut total_visits,
+            );
             matches.push(out);
         }
 

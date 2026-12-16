@@ -19,6 +19,26 @@ macro_rules! apartment_bound {
     };
 }
 
+#[cfg(windows)]
+#[inline]
+pub(crate) fn current_thread_id() -> u32 {
+    // SAFETY: plain Win32 query returning the calling OS thread ID.
+    unsafe { windows::Win32::System::Threading::GetCurrentThreadId() }
+}
+
+/// Verifies that an `apartment_bound!` COM object is invoked on its owning STA thread (SEC-13).
+#[cfg(windows)]
+#[inline]
+pub(crate) fn check_apartment(owner_tid: u32) -> windows_core::Result<()> {
+    if current_thread_id() == owner_tid {
+        Ok(())
+    } else {
+        Err(windows_core::Error::from(
+            windows::Win32::Foundation::RPC_E_WRONG_THREAD,
+        ))
+    }
+}
+
 pub mod data;
 pub mod host;
 pub mod keymap;
@@ -157,16 +177,12 @@ pub unsafe extern "system" fn DllGetClassObject(
 /// list names. The linker entry point is unchanged, so the CRT initialisation and teardown run as before.
 #[cfg(windows)]
 extern "system" fn dll_main(
-    hinst: windows::Win32::Foundation::HINSTANCE,
-    reason: u32,
-    reserved: *mut std::ffi::c_void,
+    _hinst: windows::Win32::Foundation::HINSTANCE,
+    _reason: u32,
+    _reserved: *mut std::ffi::c_void,
 ) -> windows_core::BOOL {
-    const DLL_PROCESS_DETACH: u32 = 0;
-    if reason == DLL_PROCESS_DETACH && reserved.is_null() {
-        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            window::unregister_class(hinst)
-        }));
-    }
+    // SEC-04: never call `user32!UnregisterClassW` (or any user32 API) inside `DllMain` under the OS Loader Lock.
+    // Candidate window class cleanup is handled outside DllMain in `window::register_class` on reload.
     windows_core::BOOL(1)
 }
 

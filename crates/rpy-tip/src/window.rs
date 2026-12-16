@@ -338,11 +338,22 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
 unsafe fn handle_message(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
         WM_NCCREATE => {
-            // SAFETY: for WM_NCCREATE, lParam points to the CREATESTRUCTW that CreateWindowExW built, and its
-            // lpCreateParams is the `Rc::into_raw` pointer passed by `CandidateWindow::create`, balanced in
-            // `WM_NCDESTROY`.
+            // SEC-05: reject null lParam or synthetic re-init when GWLP_USERDATA is already populated.
+            if lp.0 == 0 {
+                return LRESULT(0);
+            }
+            // SAFETY: queries the existing window user data pointer for `hwnd`.
+            if unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } != 0 {
+                return LRESULT(0);
+            }
+            // SAFETY: for system-sent WM_NCCREATE, lParam points to the CREATESTRUCTW that CreateWindowExW built,
+            // and its lpCreateParams is the `Rc::into_raw` pointer passed by `CandidateWindow::create`, balanced
+            // in `WM_NCDESTROY`.
             unsafe {
                 let cs = &*(lp.0 as *const CREATESTRUCTW);
+                if cs.lpCreateParams.is_null() {
+                    return LRESULT(0);
+                }
                 SetWindowLongPtrW(hwnd, GWLP_USERDATA, cs.lpCreateParams as isize);
             }
             // The window counts from here until WM_NCDESTROY. The system sends WM_NCDESTROY once for every window
@@ -361,8 +372,10 @@ unsafe fn handle_message(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESUL
                     .uia_snapshot
                     .lock()
                     .unwrap_or_else(|e| e.into_inner()) = None;
+                // SEC-05: only decrement `WINDOWS` when a live `Shared` pointer was actually reclaimed.
+                let _ =
+                    WINDOWS.try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1));
             }
-            let _ = WINDOWS.try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1));
             LRESULT(0)
         }
         WM_DESTROY => {
@@ -591,9 +604,8 @@ fn register_class() -> bool {
     atom != 0
 }
 
-/// Removes the window class of this DLL image. Called when the image is unmapped (DLL_PROCESS_DETACH in lib.rs), so
-/// the process keeps no class whose window procedure lies in unmapped code (C-68, fix_note.md §4 item 2).
-/// Lock-free so it never acquires `CLASS_LOCK` under the OS Loader Lock (F-22).
+/// Removes the window class of this DLL image when called outside `DllMain` (never under the OS Loader Lock, SEC-04).
+#[allow(dead_code)]
 pub(crate) fn unregister_class(hinst: HINSTANCE) {
     CLASS_OK.store(false, Ordering::SeqCst);
     // SAFETY: the class name is a static NUL-terminated string; `hinst` is this DLL's module handle.

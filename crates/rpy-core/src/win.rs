@@ -4,13 +4,16 @@
 //! allocates. A process whose identity cannot be read is treated as not trusted.
 
 use std::ffi::c_void;
+use std::path::{Path, PathBuf};
 
 use windows::Win32::Foundation::{CloseHandle, ERROR_ACCESS_DENIED, HANDLE, HLOCAL, LocalFree};
-use windows::Win32::Security::Authorization::ConvertSidToStringSidW;
+use windows::Win32::Security::Authorization::{
+    ConvertSidToStringSidW, GetSecurityInfo, SE_KERNEL_OBJECT,
+};
 use windows::Win32::Security::{
-    GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, IsValidSid, PSID,
-    RevertToSelf, TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TOKEN_USER, TokenIntegrityLevel,
-    TokenIsAppContainer, TokenUser,
+    GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, IsValidSid,
+    OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, RevertToSelf, TOKEN_MANDATORY_LABEL,
+    TOKEN_QUERY, TOKEN_USER, TokenIntegrityLevel, TokenIsAppContainer, TokenSessionId, TokenUser,
 };
 use windows::Win32::System::Pipes::{
     GetNamedPipeClientProcessId, GetNamedPipeServerProcessId, ImpersonateNamedPipeClient,
@@ -18,16 +21,17 @@ use windows::Win32::System::Pipes::{
 use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
 use windows::Win32::System::Threading::{
     GetCurrentProcess, GetCurrentProcessId, GetCurrentThread, OpenProcess, OpenProcessToken,
-    OpenThreadToken, PROCESS_QUERY_LIMITED_INFORMATION,
+    OpenThreadToken, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+    QueryFullProcessImageNameW,
 };
-use windows::core::HRESULT;
+use windows::core::{HRESULT, PWSTR};
 
 use crate::ipc::{IpcError, IpcErrorKind};
 
 /// Medium integrity level RID (SECURITY_MANDATORY_MEDIUM_RID).
 pub const INTEGRITY_MEDIUM: u32 = 0x2000;
 
-/// What a process token says about its owner (C-48, C-50).
+/// What a process token says about its owner (C-48, C-50, SEC-09).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProcessIdentity {
     /// The user SID in string form, for example `S-1-5-21-...`.
@@ -36,12 +40,15 @@ pub struct ProcessIdentity {
     pub app_container: bool,
     /// The integrity level RID, for example 0x1000 (Low) or 0x2000 (Medium).
     pub integrity_rid: u32,
+    /// Terminal Services session ID from `TokenSessionId` (SEC-09).
+    pub session_id: u32,
 }
 
 impl ProcessIdentity {
-    /// C-48 / C-50: same user SID, not an AppContainer, Medium integrity or higher.
+    /// C-48 / C-50 / SEC-09: same user SID, same session ID, not an AppContainer, Medium integrity or higher.
     pub fn trusted_peer_of(&self, own: &ProcessIdentity) -> bool {
         self.user_sid == own.user_sid
+            && self.session_id == own.session_id
             && !self.app_container
             && self.integrity_rid >= INTEGRITY_MEDIUM
     }
@@ -114,6 +121,12 @@ fn identity_of_token(token: HANDLE) -> Result<ProcessIdentity, IpcError> {
     let app_container =
         ac_buf.len() >= 4 && u32::from_ne_bytes([ac_buf[0], ac_buf[1], ac_buf[2], ac_buf[3]]) != 0;
 
+    let sess_buf = token_info(token, TokenSessionId)?;
+    if sess_buf.len() < 4 {
+        return Err(io_failure("TokenSessionId buffer too small"));
+    }
+    let session_id = u32::from_ne_bytes([sess_buf[0], sess_buf[1], sess_buf[2], sess_buf[3]]);
+
     let il_buf = token_info(token, TokenIntegrityLevel)?;
     if il_buf.len() < std::mem::size_of::<TOKEN_MANDATORY_LABEL>() {
         return Err(io_failure("TokenIntegrityLevel buffer too small"));
@@ -148,6 +161,7 @@ fn identity_of_token(token: HANDLE) -> Result<ProcessIdentity, IpcError> {
         user_sid,
         app_container,
         integrity_rid: rid,
+        session_id,
     })
 }
 
@@ -272,4 +286,123 @@ pub fn session_id() -> u32 {
     // SAFETY: plain query with a valid out pointer.
     let _ = unsafe { ProcessIdToSessionId(GetCurrentProcessId(), &mut sid) };
     sid
+}
+
+/// Returns the full Win32 executable image path of the process serving the other end of `pipe` (SEC-02).
+pub fn pipe_server_image_path(pipe: HANDLE) -> Result<PathBuf, IpcError> {
+    let mut pid = 0u32;
+    // SAFETY: `pipe` is a valid pipe handle owned by the caller.
+    unsafe { GetNamedPipeServerProcessId(pipe, &mut pid) }
+        .map_err(|_| io_failure("GetNamedPipeServerProcessId"))?;
+    // SAFETY: plain query; handle is closed below on every path.
+    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }
+        .map_err(|_| io_failure("OpenProcess(server image)"))?;
+    let mut buf = vec![0u16; 512];
+    let res = loop {
+        let mut len = buf.len() as u32;
+        // SAFETY: `buf` has `len` UTF-16 code units available for writing.
+        match unsafe {
+            QueryFullProcessImageNameW(
+                process,
+                PROCESS_NAME_WIN32,
+                PWSTR(buf.as_mut_ptr()),
+                &mut len,
+            )
+        } {
+            Ok(()) => {
+                buf.truncate(len as usize);
+                break Ok(PathBuf::from(String::from_utf16_lossy(&buf)));
+            }
+            Err(_) if buf.len() < 32_768 => {
+                buf.resize(buf.len() * 2, 0);
+            }
+            Err(_) => break Err(io_failure("QueryFullProcessImageNameW")),
+        }
+    };
+    // SAFETY: `process` was opened above and is closed exactly once.
+    unsafe {
+        let _ = CloseHandle(process);
+    }
+    res
+}
+
+/// Compares two Windows paths case-insensitively after stripping any `\\?\` verbatim prefix (SEC-02).
+pub fn paths_match_case_insensitive(a: &Path, b: &Path) -> bool {
+    fn norm(p: &Path) -> String {
+        let canon = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+        let s = canon.to_string_lossy();
+        let stripped = s.strip_prefix(r"\\?\").unwrap_or(&s);
+        stripped.to_ascii_lowercase()
+    }
+    norm(a) == norm(b)
+}
+
+/// Verifies that the owner SID of kernel object `handle` (e.g., a file-mapping section) equals the
+/// current user's SID (SEC-03).
+pub fn section_owner_matches_self(handle: HANDLE) -> Result<bool, IpcError> {
+    let own = own_identity()?;
+    let mut owner_sid = PSID::default();
+    let mut sd = PSECURITY_DESCRIPTOR::default();
+    // SAFETY: `handle` is a valid kernel handle; `sd` is allocated by Windows and freed via LocalFree below.
+    let err = unsafe {
+        GetSecurityInfo(
+            handle,
+            SE_KERNEL_OBJECT,
+            OWNER_SECURITY_INFORMATION,
+            Some(&mut owner_sid),
+            None,
+            None,
+            None,
+            Some(&mut sd),
+        )
+    };
+    if err.0 != 0 {
+        return Err(io_failure("GetSecurityInfo(section owner)"));
+    }
+    let result = if owner_sid.0.is_null() || !unsafe { IsValidSid(owner_sid) }.as_bool() {
+        Ok(false)
+    } else {
+        sid_string(owner_sid).map(|s| s == own.user_sid)
+    };
+    if !sd.0.is_null() {
+        // SAFETY: `sd` was allocated by `GetSecurityInfo` and is freed exactly once here.
+        unsafe {
+            let _ = LocalFree(Some(HLOCAL(sd.0)));
+        }
+    }
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn trusted_peer_requires_matching_session_id() {
+        let own = ProcessIdentity {
+            user_sid: "S-1-5-21-1-2-3-1001".to_string(),
+            app_container: false,
+            integrity_rid: INTEGRITY_MEDIUM,
+            session_id: 1,
+        };
+        let same_session = ProcessIdentity {
+            session_id: 1,
+            ..own.clone()
+        };
+        let other_session = ProcessIdentity {
+            session_id: 2,
+            ..own.clone()
+        };
+        assert!(same_session.trusted_peer_of(&own));
+        assert!(!other_session.trusted_peer_of(&own));
+    }
+
+    #[test]
+    fn paths_match_case_insensitive_handles_case_and_verbatim_prefix() {
+        let a = Path::new(r"C:\Program Files\RustPinyin\rpy-broker.exe");
+        let b = Path::new(r"\\?\c:\program files\rustpinyin\RPY-BROKER.EXE");
+        assert!(paths_match_case_insensitive(a, b));
+        let c = Path::new(r"C:\Users\attacker\rpy-broker.exe");
+        assert!(!paths_match_case_insensitive(a, c));
+    }
 }
