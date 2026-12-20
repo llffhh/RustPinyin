@@ -27,7 +27,7 @@ rpy-broker = { path = "crates/rpy-broker" }
 rpy-tip = { path = "crates/rpy-tip" }
 windows = "=0.101.0"
 windows-core = "=0.101.0"
-rusqlite = { version = "=0.43.0", features = ["bundled"] }
+rusqlite = { version = "=0.44.0", features = ["bundled"] }
 xxhash-rust = { version = "=0.8.21", features = ["xxh3"] }
 toml = "=1.2.3"
 serde = { version = "=1.0.229", features = ["derive"] }
