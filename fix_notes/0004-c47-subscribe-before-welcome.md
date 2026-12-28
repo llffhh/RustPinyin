@@ -5,7 +5,7 @@
 > **Design:** `design.md` revision 4 (approved). This fix does not edit it.
 > **File name:** this note is `fix_notes/0004-…`, not `fix_note.md`, because open PR #11 rewrites `fix_note.md` (note 0003).
 > **Date:** 2026-12-28
-> **Status:** AWAITING USER APPROVAL
+> **Status:** APPROVED by the user on 2026-12-28 ("核准"). A test seam (§6 option a) is not approved; ask first
 
 ## 1. The defect
 
