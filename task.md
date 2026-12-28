@@ -770,3 +770,10 @@ Before the first push, the author/committer email on every commit was changed to
 - **Staging:** none exists (GitHub Release product). Forward/backward migration check: manual checklist, all pass on the user's PC. The staging-VM smoke run is waived by the user ("I think I can test it myself", 2026-12-13; `release_checklist.md` Results). The release is therefore a pre-release.
 - **Docs:** `CHANGELOG.md`, `walkthrough.md`, `README.md` written.
 - **Pending user approval:** push of `release/v0.1.0` and its PR; creating the draft pre-release `v0.1.0` on 777558962624095edb079c67ff60948c8c6cdabb with the MSI and `.sha256`; publishing the draft; the later smoke run on a VM. Phase 7 observation starts after publishing.
+
+## Fix: C-47 Tip client subscribed before its Welcome generation
+<!-- Fix path (standard_sdlc.md, Fix Path). AWAITING USER APPROVAL (2026-12-28). Source: fix_notes/0004-c47-subscribe-before-welcome.md. -->
+<!-- Violated clause: C-47. Must stay true: C-48 (Welcome is the first frame). -->
+- [ ] **Broker connection (`rpy-broker`, `server.rs` `run_connection`; `service.rs` subscription methods if needed)** — every generation published after a Tip client's Welcome generation is pushed to it; Welcome stays the first frame; the subscription ends on every exit path; Ctl and refused clients never subscribe (fix note §3, R1–R5)
+- [ ] The reproducing tests locked by the Reviewer (fix note §6) pass, and so do the full acceptance suite (excluding `smoke/`) and every unit test (Fix path regression check)
+- [ ] The diff stays within `crates/rpy-broker/src/server.rs`, `crates/rpy-broker/src/service.rs` and `crates/rpy-broker/src/service_tests.rs` (Fix path scope check)
