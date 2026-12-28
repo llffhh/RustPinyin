@@ -852,3 +852,15 @@ Coder checkpoint: the commit that adds this line, 2026-12-28, trigger: first Cod
 - **Self-check:** `cargo fmt --all --check` pass. Windows cross-target clippy (`x86_64-pc-windows-gnu`, `--all-targets`, `-D warnings`) pass. Linux clippy as above. `cargo test -p rpy-engine -p rpy-dict --all-features -p rpy-core --locked` pass (all suites). Broker unit tests and acceptance suite: pending Windows CI.
 
 **Audit record (Auditor, Fix path step 4, 2026-12-28): PASS.** Acceptance lock, boundary and scope clean against `6d09645`; R1 to R5 traced; no blocking findings. **Regression:** CI run 52254766253 on `13ad50c` (windows-2025), all six jobs passed, 0 failed tests; the three `broker_c47_load` tests passed in debug and release.
+
+## Fix: C-47 TIP cannot read the user-layer section (owner check without READ_CONTROL)
+<!-- Fix path (standard_sdlc.md, Fix Path). PENDING user approval (2026-12-28). Source: fix_notes/0005-c47-user-layer-read-control.md. -->
+<!-- Violated clauses: C-47 (1st and 4th bullets); INV-07 as a consequence in a new host process; R-04 traceability. Must stay true: TB-5, C-65, C-66. -->
+<!-- Open decisions: D-2 (test seam, option B recommended), D-3 (R6 explicit owner, recommended). Items marked (D-2 B) or (D-3) apply only if approved. -->
+- [ ] **User-layer section (`rpy-broker`, `section.rs` `create`)**: the owning user (Medium or higher, not AppContainer) can open the section with map-read plus READ_CONTROL; the DACL stays owner-only and grants nothing else to clients (no write, extend, WRITE_DAC, WRITE_OWNER or DELETE); the OWNER RIGHTS restriction and the Medium NO_READ_UP/NO_WRITE_UP label stay (fix note §3 R1, R3, R4)
+- [ ] **(D-3) Section owner (`rpy-broker`, `section.rs` `create`)**: the section's owner is the broker's user SID whatever the token's default owner is; the section unit tests are adapted (fix note §3 R6, §5)
+- [ ] **TIP section read (`rpy-tip`, `broker_link.rs` `read_section`)**: opens with map-read plus READ_CONTROL only, keeps the owner check fail-closed (every failure gives E-03, no layer), maps read-only; `BrokerLink::user_layer` returns the published layer (fix note §3 R1, R2, R5)
+- [ ] **(D-2 B) Test seam (`rpy-tip`, `seam.rs`, `build.rs`, feature `test-seam` only)**: one export that reads a section by name and size through the same function `BrokerLink::user_layer` uses, as pinned by the Reviewer in step 2; absent from the release DLL (fix note §6 test 2)
+- [ ] The reproducing tests and guards locked by the Reviewer (fix note §6) pass, and so do the full acceptance suite (excluding `smoke/`) and every unit test (Fix path regression check)
+- [ ] The diff stays within `crates/rpy-broker/src/section.rs`, `crates/rpy-tip/src/broker_link.rs` and, only if needed and still fail-closed, `crates/rpy-core/src/win.rs` `section_owner_matches_self`; plus, with D-2 B, `crates/rpy-tip/src/seam.rs` and `crates/rpy-tip/build.rs` (Fix path scope check)
+- **Manual check (user's PC, Phase 4):** fix note §1 / §6. A word learned in one Notepad is candidate 1 in a new Notepad; `broker.log` shows no new `diag code=E-03`.

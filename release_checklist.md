@@ -2,11 +2,13 @@
 
 Run on your own PC. Use the `RustPinyin-msi` artifact from the CI run of the commit to be released (pull request or `main`), file `RustPinyin-0.1.1-x64.msi`. The v0.1.0 results do not carry over: v0.1.1 changes the input method, the broker and the installer.
 
+**Switching between two 0.1.1 builds:** they have the same version number, so Windows Installer does not replace one with the other and lists both. Uninstall the old build, sign out and in, then install the new one. The same applies before installing the published v0.1.1.
+
 **How to report:** tick each box, or write what happened next to it. Anything marked *(optional)* can be skipped, and is then recorded as "not run".
 
 ## A. Install
 
-- [ ] **A0 (C-87, upgrade).** With v0.1.0 installed (do not uninstall it), install the v0.1.1 MSI. Settings → Apps lists **one** RustPinyin, version 0.1.1. Note any files-in-use or restart prompt.
+- [x] **A0 (C-87, upgrade).** With v0.1.0 installed (do not uninstall it), install the v0.1.1 MSI. Settings → Apps lists **one** RustPinyin, version 0.1.1. Note any files-in-use or restart prompt.
 - [ ] **A1 (clean install).** Run this after E1: with no RustPinyin installed, install the v0.1.1 MSI. The installer finishes without hanging.
 - [ ] **A2.** Sign out and back in. In Task Manager → Details, exactly one `rpy-broker.exe` is running. No RustPinyin window, tray icon or toolbar appears anywhere.
 - [ ] **A3.** Switch to RustPinyin with Win+Space. The taskbar shows the Chinese (Simplified) indicator.
@@ -50,4 +52,5 @@ Run on your own PC. Use the `RustPinyin-msi` artifact from the CI run of the com
 
 **Results** (to be filled in from your report):
 
-- Not run yet for v0.1.1. The v0.1.0 results are in this file at tag `v0.1.0`.
+- **2026-12-28, A0: pass**, reported by the user: v0.1.0 was installed and not removed first; after installing, Installed apps shows one RustPinyin, version 0.1.1. Tested with the MSI from CI run 52251961829 (`e670b1c`). The later MSI from run 52259927244 (`0bd88d9`) has the same installer sources, so the result carries over.
+- Other items: not reported yet. The v0.1.0 results are in this file at tag `v0.1.0`.
