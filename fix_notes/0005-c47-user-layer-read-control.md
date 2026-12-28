@@ -9,7 +9,7 @@
 
 ## 1. The defect
 
-The user reports on the 0.1.1 build that learned words are never remembered. I found the cause by reading the code. **It has not been reproduced in an automated test on Windows yet.** On 2026-12-28 the user found `code=E-03` in `broker.log` on their PC. That matches this diagnosis; since candidates do appear, the system lexicon (the other main source of E-03) loaded.
+The user reports on the 0.1.1 build that learned words are never remembered. I found the cause by reading the code. **It has been confirmed on the user's PC (2026-12-28, read-only check, installed 0.1.1), but not yet in an automated test.** On the running broker's `Local\rpy-layer-*` section, opening with `FILE_MAP_READ` succeeds and `GetSecurityInfo(OWNER)` then fails with error 5; opening with `FILE_MAP_READ | READ_CONTROL` also fails with error 5, which confirms that both sides must change. The broker kept publishing (`layer_published` generations 2 to 4), so only the read-back fails. On 2026-12-28 the user found `code=E-03` in `broker.log` on their PC. That matches this diagnosis; since candidates do appear, the system lexicon (the other main source of E-03) loaded.
 
 In `crates/rpy-tip/src/broker_link.rs`, `read_section` (called from `BrokerLink::user_layer`):
 1. opens the section named in `Response::UserLayer` with `OpenFileMappingW(FILE_MAP_READ)`. That is `SECTION_MAP_READ` (0x4) only;
