@@ -1012,3 +1012,5 @@ Coder checkpoint (fix 0006): the commit that adds this line, 2026-12-28, trigger
 Acceptance baseline (superseded): `771d31d7f5f39617befabb92a01603d5898c31b1`. Red confirmed on windows-2025, job 161665931784 (all 5 reproducing tests red for the predicted reasons, on 29790d1). With the first fix (`ac2b902`), 7 of 8 passed. The C-60 failure was the test-data defect fixed above. Superseded because of fix note §10.
 
 Acceptance baseline: `d63320f3c63326f4a82a0b23f9789063c63a9ee2` (2026-12-28), candidate, red to be confirmed on Windows CI (windows-2025, seam step). Expected against `ac2b902`: 6b, 7b and 8 red; 9 and the original 8 tests green, including C-60 with the synthetic data.
+
+Coder checkpoint (fix 0006, round 2): the commit that adds this line, 2026-12-28, trigger: amendment §10 (R4/R5 at OnTestKeyDown, R7).
