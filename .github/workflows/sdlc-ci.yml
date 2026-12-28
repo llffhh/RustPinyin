@@ -124,6 +124,9 @@ jobs:
           $env:RPY_SEAM_DLL = Join-Path $env:GITHUB_WORKSPACE 'target/seam/release/rpy_tip.dll'
           cargo test -p rpy-acceptance --release --locked --test tip_unload -- --ignored
           if ($LASTEXITCODE -ne 0) { throw 'C-71/C-68: the candidate window does not survive a DLL reload, or DllCanUnloadNow is wrong.' }
+          # C-47 (fix_notes/0005 §6 test 2, D-2 B): the TIP's own user-layer read through the seam DLL; test wiring only.
+          cargo test -p rpy-acceptance --release --locked --test broker_c47_read -- --ignored --test-threads=1
+          if ($LASTEXITCODE -ne 0) { throw 'C-47: the TIP cannot read the published user-layer section through its own open and owner check (see the step and is_elevated() in the message).' }
           # C-59/C-60/C-61/INV-16/E-26 (fix_notes/0006 §6, D-3 i): in-process TSF host driving a temp copy of the release DLL; test wiring only.
           cargo test -p rpy-acceptance --release --locked --test tip_tsf_host -- --ignored --test-threads=1 --nocapture
           if ($LASTEXITCODE -ne 0) { throw 'C-59/C-60/C-61/INV-16/E-26: keys are not handled as the contract says in the in-process TSF host, or the host is INCONCLUSIVE (see the log).' }

@@ -5,7 +5,7 @@
 > **Design:** `design.md` revision 4 (approved). This fix does not edit it.
 > **File name:** this note is `fix_notes/0005-…`, not `fix_note.md`, because `fix_note.md` holds the approved C-87 note on the same branch.
 > **Date:** 2026-12-28
-> **Status:** PENDING user approval. Decisions D-2 (test seam) and D-3 (explicit section owner) in §9 are open.
+> **Status:** APPROVED by the user on 2026-12-28 (decision card: 「核准,含完整測試」). D-2: option B. D-3: R6 included (explicit owner, stated on the card).
 
 ## 1. The defect
 
