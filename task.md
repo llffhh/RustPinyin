@@ -931,12 +931,12 @@ Coder checkpoint (fix 0005): the commit that adds this line, 2026-12-28, trigger
 <!-- Fix path (standard_sdlc.md, Fix Path). APPROVED by the user 2026-12-28 (option A; D-3 i; D-4 confirmed). Source: fix_notes/0006-c59-keys-dropped-while-composing.md. Not reproduced on Windows yet. -->
 <!-- Violated clauses: C-59 (Eating keys), C-61, C-60; C-15 via C-59; INV-16 (partly: re-read during a composition). Must stay true: INV-16, C-58, C-93, E-26, INV-02, C-62, C-68, SEC-01 single-context protection. -->
 <!-- Decided: D-2 A, D-3 (i), D-4 confirmed. Separate baseline and Coder round from fix 0005. -->
-- [ ] **Edit notifications (`rpy-tip`, `service.rs` `ContextSink::OnEndEdit`)**: an edit session the TIP itself performed does not mark the policy stale; a session it did not perform still does, in idle and composing states (fix note §3 R1, R2)
-- [ ] **Key decisions (`rpy-tip`, `service.rs` `key_down`, `toggle_script`, `feed_shift`, `test_key`)**: a stale policy is re-read before the eat decision at OnKeyDown, OnPreservedKey and a Shift tap, idle or composing; idle keys still always re-read (fix note §3 R3, R6)
-- [ ] **Policy off or refused read during a composition (`rpy-tip`, `service.rs`)**: the key is not eaten; the engine resets without learning, the window hides, the UI element ends, inline text stays (fix note §3 R4, R5; D-4)
+- [x] **Edit notifications (`rpy-tip`, `service.rs` `ContextSink::OnEndEdit`)**: an edit session the TIP itself performed does not mark the policy stale; a session it did not perform still does, in idle and composing states (fix note §3 R1, R2)
+- [x] **Key decisions (`rpy-tip`, `service.rs` `key_down`, `toggle_script`, `feed_shift`, `test_key`)**: a stale policy is re-read before the eat decision at OnKeyDown, OnPreservedKey and a Shift tap, idle or composing; idle keys still always re-read (fix note §3 R3, R6)
+- [x] **Policy off or refused read during a composition (`rpy-tip`, `service.rs`)**: the key is not eaten; the engine resets without learning, the window hides, the UI element ends, inline text stays (fix note §3 R4, R5; D-4)
 - [x] **(D-3 i) CI wiring (`.github/workflows/sdlc-ci.yml`, seam step only)**: runs the Reviewer's `tip_tsf_host` tests with `--ignored`; test wiring only (fix note §6, §9). Done by the Reviewer in the baseline commit (one `cargo test … --test tip_tsf_host -- --ignored --test-threads=1 --nocapture` line, its `$LASTEXITCODE` check and a comment). The Coder does not edit the workflow
 - [ ] The reproducing tests and guards locked by the Reviewer (fix note §6) pass, and so do the full acceptance suite (excluding `smoke/`) and every unit test (Fix path regression check)
-- [ ] The diff stays within `crates/rpy-tip/src/service.rs`, and only if needed `crates/rpy-tip/src/edit.rs` without behaviour change for its callers (Fix path scope check). The seam-step lines in `.github/workflows/sdlc-ci.yml` and the `windows` features added to `tests/acceptance/Cargo.toml` are part of the Reviewer's baseline, not of the Coder's diff
+- [x] The diff stays within `crates/rpy-tip/src/service.rs`, and only if needed `crates/rpy-tip/src/edit.rs` without behaviour change for its callers (Fix path scope check). The seam-step lines in `.github/workflows/sdlc-ci.yml` and the `windows` features added to `tests/acceptance/Cargo.toml` are part of the Reviewer's baseline, not of the Coder's diff
 - **Manual check (user's PC, Phase 4):** fix note §6. In the app that failed and in Notepad: `nihao`+Space gives `你好`; J-03; Ctrl+Shift+F after a commit toggles (J-05); a password field receives raw keys.
 
 **Reproducing tests (Reviewer, Fix path step 2, 2026-12-28):** `tests/acceptance/tests/tip_tsf_host.rs` (fix note §6 option A). An in-process TSF host: a temp copy of the release `rpy_tip.dll` (install layout, no `rpy-broker.exe`, real data copied when present), activated through its own `DllGetClassObject` on a TSF thread manager in secure mode with `TF_TMAE_NOACTIVATETIP` (C-44 gives `broker = None`, so no broker is launched or contacted), and a minimal `ITextStoreACP` written in the test. Since the re-baseline (fix note §6 amendment), the TIP is activated with a test-owned proxy thread manager. The proxy keeps the TIP's key sink and preserved keys and forwards every other call to the real thread manager. The harness calls `OnTestKeyDown`/`OnKeyDown`/`OnPreservedKey` on the captured sink with the real context, so real `ITfKeystrokeMgr` routing is no longer exercised. One STA thread per test, tests serialised. All `#[ignore]`; CI runs them with `--ignored` in the seam step. Setup failure, no key routing, or no foreign-change notification fails the test as INCONCLUSIVE, never passes. Every failure message carries the step log (HRESULTs, eaten flags, store text, composition events, lock requests, OnEndEdit with `InWriteSession`, proxied calls).
@@ -958,3 +958,32 @@ Acceptance baseline: `771d31d7f5f39617befabb92a01603d5898c31b1` (2026-12-28), ca
 **Red confirmed (fix 0006):** same job 161665931784 on `29790d1`. Control and both INV-16 guards green; the five reproducing tests red for the predicted reasons. OnEndEdit after the TIP's own write reports `InWriteSession(TIP tid) = true`, and `KeyDown('i')` without a refresh returns eaten=FALSE with text still `n`.
 
 Coder checkpoint (fix 0006): the commit that adds this line, 2026-12-28, trigger: first Coder round.
+
+**Coder Notes (fix 0006, C-59):**
+
+### Iteration 1 — 2026-12-28 10:46
+- **Triggered by:** initial invocation (fix path step 3; no `coder_feedback.md`). Baseline `771d31d`, checkpoint `53bf3e3`. Decisions: D-2 A, D-3 (i), D-4 (R4 and R5 confirmed). Fix note `fix_notes/0006-c59-keys-dropped-while-composing.md`, §3 R1 to R6.
+- **Implemented:** `crates/rpy-tip/src/service.rs` only. `edit.rs`, the workflow, `design.md`, the fix note, the acceptance tests and `Cargo.toml`/`Cargo.lock` are unchanged.
+  - R1, R2: `ContextSink::OnEndEdit` asks `ITfContext::InWriteSession(tid)` on the context it was given (`ended_own_write`). Only a TRUE answer leaves the policy fresh (`marks_stale`). Any other answer, and any failure to ask (including an unborrowable state), marks it stale. No `core.state` borrow is held across the COM call.
+  - R2 (no silent loss): when `core.state` is borrowed during OnEndEdit, the foreign change is recorded in a new `Core::foreign_edit: Cell<bool>` (`mark_stale`). `fold_foreign_edit` moves it into `policy_stale` before each key or shift decision reads the staleness, and clears the flag only when the state could be borrowed.
+  - R3: `key_down` re-reads a stale policy while composing (idle keeps its unconditional refresh). `toggle_script` re-reads a stale policy in both states. The Shift tap (`feed_shift`) re-reads a stale policy in both states. `test_key` keeps its refresh and gains only the fold.
+  - R4, R5: a private `Gate` (`gate`, `gate_now`) decides once the policy is fresh: `Decide`, `Pass` (idle, not allowed), or `PassAndEnd` (composing, not allowed, or stale after a refused read). `PassAndEnd` calls the existing `composition_terminated` (engine reset without learning, composition and context refs dropped, window hidden, UI element ended, inline text left). The key is not eaten.
+- **Assumptions made:**
+  - The red CI log (`29790d1`, `/tmp/j3.log`) shows `InWriteSession(TIP tid) = TRUE` in OnEndEdit after the TIP's own write, so the test is reliable for TIP-owned sessions.
+  - `ShiftTapDetector::feed` returns a tap only on a key-up, so the tap path is never reached from `OnTestKeyDown`. `OnTestKeyDown` therefore has no composition side effect, as INV-02 requires.
+  - On R4/R5 the TSF composition object is not ended with `EndComposition`. It is dropped, as `focus_lost` does today (the precedent the task names). The fix note's "inline text stays" holds.
+- **Deviations from plan:**
+  - `toggle_script` re-reads only a stale policy when idle (the task's wording for OnPreservedKey). `key_down` keeps its unconditional idle refresh (SEC-01).
+  - The original `key_down` idle check is now the shared `gate`. The defensive check inside the decision block is kept.
+- **Flagged for Auditor:**
+  - `OnTestKeyDown` does not end a composition, per INV-02. A strict host that calls only `OnTestKeyDown` (no `OnKeyDown`) after a password switch leaves the composition open until the next key decision, preserving the pre-fix behaviour for that case.
+  - `OnTestKeyUp` can reach the Shift-tap path, which can now end a composition (R4). INV-02 names only `OnTestKeyDown`, so this is noted rather than changed.
+  - A key that `keymap` does not map returns before the gate, so no re-read or end happens for it (no eat decision is taken for it).
+  - A dropped `ITfComposition` (R4/R5, like `focus_lost`) is never ended by the TIP. A later host `OnCompositionTerminated` for it runs `composition_terminated` (pre-existing precedent).
+  - Read-only sessions may themselves raise OnEndEdit (not verified on Windows). If so, a composing key after a read re-reads once. Only a cost, not a correctness issue.
+  - **Not run here:** Linux cannot link the Windows test binary (`x86_64-w64-mingw32-dlltool` missing), so the new unit tests are type-checked by `clippy --all-targets` only. The unit tests and the eight `tip_tsf_host` tests are pending Windows CI (seam step, `--ignored`). The test-pass items in this section stay unchecked until CI.
+- **Self-check:**
+  - `cargo fmt --all --check`: pass.
+  - `RC_EXE=/bin/true CC_x86_64_pc_windows_gnu=true AR_x86_64_pc_windows_gnu=true cargo clippy --target x86_64-pc-windows-gnu --locked -p rpy-tip --all-targets -- -D warnings`: pass. Same with `--features test-seam`: pass.
+  - `cargo test -p rpy-acceptance --locked`: pass on Linux. The `tip_tsf_host` tests are Windows-only and `#[ignore]`, so none run here.
+  - rpy-tip unit tests and the eight host tests: pending Windows CI.

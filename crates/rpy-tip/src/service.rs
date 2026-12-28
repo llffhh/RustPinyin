@@ -69,6 +69,10 @@ const KEY_DOWN_REPEAT_BIT: isize = 1 << 30;
 pub struct Core {
     pub owner_tid: u32,
     pub poisoned: Cell<bool>,
+    /// A foreign edit session ended while `state` was borrowed, so `OnEndEdit` could not mark the policy stale
+    /// there (fix 0006, R2). Folded into `policy_stale` by the next key or shift decision (`fold_foreign_edit`),
+    /// so the change is never lost.
+    pub foreign_edit: Cell<bool>,
     pub state: RefCell<Session>,
     pub window: RefCell<CandidateWindow>,
 }
@@ -187,6 +191,7 @@ impl TextService {
             core: Rc::new(Core {
                 owner_tid: crate::current_thread_id(),
                 poisoned: Cell::new(false),
+                foreign_edit: Cell::new(false),
                 state: RefCell::new(Session::new()),
                 window: RefCell::new(CandidateWindow::new()),
             }),
@@ -635,6 +640,80 @@ fn refresh_policy(core: &Core, ctx: Option<&ITfContext>) {
     }
 }
 
+/// Whether an edit session that ended on a context marks the host policy stale (fix 0006, R1, R2). `own_write` is
+/// `ITfContext::InWriteSession` with the TIP's client id, asked in `OnEndEdit`. Only a session the TIP itself wrote
+/// leaves the policy fresh. Any other session, and any failure to ask, marks it stale, so a foreign change is never
+/// missed.
+fn marks_stale(own_write: Result<BOOL>) -> bool {
+    !own_write.is_ok_and(|b| b.as_bool())
+}
+
+/// Asks TSF whether the completed edit session on `ctx` was one the TIP wrote (fix 0006, R1). The state is borrowed
+/// only to read the client id, and no borrow is held across the COM call. When the state cannot be borrowed, or
+/// there is no context, the answer is an error, which `marks_stale` treats as a foreign session (R2).
+fn ended_own_write(core: &Core, ctx: Option<&ITfContext>) -> Result<BOOL> {
+    let tid = core
+        .state
+        .try_borrow()
+        .map(|s| s.tid)
+        .map_err(|_| Error::from(E_FAIL))?;
+    let ctx = ctx.ok_or_else(|| Error::from(E_INVALIDARG))?;
+    // SAFETY: a plain query on the context TSF passed to OnEndEdit, with no `core.state` borrow held.
+    unsafe { ctx.InWriteSession(tid) }
+}
+
+/// Marks the host policy stale for a foreign change (R2). When `core.state` is borrowed right now, the change is
+/// recorded in `Core::foreign_edit` instead, so the next decision still sees it (fix 0006).
+fn mark_stale(core: &Core) {
+    match core.state.try_borrow_mut() {
+        Ok(mut s) => s.policy_stale = true,
+        Err(_) => core.foreign_edit.set(true),
+    }
+}
+
+/// Folds a foreign change that `mark_stale` had to defer into `policy_stale` (fix 0006, R2). Called before every key
+/// or shift decision reads the staleness. The flag is cleared only when the state could be borrowed.
+fn fold_foreign_edit(core: &Core) {
+    if !core.foreign_edit.get() {
+        return;
+    }
+    if let Ok(mut s) = core.state.try_borrow_mut() {
+        s.policy_stale = true;
+        core.foreign_edit.set(false);
+    }
+}
+
+/// What a key decision, a preserved key or a Shift tap does once the policy is fresh (fix 0006, R3 to R5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Gate {
+    /// Composition is allowed (policy, IME open, fresh): decide under the policy.
+    Decide,
+    /// Composition is not allowed and nothing is composing: the key is not eaten.
+    Pass,
+    /// Composition is not allowed while composing: the key is not eaten, and the composition ends without learning
+    /// (as C-62 does for a focus move). Inline text stays in the document.
+    PassAndEnd,
+}
+
+/// The gate for the given state (C-59, C-64, INV-16). A stale policy is not fresh, so it never allows a key to be
+/// eaten (C-93, E-26).
+fn gate(composing: bool, composition_allowed: bool, ime_open: bool, stale: bool) -> Gate {
+    if composition_allowed && ime_open && !stale {
+        Gate::Decide
+    } else if composing {
+        Gate::PassAndEnd
+    } else {
+        Gate::Pass
+    }
+}
+
+/// The gate for the current state. Borrows `core.state` only for the read, and makes no COM call.
+fn gate_now(core: &Core) -> Gate {
+    let s = core.state.borrow();
+    let composing = s.engine.as_ref().is_some_and(|e| e.view().composing);
+    gate(composing, s.policy.composition, s.ime_open, s.policy_stale)
+}
+
 /// Reloads `shared\config.toml` and `shared\state.toml` at composition start (C-38, C-40, C-79, F-05)
 /// and caches the resolved style for the duration of the composition.
 fn reload_settings_at_start(core: &Core) {
@@ -793,6 +872,7 @@ fn test_key(core: &Core, ctx: Option<&ITfContext>, vk: u16, lparam: isize) -> bo
     let Some(key) = keymap::key_event(vk, current_mods(), printable(vk, lparam)) else {
         return false;
     };
+    fold_foreign_edit(core);
     let idle = core
         .state
         .borrow()
@@ -800,7 +880,8 @@ fn test_key(core: &Core, ctx: Option<&ITfContext>, vk: u16, lparam: isize) -> bo
         .as_ref()
         .is_none_or(|e| !e.view().composing);
     // SEC-01: when idle, always re-read InputScope on single-context hosts (Chromium/Edge/Firefox/RichEdit)
-    // that move between normal and password fields without firing OnSetFocus.
+    // that move between normal and password fields without firing OnSetFocus. A stale policy is re-read in every
+    // state (fix 0006, R3). This is the only effect on the composition: the policy is refreshed, nothing ends.
     if (idle || core.state.borrow().policy_stale)
         && let Some(c) = ctx
     {
@@ -820,14 +901,22 @@ fn feed_shift(core: &Rc<Core>, ctx: &ITfContext, raw: RawKeyEvent, budget: IpcBu
     if !tap {
         return;
     }
+    fold_foreign_edit(core);
+    // A stale policy is re-read at a tap, idle or composing (fix 0006, R3).
     if core.state.borrow().policy_stale {
         refresh_policy(core, Some(ctx));
     }
-    let (out, view) = {
-        let mut s = core.state.borrow_mut();
-        if !s.policy.composition || !s.ime_open || s.policy_stale {
+    // R4, R5: a tap that finds composition disallowed ends a composition in progress. Shift itself is never eaten.
+    match gate_now(core) {
+        Gate::Decide => {}
+        Gate::Pass => return,
+        Gate::PassAndEnd => {
+            composition_terminated(core);
             return;
         }
+    }
+    let (out, view) = {
+        let mut s = core.state.borrow_mut();
         let Some(e) = s.engine.as_mut() else {
             return;
         };
@@ -862,6 +951,7 @@ fn key_down(core: &Rc<Core>, ctx: &ITfContext, vk: u16, lparam: isize) -> bool {
     let Some(key) = keymap::key_event(vk, current_mods(), printable(vk, lparam)) else {
         return false;
     };
+    fold_foreign_edit(core);
     let idle = core
         .state
         .borrow()
@@ -869,15 +959,27 @@ fn key_down(core: &Rc<Core>, ctx: &ITfContext, vk: u16, lparam: isize) -> bool {
         .as_ref()
         .is_none_or(|e| !e.view().composing);
     if idle {
-        // SEC-01 / M-09: always refresh policy first when idle (catches single-context password fields),
-        // then bail out immediately before touching config/state or the broker if composition is disallowed.
+        // SEC-01 / M-09: always refresh policy first when idle (catches single-context password fields).
         refresh_policy(core, Some(ctx));
-        {
-            let s = core.state.borrow();
-            if !s.policy.composition || !s.ime_open || s.policy_stale {
-                return false;
-            }
+    } else if core.state.borrow().policy_stale {
+        // fix 0006, R3: a composing key re-reads a stale policy before it decides. The TIP's own writes do not make
+        // the policy stale (R1), so this re-read is for foreign changes, including one between OnTestKeyDown and
+        // OnKeyDown, and for a refused read.
+        refresh_policy(core, Some(ctx));
+    }
+    match gate_now(core) {
+        Gate::Decide => {}
+        Gate::Pass => return false,
+        Gate::PassAndEnd => {
+            // R4, R5: composition is no longer allowed (or the read was refused). The key is not eaten, the
+            // composition ends without learning, and the inline text stays (C-62).
+            composition_terminated(core);
+            return false;
         }
+    }
+    if idle {
+        // Settings and the broker are prepared only at composition start, so a refresh while composing does not
+        // restart them.
         reload_settings_at_start(core);
         prepare_broker(core, budget);
     }
@@ -1176,12 +1278,23 @@ fn end_list(core: &Core) {
 /// The preserved Ctrl+Shift+F key (C-60): toggles the script in both modes and is not passed on.
 fn toggle_script(core: &Rc<Core>, ctx: &ITfContext) -> bool {
     let budget = IpcBudget::start();
-    let view = {
-        let mut s = core.state.borrow_mut();
-        // INV-16: where composition is not allowed the key reaches the application (returns false).
-        if !s.policy.composition || !s.ime_open || s.policy_stale {
+    fold_foreign_edit(core);
+    // fix 0006, R3: a stale policy is re-read before the decision, idle or composing.
+    if core.state.borrow().policy_stale {
+        refresh_policy(core, Some(ctx));
+    }
+    // INV-16: where composition is not allowed the key reaches the application (returns false). R4, R5: a
+    // composition in progress ends first, without learning, and its inline text stays.
+    match gate_now(core) {
+        Gate::Decide => {}
+        Gate::Pass => return false,
+        Gate::PassAndEnd => {
+            composition_terminated(core);
             return false;
         }
+    }
+    let view = {
+        let mut s = core.state.borrow_mut();
         let (next, view) = {
             let Some(e) = s.engine.as_mut() else {
                 return false;
@@ -1526,7 +1639,7 @@ impl ITfTextLayoutSink_Impl for ContextSink_Impl {
 impl ITfTextEditSink_Impl for ContextSink_Impl {
     fn OnEndEdit(
         &self,
-        _pic: Ref<ITfContext>,
+        pic: Ref<ITfContext>,
         _ecreadonly: u32,
         _peditrecord: Ref<ITfEditRecord>,
     ) -> Result<()> {
@@ -1536,10 +1649,12 @@ impl ITfTextEditSink_Impl for ContextSink_Impl {
         if core.poisoned.get() {
             return Ok(());
         }
+        let ctx = pic.ok().ok();
         guard(&core, || {
-            // SEC-01: mark policy stale on edit/selection changes in single-context hosts.
-            if let Ok(mut s) = core.state.try_borrow_mut() {
-                s.policy_stale = true;
+            // SEC-01: a foreign edit or selection change in a single-context host marks the policy stale (R2). The
+            // TIP's own write sessions do not (R1): TSF reports them here too, and InWriteSession tells them apart.
+            if marks_stale(ended_own_write(&core, ctx)) {
+                mark_stale(&core);
             }
             Ok(())
         })
@@ -1744,6 +1859,7 @@ mod tests {
         Core {
             owner_tid: crate::current_thread_id(),
             poisoned: Cell::new(false),
+            foreign_edit: Cell::new(false),
             state: RefCell::new(Session::new()),
             window: RefCell::new(CandidateWindow::new()),
         }
@@ -1798,5 +1914,67 @@ mod tests {
             scope_decision(Some(scopes_from_query(ScopeQuery::Read(&[31])))),
             ScopeDecision::Apply(vec![ScopeKind::Password])
         );
+    }
+
+    #[test]
+    fn a_session_the_tip_wrote_leaves_the_policy_fresh() {
+        // fix 0006, R1: InWriteSession with the TIP's client id is TRUE for the TIP's own edit session.
+        assert!(!marks_stale(Ok(BOOL(1))));
+    }
+
+    #[test]
+    fn a_foreign_session_marks_the_policy_stale() {
+        // R2: a session the TIP did not write is a foreign change.
+        assert!(marks_stale(Ok(BOOL(0))));
+    }
+
+    #[test]
+    fn a_failure_to_tell_whose_session_it_was_marks_the_policy_stale() {
+        // R2: any failure to tell counts as a foreign change, so a foreign change is never missed.
+        assert!(marks_stale(Err(Error::from(E_FAIL))));
+    }
+
+    #[test]
+    fn a_key_is_decided_only_while_composition_is_allowed_and_fresh() {
+        // Every row: (composing, policy allows composition, IME open, policy stale) -> gate.
+        assert_eq!(gate(false, true, true, false), Gate::Decide);
+        assert_eq!(gate(true, true, true, false), Gate::Decide);
+        // Idle and not allowed: the key passes and there is no composition to end.
+        assert_eq!(gate(false, false, true, false), Gate::Pass);
+        assert_eq!(gate(false, true, false, false), Gate::Pass);
+        assert_eq!(gate(false, true, true, true), Gate::Pass);
+        // Composing and not allowed (Password/Pin, closed IME, or a stale policy after a refused read): the key
+        // passes and the composition ends (R4, R5).
+        assert_eq!(gate(true, false, true, false), Gate::PassAndEnd);
+        assert_eq!(gate(true, true, false, false), Gate::PassAndEnd);
+        assert_eq!(gate(true, true, true, true), Gate::PassAndEnd);
+    }
+
+    #[test]
+    fn a_foreign_change_seen_while_the_state_is_borrowed_is_kept_for_the_next_decision() {
+        // R2: the state is borrowed, so the change cannot be written to it now. It is recorded on Core, and the
+        // next decision folds it in. Nothing is lost.
+        let core = core();
+        core.state.borrow_mut().policy_stale = false;
+        let held = core.state.borrow_mut();
+        mark_stale(&core);
+        fold_foreign_edit(&core);
+        assert!(
+            core.foreign_edit.get(),
+            "the flag stays while the state is borrowed"
+        );
+        drop(held);
+        fold_foreign_edit(&core);
+        assert!(!core.foreign_edit.get());
+        assert!(core.state.borrow().policy_stale);
+    }
+
+    #[test]
+    fn a_foreign_change_with_a_free_state_marks_the_policy_stale_at_once() {
+        let core = core();
+        core.state.borrow_mut().policy_stale = false;
+        mark_stale(&core);
+        assert!(!core.foreign_edit.get());
+        assert!(core.state.borrow().policy_stale);
     }
 }
