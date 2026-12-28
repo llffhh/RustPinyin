@@ -888,6 +888,8 @@ Acceptance baseline: `dc8b2439db75feb51705e02ff69a80e88f6a9023` (2026-12-28), ca
 
 Acceptance baseline: `af1177f738d8129739a7e31d3b4954db2cf99bfe` (2026-12-28), candidate; supersedes `dc8b2439db75feb51705e02ff69a80e88f6a9023`. Red confirmed for tests 1 and R6 on the CI run above; the corrected guard and the seam-step tests are still to be confirmed on Windows CI.
 
+**Regression (fix 0005), added by the orchestrator:** CI job 161665931784 on `29790d1` (windows-2025): unit tests, acceptance debug and release all pass; the three `c47_tip_*` seam tests pass with `--ignored`. The job fails only on the five fix 0006 tests, which are red by design. Audit verdict: PASS.
+
 Coder checkpoint (fix 0005): the commit that adds this line, 2026-12-28, trigger: first Coder round.
 
 ### Iteration 1 — 2026-12-28 10:31
@@ -912,6 +914,18 @@ Coder checkpoint (fix 0005): the commit that adds this line, 2026-12-28, trigger
   - `cargo test --workspace --exclude rpy-smoke --locked --no-fail-fast`: all binaries pass except the `rules.rs` test above.
   - `RC_EXE=/bin/true CC_x86_64_pc_windows_gnu=true AR_x86_64_pc_windows_gnu=true cargo clippy --target x86_64-pc-windows-gnu --locked -p rpy-core -p rpy-broker -p rpy-tip --all-targets -- -D warnings`: pass. `rpy-tip` was also checked on its own, and with `--features test-seam` (`-D warnings`): pass. The bundled C build did not block either crate.
   - Windows unit tests and the acceptance suite: pending CI, as above.
+
+### Audit — fix 0005, Auditor (Fix path step 4), 2026-12-28
+- **Verdict:** PASS on everything checkable on Linux; **regression: pending CI** (windows-2025 run for `29790d1`, result to be added by the orchestrator). Not complete until that run is green.
+- **Acceptance lock:** `git diff --stat af1177f..29790d1 -- tests .github` and `git status --porcelain -- tests` print nothing.
+- **Boundary:** HEAD = `29790d1` (fix commit made by the orchestrator on top of checkpoint `e6b33aa`); stash empty; reflog has only the checkpoint and fix commits after `af1177f`; worktree clean. `git diff --name-status e6b33aa..29790d1`: `crates/rpy-broker/src/section.rs`, `crates/rpy-tip/build.rs`, `crates/rpy-tip/src/broker_link.rs`, `crates/rpy-tip/src/seam.rs`, `task.md` (all M). No deletion, no `.env*`/credential file, no manifest or lockfile change.
+- **Scope / qualification:** within fix note §5 (with D-2 B). No wire, `Request`/`Response`, Section A, error-code, schema or dependency change; `win.rs` and `service.rs` untouched. `read_section` became `pub(crate)` (not public). `RpyTestReadUserLayer` is `test-seam` only and listed in the DEF only with the feature; the release DLL check is `a6_release_dll_has_no_test_seam` (locked).
+- **R1–R6 review:** R1/R3 SDDL `O:<user>D:(A;;0x00020004;;;<user>)(A;;0x00020004;;;OW)` grants map-read + READ_CONTROL only, OW ACE kept (no WRITE_DAC). R2 owner check kept, `unwrap_or(false)`, every failure E-03, handles closed on every path. R4 `S:(ML;;NRNW;;;ME)` unchanged at Medium or higher. R5 TIP opens with `FILE_MAP_READ | READ_CONTROL` only, view mapped `FILE_MAP_READ`. R6 owner set explicitly to the broker's user SID (caller already passes `own_identity().user_sid`). Seam matches the pinned contract (signature, `no_mangle`, E_INVALIDARG checks before any read, `*out_len = 0` first, E-code number, E_FAIL on panic, same `read_section` + `data::user_layer` path as `BrokerLink::user_layer`). The 256-unit name bound is an addition outside the pinned text; it only refuses unterminated input and no locked test is affected.
+- **Trace:** C-47 / INV-07 / R-04 → `section.rs` `create`, `broker_link.rs` `read_section`, `seam.rs` → `broker_c47_read.rs` (6 default + 3 seam tests, each naming C-47) and `tip_unload.rs` A.6 seam list. No undocumented public behaviour added.
+- **Lint:** `cargo fmt --all --check` pass. Windows-target clippy (`-p rpy-core -p rpy-broker -p rpy-tip --all-targets -D warnings`) pass, and `-p rpy-tip --features test-seam` pass. Linux `cargo clippy --workspace -D warnings` fails on `rpy-broker` dead code (`rotate`, `kind_allows`, `script_name`, …: Windows-only callers); the same errors occur at `0bd88d9`, so pre-existing and not the CI gate (CI clippy runs on windows-2025).
+- **SAST:** no SAST tool configured for this path; AI review of the diff: no critical/high finding. No leaked handles or views; seam raw-pointer writes bounded by `out_cap >= size`.
+- **Linux tests:** `cargo test --workspace --exclude rpy-smoke --locked --no-fail-fast`: every binary passes except `rpy-broker` lib `rules::tests::paths_must_be_absolute_local_files` (`rules.rs:265`). Confirmed pre-existing: same failure at `0bd88d9` in a temporary worktree (removed), and `rules.rs` is identical there. Track separately (not this fix).
+- **Open (not blocking this audit, blocking the release):** Windows CI regression incl. the SDDL `O:` parse, the `c47_*` default and seam steps, and the Low-integrity READ_CONTROL guard; manual check on the user's PC (fix note §1/§6).
 
 ## Fix: C-59 keys not eaten while composing (the TIP's own write marks the policy stale)
 <!-- Fix path (standard_sdlc.md, Fix Path). APPROVED by the user 2026-12-28 (option A; D-3 i; D-4 confirmed). Source: fix_notes/0006-c59-keys-dropped-while-composing.md. Not reproduced on Windows yet. -->
@@ -940,3 +954,7 @@ Not covered by these tests: C-15 (Ctrl+Delete) via C-59, and the re-read at a Sh
 Acceptance baseline (superseded): `e3e91947d943f04150a47b9709a05c7c2b5c103f` (2026-12-28). CI run 52272889263: all 8 tests INCONCLUSIVE at setup. The TIP's `ActivateEx` returned E_INVALIDARG with both client ids (real `AdviseKeyEventSink` refuses a text service TSF did not activate, most likely). Re-baselined with the proxy thread manager.
 
 Acceptance baseline: `771d31d7f5f39617befabb92a01603d5898c31b1` (2026-12-28), candidate, red to be confirmed on Windows CI (windows-2025, seam step). Expected: the control and the two INV-16 guards green; the other five red; any INCONCLUSIVE sends the fix back to D-2.
+
+**Red confirmed (fix 0006):** same job 161665931784 on `29790d1`. Control and both INV-16 guards green; the five reproducing tests red for the predicted reasons. OnEndEdit after the TIP's own write reports `InWriteSession(TIP tid) = true`, and `KeyDown('i')` without a refresh returns eaten=FALSE with text still `n`.
+
+Coder checkpoint (fix 0006): the commit that adds this line, 2026-12-28, trigger: first Coder round.

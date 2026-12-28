@@ -17,7 +17,7 @@ Run on your own PC. Use the `RustPinyin-msi` artifact from the CI run of the com
 
 - [ ] **B1 (J-01).** Type `nihao`, then Space → `你好`. The candidate list disappears after the commit.
 - [ ] **B2 (J-02).** Type `shi`. One horizontal row of candidates appears just under the text. Press `/` (next page), then `3` → the third word on page 2 is committed. Also try `.` (previous page) and clicking a candidate with the mouse.
-- [ ] **B3 (J-03, learning).** Type `shi` and pick candidate 4 (note the word). Type `shi` again: that word is now candidate 1. Press Space: it is committed.
+- [ ] **B3 (J-03, learning).** Type `shi` and pick candidate 4 (note the word). Type `shi` again: that word is now candidate 1. Press Space: it is committed. Then close Notepad, open a new one and type `shi`: the word is still candidate 1 (fix note 0005).
 - [ ] **B4 (J-04, Shift and punctuation).** Type `ni`, tap Shift → `ni` is committed as letters, and you are in English mode. Type `ok,` → ASCII comma `,`. Tap Shift again, type `,` → Chinese comma `，`.
 - [ ] **B5 (J-05, Simplified/Traditional).** Press Ctrl+Shift+F, type `fazhan`, then Space → `發展`. Close Notepad, open it again, type `fazhan`, then Space → still `發展`. Press Ctrl+Shift+F, type `fazhan`, then Space → `发展`.
 - [ ] **B6 (J-06, config).** Open `%LOCALAPPDATA%\RustPinyin\shared\config.toml` in Notepad and set `page_size = 7` (keep the rest). Save. Type `shi`: the row shows 7 candidates. Then set it back.
