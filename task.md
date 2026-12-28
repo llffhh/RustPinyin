@@ -1032,3 +1032,21 @@ Coder checkpoint (fix 0006, round 2): the commit that adds this line, 2026-12-28
   - Windows clippy `-p rpy-tip --all-targets -D warnings`: pass, and with `--features test-seam`: pass.
   - `cargo test -p rpy-acceptance --locked`: pass (265 passed, 0 failed, exit 0). The `tip_tsf_host` tests are Windows-only and `#[ignore]`.
   - rpy-tip unit tests (7 new bookkeeping and gate tests) and tests 6b, 7b, 8, 9: pending Windows CI.
+
+### Audit — fix 0006 round 2, Auditor (Fix path step 4), 2026-12-28
+- **Verdict:** PASS on `4334ab4` (no `coder_feedback.md`). **Regression: pending CI** (windows-2025: rpy-tip unit tests, all 12 `tip_tsf_host` tests with `--ignored`). Supersedes the round 1 open item, which §10 resolves.
+- **Lock / boundary / scope:** `git diff --stat d63320f..4334ab4 -- tests .github` and `git status --porcelain -- tests` print nothing. HEAD = `4334ab4`; stash empty; reflog after `cb9dbc8` has only the fix commit; `git diff --name-status cb9dbc8..4334ab4`: `service.rs`, `task.md` (M). No dependency, manifest or lockfile change; new items private.
+- **§10 / R1–R7 review:**
+  - `test_key` ends the composition only when it re-read a stale policy while composing, and the read disallowed composition or was refused. A fresh policy, or one that re-reads as allowed, has no effect on the composition.
+  - **R7 record lifetime:** `ended_at_test` is set only on that path. It is cleared by any other OnTestKeyDown, any OnKeyDown, OnKeyUp and OnTestKeyUp, focus loss and deactivation.
+  - **Fast typing and rollover:** normal typing never sets the record, so there is no effect. Each message's test/down pair is handled before the next message.
+  - **Auto-repeat:** lparam differs, so it is not refused.
+  - **Shift taps:** the detector is still fed before the R7 return.
+  - **Closed IME:** `Pass` while composing, since `set_open` already ends the composition (C-64).
+  - **Password fields:** every new branch returns FALSE, and no path eats more keys than before.
+  - **Borrows:** short, and none held across `refresh_policy`, `composition_terminated` or `end_list`.
+- **Non-blocking (Low):** a host that calls OnTestKeyDown twice for one keystroke (refused, then granted) gets FALSE, then TRUE from the second call, while that keystroke's OnKeyDown returns FALSE (R7). The key reaches the app once; no double character, no eaten password key. Suggest that `test_key` answer FALSE while a record for the same keystroke is pending; not covered by the locked tests. Also a record survives a key up only if the host delivers none (not realistic).
+- **Trace:** §10 R4/R5 at OnTestKeyDown, R7, C-59, C-62, INV-16, E-26 → `test_key`, `gate`, `ended_at_test` helpers, `key_down` → tests 6b, 7b, 8, 9 (lines 2528–2674) plus 7 unit tests.
+- **Lint / SAST:** `cargo fmt --all --check` pass; Windows-target clippy `-p rpy-tip --all-targets -D warnings` pass, plain and `--features test-seam`. No SAST tool configured; AI review found no critical or high issue.
+- **Linux:** `cargo test -p rpy-acceptance --locked`: 265 passed, 0 failed.
+- **Out of scope (recorded by the orchestrator):** the shipped lexicon stores Traditional text (C-19, since v0.1.0).
