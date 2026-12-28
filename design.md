@@ -744,14 +744,14 @@ There are no other errors. Policy outcomes (pass-through in password fields, no 
 | Windows API | `windows` crate (TSF `Win32_UI_TextServices`, COM, Win32 UI and HiDPI, Direct2D, DirectWrite, UIA provider, Security and Authorization, Pipes, Memory, `UI_ViewManagement` for the accent colour and theme) | 0.101.0 |
 | COM macros | `windows-core` | 0.101.0 |
 | Candidate rendering | Direct2D + DirectWrite into a DIB, `UpdateLayeredWindow` | — |
-| User dictionary store | SQLite 3 in WAL mode, **broker only** | `rusqlite` 0.43.0 (`bundled`) |
+| User dictionary store | SQLite 3 in WAL mode, **broker only** | `rusqlite` 0.44.0 (`bundled`) |
 | Lexicon and converter storage | Own `.rpylex`/`.rpyconv`, memory-mapped | `memmap2` 0.9.12, `xxhash-rust` 0.8.21 (`xxh3`) |
-| Config and state | TOML | `toml` 1.2.3, `serde` 1.0.229 (`derive`) |
+| Config and state | TOML | `toml` 1.2.3, `serde` 1.0.230 (`derive`) |
 | IPC | Length-prefixed JSON over a message-mode named pipe | `serde_json` 1.0.157 (was 1.0.154; bumped 2026-12-13 for RUSTSEC-2026-0649, -0650, -0659, user-approved) |
 | Errors | Hand-written `Display` + `std::error::Error` impls (no crate). `Display` text has the form `E-xx: detail`, where `E-xx` is `code()` (revision 4) | — |
 | Resources (icon, version info) and DLL exports | `rpy-tip`'s `build.rs` runs `rc.exe` from the Windows SDK to compile the `.rc` (branding icon, version info) into a `.res` for the linker, and passes the `.def` file (the four DLL exports) to the linker. No crate (revision 4) | Windows SDK 10.0.26100.0 |
 | Test framework | `cargo test` (libtest), `proptest`, `tempfile` | 1.12.0, 3.27.0 |
-| E2E framework | `uiautomation` + `SendInput` (through `windows`), driving inbox Notepad and `rpy-testhost` | 0.25.3 |
+| E2E framework | `uiautomation` + `SendInput` (through `windows`), driving inbox Notepad and `rpy-testhost` | 0.26.0 |
 | Lint | `cargo fmt --check`; `cargo clippy --workspace --all-targets -- -D warnings` | toolchain |
 | Auth | OS identity only (pipe token checks, C-48 and C-50) | — |
 | Installer | WiX Toolset MSI (`wix` .NET tool). The project is non-commercial open source, so WiX's Open Source Maintenance Fee does not apply (Q-04, resolved) | 7.0.1 |
