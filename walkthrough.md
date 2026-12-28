@@ -1,16 +1,16 @@
-# RustPinyin 0.1.0 walkthrough
+# RustPinyin 0.1.1 walkthrough
 
 RustPinyin is a Pinyin input method for Windows 11 (build 22000 or later, 64-bit). It has no settings
 window and no toolbar. This is a pre-release.
 
 ## 1. Download and check the checksum
 
-From the GitHub release, download `RustPinyin-0.1.0-x64.msi` and `RustPinyin-0.1.0-x64.msi.sha256`.
+From the GitHub release, download `RustPinyin-0.1.1-x64.msi` and `RustPinyin-0.1.1-x64.msi.sha256`.
 In PowerShell, in the folder you saved them to:
 
 ```powershell
-(Get-FileHash .\RustPinyin-0.1.0-x64.msi -Algorithm SHA256).Hash
-Get-Content .\RustPinyin-0.1.0-x64.msi.sha256
+(Get-FileHash .\RustPinyin-0.1.1-x64.msi -Algorithm SHA256).Hash
+Get-Content .\RustPinyin-0.1.1-x64.msi.sha256
 ```
 
 The two values must match (ignore upper and lower case). If they do not, do not install the file.
@@ -24,7 +24,11 @@ The two values must match (ignore upper and lower case). If they do not, do not 
 4. **Sign out and sign back in.** This starts the background broker and lets running apps see the new input method.
 
 The installer adds the input method to your Chinese (Simplified, China) language. It adds no Start menu
-entry, no shortcut and no PATH change. A silent install is possible with `msiexec /i RustPinyin-0.1.0-x64.msi /qn`.
+entry, no shortcut and no PATH change. A silent install is possible with `msiexec /i RustPinyin-0.1.1-x64.msi /qn`.
+
+**Upgrading from 0.1.0:** run the new MSI; do not uninstall first. The old broker runs until you sign out, so
+step 4 matters. Your dictionary and `config.toml` are kept, including `abbreviation = true` if 0.1.0 wrote it.
+Do not run the 0.1.0 MSI afterwards.
 
 ## 3. Select the input method
 
@@ -48,7 +52,7 @@ Press **Win+Space** until RustPinyin appears, or pick it from the language switc
 | Mouse click | Click a candidate to choose it. |
 
 Punctuation follows the mode: in Chinese mode `,` gives `，` and so on, and in English mode the plain
-character is typed. While composing, a punctuation key first commits the highlighted candidate.
+character is typed. While composing, a punctuation key other than `/`, `.` and `'` first commits the highlighted candidate.
 Choosing part of the input converts that part, and the rest stays for the next choice. The phrase you
 build is learned and ranked first the next time.
 
@@ -69,7 +73,7 @@ no later than the start of your next composition.
 schema = 1
 [input]
 fuzzy = []                  # any of "z-zh","c-ch","s-sh","l-n","f-h","r-l","an-ang","en-eng","in-ing","ian-iang","uan-uang"
-abbreviation = false
+abbreviation = false        # true: initials only, for example bj gives 北京
 traditional_hotkey = true   # false turns Ctrl+Shift+F off (it then reaches the app)
 [candidates]
 page_size = 5               # 3 to 9
@@ -97,6 +101,7 @@ Run `rpy-ctl.exe` from a terminal (it is in `C:\Program Files\RustPinyin`).
 | `config-path` | Print the full path of `config.toml`. |
 | `check-config` | Check `config.toml`; prints `OK` or the error with the key and line. |
 | `enable` | Add RustPinyin to your Chinese (China) input methods again. |
+| `shutdown` | Stop the running broker. |
 | `delete-my-data --yes` | Stop the broker and delete `%LOCALAPPDATA%\RustPinyin\`. |
 
 Destructive commands do nothing without `--yes`.

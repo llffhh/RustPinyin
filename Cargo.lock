@@ -352,7 +352,7 @@ checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 
 [[package]]
 name = "rpy-acceptance"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "proptest",
  "rpy-broker",
@@ -370,7 +370,7 @@ dependencies = [
 
 [[package]]
 name = "rpy-broker"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "rpy-core",
  "rpy-dict",
@@ -381,7 +381,7 @@ dependencies = [
 
 [[package]]
 name = "rpy-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "rpy-engine",
  "serde",
@@ -392,7 +392,7 @@ dependencies = [
 
 [[package]]
 name = "rpy-ctl"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "rpy-core",
  "rpy-tip",
@@ -401,7 +401,7 @@ dependencies = [
 
 [[package]]
 name = "rpy-dict"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "rpy-engine",
  "rusqlite",
@@ -410,7 +410,7 @@ dependencies = [
 
 [[package]]
 name = "rpy-dictc"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "rpy-dict",
  "rpy-engine",
@@ -418,11 +418,11 @@ dependencies = [
 
 [[package]]
 name = "rpy-engine"
-version = "0.1.0"
+version = "0.1.1"
 
 [[package]]
 name = "rpy-smoke"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "rpy-core",
  "rpy-tip",
@@ -433,7 +433,7 @@ dependencies = [
 
 [[package]]
 name = "rpy-tip"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "rpy-core",
  "rpy-dict",

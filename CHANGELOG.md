@@ -4,6 +4,65 @@ All notable changes to RustPinyin are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.1.1] - Unreleased
+
+Security and bug-fix release. **Pre-release:** see "Known limitations". Every v0.1.0 user should upgrade.
+Sign out and in after installing.
+
+### Changed
+
+- Paging keys: `/` is next page and `.` is previous page (they were `=` and `-`). PageDown, PageUp, Down
+  and Up are unchanged. While composing, `.` no longer commits the candidate followed by `。`; when idle it
+  still types `。`.
+- Initials-only abbreviation (`bj` gives 北京) is now **off by default**. An existing `config.toml` is not
+  changed: the v0.1.0 template wrote `abbreviation = true`, so it stays on until you edit the file.
+- Traditional output and the lexicon use Taiwan standard character forms (for example 吃, 為, 裡, 群
+  instead of 喫, 爲, 裏, 羣).
+- The package language is now Chinese (Taiwan), LCID 1028 (it was 2052).
+- Dependencies: `rusqlite` 0.44.0 and `serde` 1.0.230. `memmap2` is removed.
+
+### Added
+
+- `rpy-ctl shutdown` stops the running broker. The installer uses it when removing the product.
+- Ctrl+Delete, the shortcut that forgets the highlighted learned candidate, now reaches the input method.
+- `check-config` and schema errors include the line number.
+
+### Fixed
+
+- Upgrade detection (C-87): a new version now finds and replaces an installed version whose package
+  language is different, such as v0.1.0.
+- The installer no longer hangs while starting the broker.
+- Long syllables such as `yue` and `jia` are no longer crowded out by `yu` and `ji`.
+- Words with an apostrophe, such as `xi'an`, match whole words and are learned.
+- A Shift tap now works in hosts that skip `OnKeyDown` for keys the input method does not take.
+- The candidate window follows the text when the host scrolls or moves it, and no longer keeps a pointer
+  to a window that was destroyed with its owner.
+- A busy or locked user dictionary is no longer treated as corrupt, and a backup is checked before it
+  replaces the live dictionary.
+- The candidate window class is unregistered outside `DllMain`.
+
+### Security
+
+- Password fields: the input scope is read again before each composition, so pages that switch between
+  normal and password fields without a focus event are recognised.
+- Broker pipe and shared memory: explicit access lists that block lower-integrity processes, unpredictable
+  section names, limits on connections and message sizes, and time limits on reads and writes.
+- Identity checks: both ends must be the same user in the same session, and the client checks that the
+  pipe is served by the installed `rpy-broker.exe`.
+- `rpy-ctl` does not start the broker from an elevated shell.
+- Import and export refuse links, device names, network paths and `..`. Export replaces the file atomically.
+- Installer: the install folder is fixed to Program Files and its permissions no longer inherit.
+- Size limits on dictionary, config and state files.
+
+### Known limitations
+
+- The MSI is **unsigned**. Windows SmartScreen shows a warning, and Smart App Control may block it.
+- Upgrading from v0.1.0: the old broker keeps running until you sign out. Windows may ask to close
+  RustPinyin or to restart.
+- Do not run the v0.1.0 MSI after upgrading. It cannot see the newer version and would install next to it.
+- The automated smoke suite has not yet been run on a clean VM.
+- Only x64 is supported.
+
 ## [0.1.0] - 2026-12-13
 
 First release. **Pre-release:** see "Known limitations".
@@ -53,4 +112,5 @@ First release. **Pre-release:** see "Known limitations".
 - Only x64 is supported. x86 and ARM64 hosts, Taiwan and Hong Kong Traditional variants, and a Store
   listing are planned for later milestones.
 
+[0.1.1]: https://github.com/llffhh/RustPinyin/releases/tag/v0.1.1
 [0.1.0]: https://github.com/llffhh/RustPinyin/releases/tag/v0.1.0
