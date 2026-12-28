@@ -116,6 +116,10 @@ pub struct Session {
     /// Last key event already fed to `shift` during `OnTestKeyDown`/`OnTestKeyUp`, used to avoid
     /// double-feeding when a host also calls `OnKeyDown`/`OnKeyUp` for the same keystroke.
     last_test_key: Option<(u16, bool, isize)>,
+    /// fix 0006 §10 (R7): the keystroke whose OnTestKeyDown ended a composition under R4/R5 and answered FALSE. Its
+    /// OnKeyDown is not eaten and starts nothing. Cleared by any other keystroke, by key up, by focus loss and by
+    /// deactivation.
+    ended_at_test: Option<(u16, isize)>,
     last_good: Option<RectPx>,
     broker_exe: Option<PathBuf>,
     pending_diag: Vec<&'static str>,
@@ -158,6 +162,7 @@ impl Session {
             broker: BrokerLink::new(),
             shift: ShiftTapDetector::new(),
             last_test_key: None,
+            ended_at_test: None,
             last_good: None,
             broker_exe: None,
             pending_diag: Vec::new(),
@@ -561,6 +566,7 @@ fn deactivate(core: &Rc<Core>) -> Result<()> {
         s.engine = None;
         s.user_layer = None;
         s.cached_style = None;
+        s.ended_at_test = None;
     }
     *core.window.borrow_mut() = CandidateWindow::new();
     Ok(())
@@ -696,11 +702,19 @@ enum Gate {
 }
 
 /// The gate for the given state (C-59, C-64, INV-16). A stale policy is not fresh, so it never allows a key to be
-/// eaten (C-93, E-26).
-fn gate(composing: bool, composition_allowed: bool, ime_open: bool, stale: bool) -> Gate {
+/// eaten (C-93, E-26). `reread` says that this decision re-read a stale policy from the context. Only then does a
+/// disallowed result end a composition in progress (fix 0006 §10): a fresh policy never changes a composition here.
+/// A closed IME is not in that set, because `set_open` already ended its composition (C-64).
+fn gate(
+    composing: bool,
+    composition_allowed: bool,
+    ime_open: bool,
+    stale: bool,
+    reread: bool,
+) -> Gate {
     if composition_allowed && ime_open && !stale {
         Gate::Decide
-    } else if composing {
+    } else if composing && reread && (!composition_allowed || stale) {
         Gate::PassAndEnd
     } else {
         Gate::Pass
@@ -708,10 +722,45 @@ fn gate(composing: bool, composition_allowed: bool, ime_open: bool, stale: bool)
 }
 
 /// The gate for the current state. Borrows `core.state` only for the read, and makes no COM call.
-fn gate_now(core: &Core) -> Gate {
+fn gate_now(core: &Core, reread: bool) -> Gate {
     let s = core.state.borrow();
     let composing = s.engine.as_ref().is_some_and(|e| e.view().composing);
-    gate(composing, s.policy.composition, s.ime_open, s.policy_stale)
+    gate(
+        composing,
+        s.policy.composition,
+        s.ime_open,
+        s.policy_stale,
+        reread,
+    )
+}
+
+/// R7 (fix 0006 §10): records that the OnTestKeyDown of this keystroke ended a composition. A later OnKeyDown of the
+/// same keystroke uses it once (`take_ended_at_test`).
+fn note_ended_at_test(core: &Core, vk: u16, lparam: isize) {
+    core.state.borrow_mut().ended_at_test = Some((vk, lparam));
+}
+
+/// R7: an OnTestKeyDown of another keystroke ends any pending record. The same keystroke keeps it, so its OnKeyDown
+/// still sees it.
+fn clear_ended_at_test_unless(core: &Core, vk: u16, lparam: isize) {
+    let mut s = core.state.borrow_mut();
+    if s.ended_at_test.is_some_and(|k| k != (vk, lparam)) {
+        s.ended_at_test = None;
+    }
+}
+
+/// R7: an OnKeyDown consumes the record. It answers whether this keystroke is the one whose OnTestKeyDown ended
+/// the composition. Any OnKeyDown clears the record, so an auto-repeat or a later press is never affected.
+fn take_ended_at_test(core: &Core, vk: u16, lparam: isize) -> bool {
+    let mut s = core.state.borrow_mut();
+    let matched = s.ended_at_test == Some((vk, lparam));
+    s.ended_at_test = None;
+    matched
+}
+
+/// R7: a key up, focus loss or deactivation ends any pending record, so it can never block a later key press.
+fn clear_ended_at_test(core: &Core) {
+    core.state.borrow_mut().ended_at_test = None;
 }
 
 /// Reloads `shared\config.toml` and `shared\state.toml` at composition start (C-38, C-40, C-79, F-05)
@@ -869,23 +918,33 @@ fn test_key(core: &Core, ctx: Option<&ITfContext>, vk: u16, lparam: isize) -> bo
     if core.poisoned.get() {
         return false;
     }
+    // R7: this OnTestKeyDown is for `vk`/`lparam`. Any other keystroke ends a pending record (fix 0006 §10).
+    clear_ended_at_test_unless(core, vk, lparam);
     let Some(key) = keymap::key_event(vk, current_mods(), printable(vk, lparam)) else {
         return false;
     };
     fold_foreign_edit(core);
-    let idle = core
-        .state
-        .borrow()
-        .engine
-        .as_ref()
-        .is_none_or(|e| !e.view().composing);
+    let (idle, stale) = {
+        let s = core.state.borrow();
+        let idle = s.engine.as_ref().is_none_or(|e| !e.view().composing);
+        (idle, s.policy_stale)
+    };
     // SEC-01: when idle, always re-read InputScope on single-context hosts (Chromium/Edge/Firefox/RichEdit)
     // that move between normal and password fields without firing OnSetFocus. A stale policy is re-read in every
-    // state (fix 0006, R3). This is the only effect on the composition: the policy is refreshed, nothing ends.
-    if (idle || core.state.borrow().policy_stale)
+    // state (fix 0006, R3).
+    let reread = !idle && stale && ctx.is_some();
+    if (idle || stale)
         && let Some(c) = ctx
     {
         refresh_policy(core, Some(c));
+    }
+    // fix 0006 §10 (R4, R5 at OnTestKeyDown): a stale policy re-read during a composition that disallows it, or is
+    // refused, ends the composition, as OnKeyDown does. The answer is FALSE, and this keystroke's OnKeyDown is not
+    // eaten (R7). A fresh or allowed policy changes nothing here, so OnTestKeyDown only answers `would_handle`.
+    if reread && gate_now(core, true) == Gate::PassAndEnd {
+        composition_terminated(core);
+        note_ended_at_test(core, vk, lparam);
+        return false;
     }
     let s = core.state.borrow();
     if s.policy_stale {
@@ -903,11 +962,12 @@ fn feed_shift(core: &Rc<Core>, ctx: &ITfContext, raw: RawKeyEvent, budget: IpcBu
     }
     fold_foreign_edit(core);
     // A stale policy is re-read at a tap, idle or composing (fix 0006, R3).
-    if core.state.borrow().policy_stale {
+    let reread = core.state.borrow().policy_stale;
+    if reread {
         refresh_policy(core, Some(ctx));
     }
     // R4, R5: a tap that finds composition disallowed ends a composition in progress. Shift itself is never eaten.
-    match gate_now(core) {
+    match gate_now(core, reread) {
         Gate::Decide => {}
         Gate::Pass => return,
         Gate::PassAndEnd => {
@@ -943,10 +1003,16 @@ fn key_down(core: &Rc<Core>, ctx: &ITfContext, vk: u16, lparam: isize) -> bool {
         return false;
     }
     let budget = IpcBudget::start();
+    // R7 (fix 0006 §10): the keystroke whose OnTestKeyDown ended the composition is answered FALSE here, with no
+    // re-read and no composition. The record is read before, and independently of, the Shift dedupe below.
+    let ended_at_test = take_ended_at_test(core, vk, lparam);
     let already_fed = core.state.borrow_mut().last_test_key.take() == Some((vk, true, lparam));
     if !already_fed {
         let raw = raw_event(vk, true, lparam);
         feed_shift(core, ctx, raw, budget);
+    }
+    if ended_at_test {
+        return false;
     }
     let Some(key) = keymap::key_event(vk, current_mods(), printable(vk, lparam)) else {
         return false;
@@ -958,16 +1024,14 @@ fn key_down(core: &Rc<Core>, ctx: &ITfContext, vk: u16, lparam: isize) -> bool {
         .engine
         .as_ref()
         .is_none_or(|e| !e.view().composing);
-    if idle {
-        // SEC-01 / M-09: always refresh policy first when idle (catches single-context password fields).
-        refresh_policy(core, Some(ctx));
-    } else if core.state.borrow().policy_stale {
-        // fix 0006, R3: a composing key re-reads a stale policy before it decides. The TIP's own writes do not make
-        // the policy stale (R1), so this re-read is for foreign changes, including one between OnTestKeyDown and
-        // OnKeyDown, and for a refused read.
+    // A stale policy is re-read before the decision, idle or composing. Idle keys always re-read (SEC-01 / M-09),
+    // which is the refresh the idle rule has always made. While composing, the re-read is only for a stale policy
+    // (fix 0006, R3): the TIP's own writes do not make it stale (R1), so that is a foreign change or a refused read.
+    let reread = core.state.borrow().policy_stale;
+    if idle || reread {
         refresh_policy(core, Some(ctx));
     }
-    match gate_now(core) {
+    match gate_now(core, reread) {
         Gate::Decide => {}
         Gate::Pass => return false,
         Gate::PassAndEnd => {
@@ -1011,6 +1075,7 @@ fn key_up(core: &Rc<Core>, ctx: &ITfContext, vk: u16, lparam: isize) {
     if core.poisoned.get() {
         return;
     }
+    clear_ended_at_test(core);
     let already_fed = core.state.borrow_mut().last_test_key.take() == Some((vk, false, lparam));
     if !already_fed {
         let budget = IpcBudget::start();
@@ -1280,12 +1345,13 @@ fn toggle_script(core: &Rc<Core>, ctx: &ITfContext) -> bool {
     let budget = IpcBudget::start();
     fold_foreign_edit(core);
     // fix 0006, R3: a stale policy is re-read before the decision, idle or composing.
-    if core.state.borrow().policy_stale {
+    let reread = core.state.borrow().policy_stale;
+    if reread {
         refresh_policy(core, Some(ctx));
     }
     // INV-16: where composition is not allowed the key reaches the application (returns false). R4, R5: a
     // composition in progress ends first, without learning, and its inline text stays.
-    match gate_now(core) {
+    match gate_now(core, reread) {
         Gate::Decide => {}
         Gate::Pass => return false,
         Gate::PassAndEnd => {
@@ -1345,6 +1411,7 @@ fn focus_lost(core: &Core) {
         s.policy_stale = true;
         s.shift = ShiftTapDetector::new();
         s.last_test_key = None;
+        s.ended_at_test = None;
     }
     core.window.borrow_mut().hide();
     end_list(core);
@@ -1451,6 +1518,8 @@ impl ITfKeyEventSink_Impl for KeySink_Impl {
         let ctx = pic.ok().ok().cloned();
         let vk = wparam.0 as u16;
         let _ = guard(&core, || {
+            // R7: a key up ends any pending record (strict hosts send key up here, not to OnKeyUp).
+            clear_ended_at_test(&core);
             // OnTestKeyUp always returns FALSE (Shift is never eaten), so strict TSF hosts never call
             // OnKeyUp. Feed the Shift tap detector here and deduplicate against OnKeyUp.
             if let Some(c) = ctx.as_ref() {
@@ -1936,18 +2005,73 @@ mod tests {
 
     #[test]
     fn a_key_is_decided_only_while_composition_is_allowed_and_fresh() {
-        // Every row: (composing, policy allows composition, IME open, policy stale) -> gate.
-        assert_eq!(gate(false, true, true, false), Gate::Decide);
-        assert_eq!(gate(true, true, true, false), Gate::Decide);
+        // Every row: (composing, policy allows composition, IME open, policy stale, re-read) -> gate.
+        assert_eq!(gate(false, true, true, false, false), Gate::Decide);
+        assert_eq!(gate(true, true, true, false, false), Gate::Decide);
+        assert_eq!(gate(true, true, true, false, true), Gate::Decide);
         // Idle and not allowed: the key passes and there is no composition to end.
-        assert_eq!(gate(false, false, true, false), Gate::Pass);
-        assert_eq!(gate(false, true, false, false), Gate::Pass);
-        assert_eq!(gate(false, true, true, true), Gate::Pass);
-        // Composing and not allowed (Password/Pin, closed IME, or a stale policy after a refused read): the key
-        // passes and the composition ends (R4, R5).
-        assert_eq!(gate(true, false, true, false), Gate::PassAndEnd);
-        assert_eq!(gate(true, true, false, false), Gate::PassAndEnd);
-        assert_eq!(gate(true, true, true, true), Gate::PassAndEnd);
+        assert_eq!(gate(false, false, true, false, false), Gate::Pass);
+        assert_eq!(gate(false, true, false, false, false), Gate::Pass);
+        assert_eq!(gate(false, true, true, true, true), Gate::Pass);
+    }
+
+    #[test]
+    fn a_disallowed_result_ends_a_composition_only_after_a_stale_reread() {
+        // R4, R5 (fix 0006 §10): a stale policy re-read during a composition that disallows it, or is refused, ends
+        // the composition. A closed IME does not: set_open already ended it (C-64).
+        assert_eq!(gate(true, false, true, false, true), Gate::PassAndEnd);
+        assert_eq!(gate(true, true, true, true, true), Gate::PassAndEnd);
+        assert_eq!(gate(true, false, false, false, true), Gate::PassAndEnd);
+        assert_eq!(gate(true, true, false, false, true), Gate::Pass);
+        // A fresh policy that disallows composition is not re-read here, so the composition is left alone.
+        assert_eq!(gate(true, false, true, false, false), Gate::Pass);
+        assert_eq!(gate(true, true, true, true, false), Gate::Pass);
+    }
+
+    #[test]
+    fn the_keystroke_that_ended_a_composition_is_answered_once_by_its_key_down() {
+        // R7: the OnKeyDown of the same keystroke (same vk and lparam) takes the record, once.
+        let core = core();
+        note_ended_at_test(&core, 0x49, 7);
+        assert!(take_ended_at_test(&core, 0x49, 7));
+        assert!(!take_ended_at_test(&core, 0x49, 7));
+    }
+
+    #[test]
+    fn another_keystroke_clears_the_record_before_it_can_be_used() {
+        let core = core();
+        note_ended_at_test(&core, 0x49, 7);
+        // Another keystroke's OnTestKeyDown ends the record. A later OnKeyDown of the old keystroke is not refused.
+        clear_ended_at_test_unless(&core, 0x48, 9);
+        assert!(!take_ended_at_test(&core, 0x49, 7));
+    }
+
+    #[test]
+    fn the_same_keystroke_keeps_the_record_on_a_repeated_test() {
+        let core = core();
+        note_ended_at_test(&core, 0x49, 7);
+        clear_ended_at_test_unless(&core, 0x49, 7);
+        assert!(take_ended_at_test(&core, 0x49, 7));
+    }
+
+    #[test]
+    fn an_auto_repeat_or_a_key_down_of_another_key_is_not_refused_and_clears_the_record() {
+        // Auto-repeat has the repeat bit (bit 30) set in lparam, so it is another keystroke for the record.
+        let core = core();
+        note_ended_at_test(&core, 0x49, 7);
+        assert!(!take_ended_at_test(&core, 0x49, 7 | (1 << 30)));
+        assert!(!take_ended_at_test(&core, 0x49, 7));
+        note_ended_at_test(&core, 0x49, 7);
+        assert!(!take_ended_at_test(&core, 0x48, 7));
+        assert!(!take_ended_at_test(&core, 0x49, 7));
+    }
+
+    #[test]
+    fn key_up_focus_loss_and_deactivation_clear_the_record() {
+        let core = core();
+        note_ended_at_test(&core, 0x49, 7);
+        clear_ended_at_test(&core);
+        assert!(!take_ended_at_test(&core, 0x49, 7));
     }
 
     #[test]

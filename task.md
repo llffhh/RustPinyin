@@ -1003,8 +1003,8 @@ Coder checkpoint (fix 0006): the commit that adds this line, 2026-12-28, trigger
 
 **Amendment items (fix note 0006 §10, 2026-12-28; within the approved D-4; re-baseline, then Coder round 2):**
 - [x] **Reviewer, re-baseline:** add locked tests 6b, 7b, 8 and 9 to `tip_tsf_host.rs` (TestKeyDown-only password and refused-read routes; refused-at-test, granted-at-KeyDown; fresh-policy TestKeyDown guard); confirm red on windows-2025; record the new baseline SHA here
-- [ ] **TestKeyDown re-read during a composition (`rpy-tip`, `service.rs` `test_key`)**: a re-read that disallows composition or is refused returns FALSE and ends the composition as R4/R5 (reset without learning, window hidden, UI element ended, inline text kept); a fresh or allowed policy has no composition effect (fix note §10)
-- [ ] **One keystroke, one answer (`rpy-tip`, `service.rs` `key_down`)**: the OnKeyDown for the same keystroke after an OnTestKeyDown that ended a composition under R4/R5 is not eaten and starts no composition; the next keystroke follows the idle rule (fix note §10 R7)
+- [x] **TestKeyDown re-read during a composition (`rpy-tip`, `service.rs` `test_key`)**: a re-read that disallows composition or is refused returns FALSE and ends the composition as R4/R5 (reset without learning, window hidden, UI element ended, inline text kept); a fresh or allowed policy has no composition effect (fix note §10)
+- [x] **One keystroke, one answer (`rpy-tip`, `service.rs` `key_down`)**: the OnKeyDown for the same keystroke after an OnTestKeyDown that ended a composition under R4/R5 is not eaten and starts no composition; the next keystroke follows the idle rule (fix note §10 R7)
 - [ ] The new and existing `tip_tsf_host` tests, the full acceptance suite (excluding `smoke/`) and every unit test pass; the diff stays within `crates/rpy-tip/src/service.rs`
 
 **Re-baseline (Reviewer, 2026-12-28):** `tip_tsf_host.rs` gains `inv16_c62_password_while_composing_ends_it_at_testkeydown` (6b), `e26_c61_refused_reread_at_testkeydown_resets_the_engine` (7b), `c59_r7_refused_at_test_granted_at_keydown_is_not_eaten` (8) and `c59_fresh_testkeydown_has_no_composition_effect` (9, guard). 6b and 7b use a TestKeyDown-only route. The C-60 test fix: the isolated `data\` folder now gets a synthetic lexicon (发展/你/你好/好, Simplified text) and converter (发展→發展, 发→發) built with `rpy-dict`, instead of `target/rpy-data`. The real lexicon stores Traditional text (发展 is absent), so the script check could not tell the scripts apart. The check is now strict: a first commit without 发展/發展 fails. That the shipped lexicon may break C-19 is a separate issue, raised with the user. The assertions of the other 8 tests are unchanged.
@@ -1014,3 +1014,21 @@ Acceptance baseline (superseded): `771d31d7f5f39617befabb92a01603d5898c31b1`. Re
 Acceptance baseline: `d63320f3c63326f4a82a0b23f9789063c63a9ee2` (2026-12-28), candidate, red to be confirmed on Windows CI (windows-2025, seam step). Expected against `ac2b902`: 6b, 7b and 8 red; 9 and the original 8 tests green, including C-60 with the synthetic data.
 
 Coder checkpoint (fix 0006, round 2): the commit that adds this line, 2026-12-28, trigger: amendment §10 (R4/R5 at OnTestKeyDown, R7).
+
+### Iteration 2 — 2026-12-28 11:30
+- **Triggered by:** amendment fix note §10 (R4/R5 at OnTestKeyDown; fresh OnTestKeyDown has no effect; R7 one keystroke one answer), after the audit of `ac2b902`. Baseline `d63320f`, checkpoint `cb9dbc8`. Round 1 is committed as `ac2b902`.
+- **Implemented:** `crates/rpy-tip/src/service.rs` only.
+  - `test_key` (OnTestKeyDown): a stale policy re-read during a composition that disallows composition, or is refused, calls `composition_terminated`, records the keystroke, and returns FALSE. Fresh or allowed policy: no composition effect.
+  - R7: `Session::ended_at_test` holds the (vk, lparam) of that keystroke. `key_down` takes it first, before and independently of the Shift dedupe, and returns FALSE with no re-read and no composition start. It is cleared by any other OnTestKeyDown or OnKeyDown, by key up (`OnKeyUp` and `OnTestKeyUp`, since strict hosts send key up to the latter), by focus loss and by deactivation. Auto-repeat has a different lparam and is not refused.
+  - `gate(...)` takes a `reread` flag. A composition ends only when a stale policy was re-read in that decision and the result disallows it or is refused. A closed IME is not in that set; `set_open` already ends the composition (C-64).
+- **Assumptions made:** strict hosts deliver key up to OnTestKeyUp, so clearing there is what stops a stale record. A record is cleared by any key up, not only the matching one.
+- **Deviations from plan:** none to §10. `toggle_script` and the Shift tap take the same `reread` flag. The round 1 Flagged item about OnTestKeyDown not ending a composition is withdrawn, as §10 requires.
+- **Flagged for Auditor:**
+  - R7 is by (vk, lparam). A host that sends a key up of another key between OnTestKeyDown and OnKeyDown clears the record, and the OnKeyDown then composes normally. This is intended (a key up ends the keystroke).
+  - An unmapped key returns before any re-read or end, as in round 1.
+  - Tests 6b, 7b, 8, 9 and the rest run only on Windows CI.
+- **Self-check:**
+  - `cargo fmt --all --check`: pass.
+  - Windows clippy `-p rpy-tip --all-targets -D warnings`: pass, and with `--features test-seam`: pass.
+  - `cargo test -p rpy-acceptance --locked`: pass (265 passed, 0 failed, exit 0). The `tip_tsf_host` tests are Windows-only and `#[ignore]`.
+  - rpy-tip unit tests (7 new bookkeeping and gate tests) and tests 6b, 7b, 8, 9: pending Windows CI.
