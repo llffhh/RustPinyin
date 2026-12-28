@@ -73,8 +73,9 @@ use windows::Win32::UI::TextServices::{
     ITfTextInputProcessorEx, ITfThreadMgr, ITfThreadMgr_Impl, ITfThreadMgrEx, ITfThreadMgrEx_Impl, InputScope,
     TEXT_STORE_LOCK_FLAGS, TF_CONTEXT_EDIT_CONTEXT_FLAGS, TF_ES_READ, TF_ES_SYNC, TF_POPF_ALL, TF_PRESERVEDKEY,
     TF_TMAE_NOACTIVATETIP, TF_TMAE_SECUREMODE, TS_AE_END, TS_ATTRVAL, TS_DEFAULT_SELECTION, TS_E_INVALIDPOS,
-    TS_E_NOLOCK, TS_E_SYNCHRONOUS, TS_IAS_QUERYONLY, TS_LF_READ, TS_LF_READWRITE, TS_LF_SYNC, TS_RT_PLAIN, TS_RUNINFO,
-    TS_S_ASYNC, TS_SELECTION_ACP, TS_SELECTIONSTYLE, TS_SS_NOHIDDENTEXT, TS_STATUS, TS_TEXTCHANGE,
+    TS_E_NOLOCK, TS_E_SYNCHRONOUS, TS_IAS_QUERYONLY, TS_LC_CHANGE, TS_LF_READ, TS_LF_READWRITE, TS_LF_SYNC,
+    TS_RT_PLAIN, TS_RUNINFO, TS_S_ASYNC, TS_SELECTION_ACP, TS_SELECTIONSTYLE, TS_SS_NOHIDDENTEXT, TS_STATUS,
+    TS_TEXTCHANGE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, EnumThreadWindows, GetClassNameW, IsWindowVisible, MSG, PM_REMOVE, PeekMessageW, TranslateMessage,
@@ -1468,6 +1469,12 @@ fn show_result(r: &Result<bool, HRESULT>) -> String {
 struct Options {
     text: &'static str,
     scope: Vec<i32>,
+    /// Extra empty documents (document manager, context, store), pushed before the TIP is activated and never
+    /// focused at setup. `Host::switch_to(i)` focuses document `i` (0 is the main one).
+    extra_docs: usize,
+    /// Activate the TIP only after the main document is pushed and focused, as when the user selects the IME in a
+    /// window that already has focus (no focus event reaches the TIP).
+    activate_after_focus: bool,
 }
 
 impl Default for Options {
@@ -1475,8 +1482,69 @@ impl Default for Options {
         Options {
             text: "",
             scope: vec![IS_DEFAULT.0],
+            extra_docs: 0,
+            activate_after_focus: false,
         }
     }
+}
+
+/// One document of the "application": a document manager with one context over its own store.
+struct Doc {
+    dim: ITfDocumentMgr,
+    ctx: ITfContext,
+    st: Rc<RefCell<StoreState>>,
+    _store: ITextStoreACP,
+    watch_cookie: Option<(ITfSource, u32)>,
+}
+
+/// Creates one document on the real thread manager, with the harness's edit sink advised on its context. It is not
+/// pushed.
+fn make_doc(
+    tm: &ITfThreadMgr,
+    app_tid: u32,
+    owner: u32,
+    watch_sink: &ITfTextEditSink,
+    text: &str,
+    scope: Vec<i32>,
+    setup: &mut Vec<String>,
+) -> Result<Doc, String> {
+    let st = Rc::new(RefCell::new(StoreState {
+        text: text.encode_utf16().collect(),
+        sel: (text.len() as i32, text.len() as i32),
+        scope,
+        ..Default::default()
+    }));
+    let store: ITextStoreACP = Store { owner, st: st.clone() }.into();
+    let unk: IUnknown = store.cast().map_err(|e| format!("store -> IUnknown: {e}"))?;
+    // SAFETY: creates a document manager on the active thread manager.
+    let dim = unsafe { tm.CreateDocumentMgr() }.map_err(|e| format!("ITfThreadMgr::CreateDocumentMgr: {e}"))?;
+    let mut ctx: Option<ITfContext> = None;
+    let mut ec = 0u32;
+    // SAFETY: valid out pointers; the store lives as long as the document.
+    unsafe { dim.CreateContext(app_tid, 0, &unk, &mut ctx, &mut ec) }
+        .map_err(|e| format!("ITfDocumentMgr::CreateContext(store): {e}"))?;
+    let ctx = ctx.ok_or_else(|| "CreateContext returned no context".to_string())?;
+    let watch_cookie = match ctx.cast::<ITfSource>() {
+        // SAFETY: advises the harness's edit sink on the context; undone in Drop.
+        Ok(src) => match unsafe { src.AdviseSink(&ITfTextEditSink::IID, watch_sink) } {
+            Ok(c) => Some((src, c)),
+            Err(e) => {
+                setup.push(format!("harness ITfTextEditSink not advised: {e}"));
+                None
+            }
+        },
+        Err(e) => {
+            setup.push(format!("context -> ITfSource: {e}"));
+            None
+        }
+    };
+    Ok(Doc {
+        dim,
+        ctx,
+        st,
+        _store: store,
+        watch_cookie,
+    })
 }
 
 struct Host {
@@ -1486,11 +1554,13 @@ struct Host {
     keys: Keys,
     proxy: Rc<RefCell<ProxyState>>,
     _proxy: ITfThreadMgr,
-    dim: ITfDocumentMgr,
+    /// Every document; `st` and `keys.ctx` are those of the focused one (`cur`).
+    docs: Vec<Doc>,
+    cur: usize,
     st: Rc<RefCell<StoreState>>,
-    _store: ITextStoreACP,
     watch: Rc<RefCell<WatchState>>,
-    watch_cookie: Option<(ITfSource, u32)>,
+    /// Whether the harness's edit sink is advised on every document.
+    watched: bool,
     setup: Vec<String>,
     steps: Vec<String>,
     log_mark: usize,
@@ -1579,6 +1649,47 @@ impl Host {
             st: proxy_st.clone(),
         }
         .into();
+        let watch = Rc::new(RefCell::new(WatchState::default()));
+        let watch_sink: ITfTextEditSink = Watch {
+            owner,
+            st: watch.clone(),
+            tip_tid,
+        }
+        .into();
+        let mut docs = vec![step!(
+            "main document",
+            make_doc(
+                &tm,
+                app_tid,
+                owner,
+                &watch_sink,
+                opts.text,
+                opts.scope.clone(),
+                &mut setup
+            )
+        )];
+        for i in 0..opts.extra_docs {
+            let d = step!(
+                format!("extra document {}", i + 1),
+                make_doc(&tm, app_tid, owner, &watch_sink, "", vec![IS_DEFAULT.0], &mut setup)
+            );
+            // SAFETY: pushes the extra document's context; popped in Drop.
+            step!(format!("push extra document {}", i + 1), unsafe { d.dim.Push(&d.ctx) });
+            docs.push(d);
+        }
+        let watched = docs.iter().all(|d| d.watch_cookie.is_some());
+        setup.push(format!("harness ITfTextEditSink advised on every document: {watched}"));
+        if opts.activate_after_focus {
+            // SAFETY: pushes the main context and focuses it before the TIP exists; undone in Drop.
+            step!("ITfDocumentMgr::Push (before activation)", unsafe {
+                docs[0].dim.Push(&docs[0].ctx)
+            });
+            // SAFETY: as above.
+            step!("ITfThreadMgr::SetFocus (before activation)", unsafe {
+                tm.SetFocus(&docs[0].dim)
+            });
+            pump();
+        }
         let tip = step!("create the text service", new_text_service(iso));
         // SAFETY: the proxy and the client id are valid for the call.
         let activated = unsafe { tip.ActivateEx(&proxy, tip_tid, 0) };
@@ -1603,61 +1714,28 @@ impl Host {
             }
         }
 
-        let st = Rc::new(RefCell::new(StoreState {
-            text: opts.text.encode_utf16().collect(),
-            sel: (opts.text.len() as i32, opts.text.len() as i32),
-            scope: opts.scope,
-            ..Default::default()
-        }));
-        let store: ITextStoreACP = Store { owner, st: st.clone() }.into();
-        let unk: IUnknown = step!("store -> IUnknown", store.cast());
-        // SAFETY: creates a document manager on the active thread manager.
-        let dim: ITfDocumentMgr = step!("ITfThreadMgr::CreateDocumentMgr", unsafe { tm.CreateDocumentMgr() });
-        let mut ctx: Option<ITfContext> = None;
-        let mut ec = 0u32;
-        // SAFETY: valid out pointers; the store lives as long as the host.
-        step!("ITfDocumentMgr::CreateContext(store)", unsafe {
-            dim.CreateContext(app_tid, 0, &unk, &mut ctx, &mut ec)
-        });
-        let Some(ctx) = ctx else {
-            let why = "CreateContext returned no context".to_string();
-            setup.push(why.clone());
-            return Err((why, setup));
-        };
-        let watch = Rc::new(RefCell::new(WatchState::default()));
-        let watch_sink: ITfTextEditSink = Watch {
-            owner,
-            st: watch.clone(),
-            tip_tid,
-        }
-        .into();
-        let watch_cookie = match ctx.cast::<ITfSource>() {
-            // SAFETY: advises the harness's edit sink on the context; undone in Drop.
-            Ok(src) => match unsafe { src.AdviseSink(&ITfTextEditSink::IID, &watch_sink) } {
-                Ok(c) => {
-                    setup.push("harness ITfTextEditSink advised".to_string());
-                    Some((src, c))
-                }
-                Err(e) => {
-                    setup.push(format!("harness ITfTextEditSink not advised: {e}"));
-                    None
-                }
-            },
-            Err(e) => {
-                setup.push(format!("context -> ITfSource: {e}"));
-                None
+        if opts.activate_after_focus {
+            // The TIP becomes the foreground keyboard TIP in a focused window: TSF tells its key sink.
+            let sink = proxy_st.borrow().sink.as_ref().map(|(_, k)| k.clone());
+            if let Some(k) = sink {
+                // SAFETY: the TIP's key sink, on its thread.
+                let r = unsafe { k.OnSetFocus(true) };
+                setup.push(format!("key sink OnSetFocus(TRUE) after activation: {r:?}"));
             }
-        };
-        // SAFETY: pushes the context and focuses its document manager; undone in Drop.
-        step!("ITfDocumentMgr::Push", unsafe { dim.Push(&ctx) });
-        // SAFETY: as above.
-        step!("ITfThreadMgr::SetFocus", unsafe { tm.SetFocus(&dim) });
+        } else {
+            // SAFETY: pushes the context and focuses its document manager; undone in Drop.
+            step!("ITfDocumentMgr::Push", unsafe { docs[0].dim.Push(&docs[0].ctx) });
+            // SAFETY: as above.
+            step!("ITfThreadMgr::SetFocus", unsafe { tm.SetFocus(&docs[0].dim) });
+        }
         pump();
-        if st.borrow().sink.is_none() {
-            let why = "TSF never advised ITextStoreACPSink on the store".to_string();
+        if docs.iter().any(|d| d.st.borrow().sink.is_none()) {
+            let why = "TSF never advised ITextStoreACPSink on a store".to_string();
             setup.push(why.clone());
             return Err((why, setup));
         }
+        let st = docs[0].st.clone();
+        let ctx = docs[0].ctx.clone();
         Ok(Host {
             clause,
             tm,
@@ -1668,11 +1746,11 @@ impl Host {
             },
             proxy: proxy_st,
             _proxy: proxy,
-            dim,
+            docs,
+            cur: 0,
             st,
-            _store: store,
             watch,
-            watch_cookie,
+            watched,
             setup,
             steps: Vec::new(),
             log_mark: 0,
@@ -1903,7 +1981,7 @@ impl Host {
             "foreign selection change by the application: {}; OnEndEdit to the harness sink: {seen}",
             results.join(", ")
         ));
-        self.watch_cookie.is_some().then_some(seen)
+        self.watched.then_some(seen)
     }
 
     /// The foreign change, and INCONCLUSIVE when TSF reported none of it (the harness cannot reproduce cases b–c).
@@ -1914,6 +1992,63 @@ impl Host {
                  TSF report a foreign change",
             );
         }
+    }
+
+    /// KeySink::OnSetFocus, as TSF sends it to the foreground keyboard TIP when its thread loses or gains the
+    /// foreground (a window switch).
+    fn key_focus(&mut self, foreground: bool) {
+        let sink = self.proxy.borrow().sink.as_ref().map(|(_, k)| k.clone());
+        let r = match sink {
+            // SAFETY: the TIP's key sink, on its thread.
+            Some(k) => unsafe { k.OnSetFocus(foreground) }.map_err(|e| hr_text(e.code())),
+            None => Err("no key sink".to_string()),
+        };
+        pump();
+        self.record(format!(
+            "key sink OnSetFocus({}): {r:?}",
+            if foreground { "TRUE" } else { "FALSE" }
+        ));
+    }
+
+    /// Moves the focus to document `i` with the real thread manager. With `window_switch`, the key sink is told the
+    /// thread lost and regained the foreground around it, as on a switch between windows.
+    fn switch_to(&mut self, i: usize, window_switch: bool) {
+        if window_switch {
+            self.key_focus(false);
+        }
+        // SAFETY: focuses a pushed document of this thread manager.
+        let r = unsafe { self.tm.SetFocus(&self.docs[i].dim) }.map_err(|e| hr_text(e.code()));
+        pump();
+        self.cur = i;
+        self.st = self.docs[i].st.clone();
+        self.keys.ctx = self.docs[i].ctx.clone();
+        self.log_mark = self.st.borrow().log.len();
+        self.record(format!("ITfThreadMgr::SetFocus(document {i}): {r:?}"));
+        if window_switch {
+            self.key_focus(true);
+        }
+    }
+
+    /// The text of document `i`.
+    fn text_of(&self, i: usize) -> String {
+        self.docs[i].st.borrow().text_string()
+    }
+
+    /// The application reports a layout change of its view (`ITextStoreACPSink::OnLayoutChange(TS_LC_CHANGE)`),
+    /// then its own late selection change without moving the caret (`OnSelectionChange`), outside any lock.
+    fn app_layout_and_selection(&mut self) {
+        let (sink, caret) = {
+            let s = self.st.borrow();
+            (s.sink.clone(), s.sel.1)
+        };
+        let r = match sink {
+            // SAFETY: TSF's sink; called outside any lock, with no store borrow held.
+            Some(k) => unsafe { k.OnLayoutChange(TS_LC_CHANGE, 1) }.map_err(|e| hr_text(e.code())),
+            None => Err("no store sink".to_string()),
+        };
+        pump();
+        let sel = self.notify_selection(caret);
+        self.record(format!("application OnLayoutChange(TS_LC_CHANGE): {r:?}; then {sel}"));
     }
 
     fn refuse_sync_reads(&mut self, on: bool) -> u32 {
@@ -1931,14 +2066,18 @@ impl Host {
 
 impl Drop for Host {
     fn drop(&mut self) {
-        if let Some((src, cookie)) = self.watch_cookie.take() {
-            // SAFETY: undoes the advise made in `try_new`.
-            let _ = unsafe { src.UnadviseSink(cookie) };
+        for d in &mut self.docs {
+            if let Some((src, cookie)) = d.watch_cookie.take() {
+                // SAFETY: undoes the advise made in `make_doc`.
+                let _ = unsafe { src.UnadviseSink(cookie) };
+            }
         }
-        // SAFETY: undoes the activation, the push and the thread manager activation, in reverse order.
+        // SAFETY: undoes the activation, the pushes and the thread manager activation, in reverse order.
         unsafe {
             let _ = self.tip.Deactivate();
-            let _ = self.dim.Pop(TF_POPF_ALL);
+            for d in &self.docs {
+                let _ = d.dim.Pop(TF_POPF_ALL);
+            }
             let _ = self.tm.Deactivate();
         }
         pump();
@@ -2249,6 +2388,7 @@ fn inv16_password_scope_before_typing_eats_no_key() {
             Options {
                 text: "ab",
                 scope: vec![IS_PASSWORD.0],
+                ..Default::default()
             },
         );
         let mut failures = Vec::new();
@@ -2314,6 +2454,7 @@ fn inv16_sec01_idle_switch_to_password_without_focus_change() {
             Options {
                 text: "ab",
                 scope: vec![IS_DEFAULT.0],
+                ..Default::default()
             },
         );
         // Routing proof without side effects: TestKeyDown only (INV-02).
@@ -2702,6 +2843,239 @@ fn c59_fresh_testkeydown_has_no_composition_effect() {
                 "C-59 (§10): the candidate window stays as it was (visible = {shown}), got visible = {}",
                 window_visible()
             ));
+        }
+        h.trace();
+        h.verdict(&failures);
+    });
+}
+
+// ----------------------------------------------------------------------------- focus changes and late notifications
+
+/// Types `ni` on `route` in the focused document, then (with `commit`) Space. Every key is eaten, the word is one
+/// new composition with the inline text `ni`, the candidate window shows, and Space commits 你 (synthetic lexicon).
+fn compose_ni(h: &mut Host, route: Route, commit: bool, failures: &mut Vec<String>, label: &str) {
+    let before = h.text();
+    let starts = h.starts();
+    let eaten = |p: &Press| match route {
+        Route::TestThenDown => p.test_eaten() && p.down_eaten(),
+        Route::DownOnly => p.down_eaten(),
+    };
+    for vk in [VK_N, VK_I] {
+        let p = h.press(vk, route);
+        if !eaten(&p) {
+            failures.push(format!("C-59 ({label}, {route:?}): {} is eaten", key_name(vk)));
+        }
+    }
+    if h.starts() != starts + 1 {
+        failures.push(format!(
+            "C-61 ({label}, {route:?}): `ni` is one new composition; starts went from {starts} to {}",
+            h.starts()
+        ));
+    }
+    if h.text() != format!("{before}ni") {
+        failures.push(format!(
+            "C-61 ({label}, {route:?}): the document shows {:?}, got {:?}",
+            format!("{before}ni"),
+            h.text()
+        ));
+    }
+    if !window_visible() {
+        failures.push(format!(
+            "C-71 ({label}, {route:?}): the candidate window shows while composing `ni`"
+        ));
+    }
+    if commit {
+        let p = h.press(VK_SPACE, route);
+        if !eaten(&p) {
+            failures.push(format!("C-59 ({label}, {route:?}): Space is eaten (commit)"));
+        }
+        if h.text() != format!("{before}你") {
+            failures.push(format!(
+                "C-61 ({label}, {route:?}): Space commits 你: the document shows {:?}, got {:?}",
+                format!("{before}你"),
+                h.text()
+            ));
+        }
+    }
+}
+
+/// An idle TestKeyDown (no side effect) must answer TRUE in an ordinary field, or the harness does not work.
+fn require_idle_test_true(h: &mut Host) {
+    if h.test_only(VK_N) != Ok(true) {
+        h.inconclusive("TestKeyDown('n') in an ordinary idle field was not TRUE, so the harness is not working");
+    }
+}
+
+/// C-59, C-61, C-62 (user report 2026-12-28: after a window switch full pinyin cannot be typed): two documents on
+/// the thread. Document A: `ni` + Space; focus to B (with the key sink's OnSetFocus FALSE/TRUE of a window switch):
+/// `ni` + Space; back to A: `ni` + Space; on both routes. Every key is eaten, one composition per word, the window
+/// shows, the text is right. Before the fix (`af1177f`): red on the KeyDown-only route, because after OnSetFocus or
+/// OnPushContext advised the TIP's edit sink, its own write for `n` marked the policy stale.
+#[test]
+#[ignore = "CI (windows-2025, seam step): needs an interactive desktop with TSF; run with --ignored"]
+fn c59_c61_c62_two_documents_compose_after_each_focus_change() {
+    on_sta(|| {
+        let mut h = Host::new(
+            "C-59/C-61/C-62 (two documents)",
+            Options {
+                extra_docs: 1,
+                ..Default::default()
+            },
+        );
+        require_idle_test_true(&mut h);
+        let mut failures = Vec::new();
+        for route in [Route::TestThenDown, Route::DownOnly] {
+            compose_ni(&mut h, route, true, &mut failures, "document A");
+            h.switch_to(1, true);
+            compose_ni(&mut h, route, true, &mut failures, "document B after the switch");
+            h.switch_to(0, true);
+            compose_ni(&mut h, route, true, &mut failures, "document A after switching back");
+        }
+        h.trace();
+        h.verdict(&failures);
+    });
+}
+
+/// C-62, C-59 (user report): composing `ni` in A, the focus moves to B. The composition is dropped as C-62 says: the
+/// inline `ni` stays in A and the window hides (nothing is learned; the harness's secure mode has no broker, so
+/// learning is not observable here). Then `ni` composes normally in B and, back in A, again. Before the fix: red on
+/// the KeyDown-only words (own write marks the policy stale); the C-62 part was already green.
+#[test]
+#[ignore = "CI (windows-2025, seam step): needs an interactive desktop with TSF; run with --ignored"]
+fn c62_c59_focus_change_while_composing_then_compose_in_the_new_document() {
+    on_sta(|| {
+        let mut h = Host::new(
+            "C-62/C-59 (focus change while composing)",
+            Options {
+                extra_docs: 1,
+                ..Default::default()
+            },
+        );
+        let n = h.press(VK_N, Route::TestThenDown);
+        require_routed(&h, &n, "TestKeyDown+KeyDown 'n'");
+        let mut failures = Vec::new();
+        let i = h.press(VK_I, Route::TestThenDown);
+        if !(i.test_eaten() && i.down_eaten()) {
+            failures.push("C-59 (document A): 'i' is eaten".to_string());
+        }
+        let shown = window_visible();
+        h.switch_to(1, true);
+        if h.text_of(0) != "ni" {
+            failures.push(format!(
+                "C-62: after the focus moves, the inline text stays in document A: \"ni\", got {:?}",
+                h.text_of(0)
+            ));
+        }
+        if shown && window_visible() {
+            failures.push("C-62: the candidate window hides when the focus moves".to_string());
+        }
+        compose_ni(&mut h, Route::DownOnly, true, &mut failures, "document B");
+        compose_ni(&mut h, Route::TestThenDown, true, &mut failures, "document B");
+        h.switch_to(0, true);
+        compose_ni(&mut h, Route::DownOnly, true, &mut failures, "document A again");
+        h.trace();
+        h.verdict(&failures);
+    });
+}
+
+/// C-58, C-59 (the user's sequence): the TIP is activated while a document already has focus, so no focus event
+/// reaches it. `ni` composes on both routes; then a window switch away and back, and `ni` composes again on both
+/// routes. Before the fix: green before the switch (`activate` advises no edit sink, so nothing marked the policy
+/// stale) and red after it on the KeyDown-only route (the switch's OnSetFocus advised the edit sink).
+#[test]
+#[ignore = "CI (windows-2025, seam step): needs an interactive desktop with TSF; run with --ignored"]
+fn c58_c59_tip_activated_in_a_focused_document_composes_before_and_after_a_switch() {
+    on_sta(|| {
+        let mut h = Host::new(
+            "C-58/C-59 (activated in a focused document)",
+            Options {
+                extra_docs: 1,
+                activate_after_focus: true,
+                ..Default::default()
+            },
+        );
+        require_idle_test_true(&mut h);
+        let mut failures = Vec::new();
+        compose_ni(
+            &mut h,
+            Route::TestThenDown,
+            true,
+            &mut failures,
+            "before any focus change",
+        );
+        compose_ni(&mut h, Route::DownOnly, true, &mut failures, "before any focus change");
+        h.switch_to(1, true);
+        h.switch_to(0, true);
+        compose_ni(
+            &mut h,
+            Route::TestThenDown,
+            true,
+            &mut failures,
+            "after a switch away and back",
+        );
+        compose_ni(
+            &mut h,
+            Route::DownOnly,
+            true,
+            &mut failures,
+            "after a switch away and back",
+        );
+        h.trace();
+        h.verdict(&failures);
+    });
+}
+
+/// C-59, C-61, C-71: after the TIP's write for `n`, the application reports `OnLayoutChange(TS_LC_CHANGE)` and its
+/// own late `OnSelectionChange`, before the next key and again between TestKeyDown and KeyDown. `i` is still eaten,
+/// `ni` stays one composition and the window stays visible; on both routes. Before the fix: red on both routes (the
+/// late selection change is a foreign session, and KeyDown while composing did not re-read the stale policy).
+#[test]
+#[ignore = "CI (windows-2025, seam step): needs an interactive desktop with TSF; run with --ignored"]
+fn c59_c61_late_layout_and_selection_notifications_keep_composing() {
+    on_sta(|| {
+        let mut h = Host::new("C-59/C-61 (late host notifications)", Options::default());
+        require_idle_test_true(&mut h);
+        let mut failures = Vec::new();
+        for route in [Route::TestThenDown, Route::DownOnly] {
+            let before = h.text();
+            let starts = h.starts();
+            let n = h.press(VK_N, route);
+            if !n.down_eaten() {
+                failures.push(format!("C-59 ({route:?}): 'n' is eaten"));
+            }
+            h.app_layout_and_selection();
+            if route == Route::TestThenDown {
+                let t = h.test_only(VK_I);
+                if t != Ok(true) {
+                    failures.push(format!("C-59: TestKeyDown('i') returns TRUE, got {}", show_result(&t)));
+                }
+                h.app_layout_and_selection();
+            }
+            let i = h.press(VK_I, Route::DownOnly);
+            if !i.down_eaten() {
+                failures.push(format!(
+                    "C-59 ({route:?}): KeyDown('i') after the host's late layout and selection notifications is eaten"
+                ));
+            }
+            if h.starts() != starts + 1 || h.text() != format!("{before}ni") {
+                failures.push(format!(
+                    "C-61 ({route:?}): `ni` is one composition ({:?}, 1 new start); got {:?}, {} new start(s)",
+                    format!("{before}ni"),
+                    h.text(),
+                    h.starts() - starts
+                ));
+            }
+            if !window_visible() {
+                failures.push(format!("C-71 ({route:?}): the candidate window stays visible"));
+            }
+            let sp = h.press(VK_SPACE, route);
+            if !sp.down_eaten() || h.text() != format!("{before}你") {
+                failures.push(format!(
+                    "C-61 ({route:?}): Space commits 你: got eaten={} text {:?}",
+                    sp.down_eaten(),
+                    h.text()
+                ));
+            }
         }
         h.trace();
         h.verdict(&failures);

@@ -1052,3 +1052,10 @@ Coder checkpoint (fix 0006, round 2): the commit that adds this line, 2026-12-28
 - **Lint / SAST:** `cargo fmt --all --check` pass; Windows-target clippy `-p rpy-tip --all-targets -D warnings` pass, plain and `--features test-seam`. No SAST tool configured; AI review found no critical or high issue.
 - **Linux:** `cargo test -p rpy-acceptance --locked`: 265 passed, 0 failed.
 - **Out of scope (recorded by the orchestrator):** the shipped lexicon stores Traditional text (C-19, since v0.1.0).
+
+**Re-baseline (Reviewer, 2026-12-28, user report: after a window switch full pinyin cannot be typed, any program; uncommitted, the orchestrator commits it):** `tip_tsf_host.rs` gains four locked tests. The harness now supports several documents (`Options::extra_docs`, `Host::switch_to` with the key sink's OnSetFocus FALSE/TRUE of a window switch), activating the TIP in an already focused document (`Options::activate_after_focus`), and the application's `OnLayoutChange(TS_LC_CHANGE)` plus a late `OnSelectionChange`. The assertions of the existing 16 tests are unchanged.
+- `c59_c61_c62_two_documents_compose_after_each_focus_change`: green expected now; red before the fix (`af1177f`) on the KeyDown-only route.
+- `c62_c59_focus_change_while_composing_then_compose_in_the_new_document`: green expected now; red before the fix on the KeyDown-only words (the C-62 part was green).
+- `c58_c59_tip_activated_in_a_focused_document_composes_before_and_after_a_switch`, the user's sequence: green expected now. Before the fix it was green before the switch (`activate` advises no edit sink) and red after it on the KeyDown-only route.
+- `c59_c61_late_layout_and_selection_notifications_keep_composing`: green expected now; red before the fix on both routes, provided TSF reports the late `OnSelectionChange` as an edit.
+- New baseline SHA: to be recorded when this is committed and CI runs.
