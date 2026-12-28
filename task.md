@@ -908,4 +908,6 @@ Acceptance baseline: `dc8b2439db75feb51705e02ff69a80e88f6a9023` (2026-12-28), ca
 
 Not covered by these tests: C-15 (Ctrl+Delete) via C-59, and the re-read at a Shift tap (R3). They are left to the Coder's unit tests and the manual check. No existing test or assertion changed; no product code or test seam. `tests/acceptance/Cargo.toml` gains the `windows` features `Win32_System_Com`, `Win32_System_Ole` and `Win32_System_Variant` (same pinned crate; `Cargo.lock` unchanged).
 
-Acceptance baseline: `e3e91947d943f04150a47b9709a05c7c2b5c103f` (2026-12-28), candidate, red to be confirmed on Windows CI (windows-2025, seam step). Expected: the control and the two INV-16 guards green; the other five red; any INCONCLUSIVE sends the fix back to D-2.
+Acceptance baseline (superseded): `e3e91947d943f04150a47b9709a05c7c2b5c103f` (2026-12-28). CI run 52272889263: all 8 tests INCONCLUSIVE at setup. The TIP's `ActivateEx` returned E_INVALIDARG with both client ids (real `AdviseKeyEventSink` refuses a text service TSF did not activate, most likely). Re-baselined with the proxy thread manager.
+
+Acceptance baseline: `771d31d7f5f39617befabb92a01603d5898c31b1` (2026-12-28), candidate, red to be confirmed on Windows CI (windows-2025, seam step). Expected: the control and the two INV-16 guards green; the other five red; any INCONCLUSIVE sends the fix back to D-2.
