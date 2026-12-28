@@ -63,6 +63,11 @@ Sign out and in after installing.
 - Do not run the v0.1.0 MSI after upgrading. It cannot see the newer version and would install next to it.
 - The automated smoke suite has not yet been run on a clean VM.
 - Only x64 is supported.
+- The system lexicon stores Traditional text, so Simplified mode still outputs Traditional characters, as in
+  v0.1.0. Planned for 0.1.2.
+- Many common words that contain a character with more than one reading, such as 學習 and 國家, are missing
+  from the system lexicon, as in v0.1.0. They can be typed character by character and are then learned.
+  Planned for 0.1.2.
 
 ## [0.1.0] - 2026-12-13
 
