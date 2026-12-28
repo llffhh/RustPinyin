@@ -774,12 +774,25 @@ Before the first push, the author/committer email on every commit was changed to
 ## Fix: C-47 Tip client subscribed before its Welcome generation
 <!-- Fix path (standard_sdlc.md, Fix Path). APPROVED by the user on 2026-12-28. Source: fix_notes/0004-c47-subscribe-before-welcome.md. -->
 <!-- Violated clause: C-47. Must stay true: C-48 (Welcome is the first frame). -->
-- [ ] **Broker connection (`rpy-broker`, `server.rs` `run_connection`; `service.rs` subscription methods if needed)** — every generation published after a Tip client's Welcome generation is pushed to it; Welcome stays the first frame; the subscription ends on every exit path; Ctl and refused clients never subscribe (fix note §3, R1–R5)
+- [x] **Broker connection (`rpy-broker`, `server.rs` `run_connection`; `service.rs` subscription methods if needed)** — every generation published after a Tip client's Welcome generation is pushed to it; Welcome stays the first frame; the subscription ends on every exit path; Ctl and refused clients never subscribe (fix note §3, R1–R5)
 - [ ] The reproducing tests locked by the Reviewer (fix note §6) pass, and so do the full acceptance suite (excluding `smoke/`) and every unit test (Fix path regression check)
-- [ ] The diff stays within `crates/rpy-broker/src/server.rs`, `crates/rpy-broker/src/service.rs` and `crates/rpy-broker/src/service_tests.rs` (Fix path scope check)
+- [x] The diff stays within `crates/rpy-broker/src/server.rs`, `crates/rpy-broker/src/service.rs` and `crates/rpy-broker/src/service_tests.rs` (Fix path scope check)
 
 **Reproducing tests (Reviewer, Fix path step 2, 2026-12-28):** `tests/acceptance/tests/broker_c47_load.rs` (its own test binary, so the publish load never overlaps the 1 s bounds in `broker.rs`; the three tests share a lock and run one at a time). `c47_tip_client_gets_every_publish_after_its_welcome` (C-47, R1; expected red before the fix), `c48_c47_welcome_is_first_frame_under_publish_load` (C-48, R2; guard, green), `c47_ctl_client_gets_no_user_layer_changed` (C-47, R5; guard, green). No existing test changed; no product code or test seam.
 
 Acceptance baseline: `040ab8c3d45b343071fa40857d3d9490c80824f2` (2026-12-28). Red confirmed on windows-2025, CI run 52253358836 (debug): `c47_tip_client_gets_every_publish_after_its_welcome` failed with 93 of 408 probes missing a generation (173 publishes/s); the two guard tests and all 32 tests in `broker.rs` passed. The later test binaries did not run because cargo stops at the first failing binary.
 
 Coder checkpoint: the commit that adds this line, 2026-12-28, trigger: first Coder round.
+
+**Coder Notes (fix 0004, C-47):**
+
+### Iteration 1 — 2026-12-28 08:14
+- **Triggered by:** initial invocation (fix path step 3; no `coder_feedback.md`). Baseline 040ab8c, checkpoint 6d09645.
+- **Assumptions made:** the subscription is registered before the Welcome write, in the same locked step that reads the generation (fix note R1). Pushes queue in the channel and the existing loop writes them only after Welcome, so R2 holds without a change to the loop. A small RAII guard ends the subscription (R4). Ctl, refused and no-Hello clients still never reach `subscribe` (R5), because the order of the identity, Hello and kind checks is unchanged.
+- **Deviations from plan:** `Service::subscribe` now returns a `Subscription<'_>` guard (it used to return a `u64` id) and carries the generation read under the lock, so `subscribe` and the generation read are one step. `Service::unsubscribe` is now private and called only from `Drop`. `Service::generation()` is kept for Ctl clients. `service_tests.rs` changed the existing publish test from `unsubscribe(sub)` to `drop(sub)`, and gained two tests: `subscribe_reads_the_current_generation_and_queues_the_next_publish` and `dropping_a_subscription_stops_its_pushes_and_leaves_others_running`. No public interface, protocol, dependency or CI change. The `service` and `server` modules are `cfg(windows)` and private to the crate.
+- **Flagged for Auditor:**
+  - R4 (no leak): the guard is held to the end of `run_connection`, so the failed-Welcome return and every later `break` or `return` drop it. The unit test covers the guard's Drop, not the early return itself; the early return is only checked by reading the code.
+  - The subscription now exists while the Welcome write is in progress. Up to `NOTIFY_QUEUE_CAP` (64) pushes may queue before the first write. This is the existing drop-when-full policy (fix note §8). The first queued push is still at most `g+1`.
+  - Windows tests are not run here. Pending: `windows-2025` CI for `rpy-broker` unit tests and the reproducing test `c47_tip_client_gets_every_publish_after_its_welcome`, plus the guard tests `c48_*` and `c47_ctl_*`. Task item "reproducing tests pass, full acceptance suite pass" is left unchecked until CI runs.
+  - Linux `clippy -D warnings` fails with 17 dead-code errors in `rules.rs` and `log.rs`. Those files are not changed here. Their callers are `cfg(windows)`-only, so Linux cannot see them. No error points into `service.rs`, `server.rs` or `service_tests.rs`. I did not run a baseline comparison, because git writes are not allowed in this session.
+- **Self-check:** `cargo fmt --all --check` pass. Windows cross-target clippy (`x86_64-pc-windows-gnu`, `--all-targets`, `-D warnings`) pass. Linux clippy as above. `cargo test -p rpy-engine -p rpy-dict --all-features -p rpy-core --locked` pass (all suites). Broker unit tests and acceptance suite: pending Windows CI.
