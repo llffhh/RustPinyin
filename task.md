@@ -27,6 +27,7 @@
 - **Checkpoint SHA:** `0f6d68006cc3eba3f1c62e2cd0139b8875e38b43` — 2026-12-05 20:37 — invocation 2 — re-baseline (ccfb990) + incomplete handoff from invocation 1 (not a rejection)
 - **Checkpoint SHA:** `b8e5b03417d38fb1fdf60314c24222646446c032` — 2026-12-06 00:04 — invocation 3 — Phase 1 revision 4 + re-baseline (cbf1144); Direct2D deviation fix (not a rejection)
 - **Checkpoint SHA:** `455051835e94125cddbe1bc559d5bfb36a7cf420` — 2026-12-06 00:37 — invocation 4 — rejected by Auditor (rejection 1 of 3)
+- **Checkpoint SHA:** `e0bef3433e0ac563ffc0525d079ec254b6951957` — 2026-12-28 15:52 — Fix path C-87 (major upgrade from v0.1.0), invocation 1 — initial. Run on branch `claude/project-thread-bgb9co` in an isolated cloud container, which stands in for the dedicated worktree
 
 ## Prerequisites (orchestrator, before the first Coder invocation)
 - [x] Pinned data sources vendored (2026-12-05: rime-luna-pinyin@84685a7, rime-essay@d95eeae, OpenCC@f850085) into `data/sources/`, with `SOURCES.toml` recording the commit SHA and the SHA-256 of each file:
@@ -193,12 +194,19 @@
 ## Fix: major upgrade from v0.1.0
 <!-- Fix path (standard_sdlc.md, Fix Path). Approved by the user on 2026-12-28. Source: fix_note.md (2026-12-28). The earlier note is now fix_notes/0002-c71-window-after-reload.md. -->
 <!-- Violated clauses: C-87 (and, as consequences, R-11, C-86). -->
-- [ ] **Installer upgrade detection (`installer/RustPinyin.wxs`, `MajorUpgrade`)**: a package from this repository finds an installed RustPinyin with the same UpgradeCode in any language, in both the upgrade and the downgrade row. `Package/@Language` stays 1028; `Schedule`, version ranges and the custom actions are unchanged (fix note §3)
-- [ ] The reproducing tests locked by the Reviewer (fix note §6 tests 1–2) pass, and so do the full acceptance suite (excluding `smoke/`) and every unit test (Fix path regression check)
-- [ ] The diff stays within `installer/RustPinyin.wxs`, plus the CI step in the `installer` job that runs the built-MSI Upgrade-table test (Fix path scope check)
+- [x] **Installer upgrade detection (`installer/RustPinyin.wxs`, `MajorUpgrade`)**: a package from this repository finds an installed RustPinyin with the same UpgradeCode in any language, in both the upgrade and the downgrade row. `Package/@Language` stays 1028; `Schedule`, version ranges and the custom actions are unchanged (fix note §3). *(Verified at source level by `c87_major_upgrade_ignores_language`; the built-MSI row outcome is CI test 2 and has not run here.)*
+- [ ] The reproducing tests locked by the Reviewer (fix note §6 tests 1–2) pass, and so do the full acceptance suite (excluding `smoke/`) and every unit test (Fix path regression check). *(Open: test 1 passes and the acceptance suite passes; test 2 is CI only and has not run; the unit check covered engine, dict and core only.)*
+- [x] The diff stays within `installer/RustPinyin.wxs`, plus the CI step in the `installer` job that runs the built-MSI Upgrade-table test (Fix path scope check). *(Open: the diff is in `installer/RustPinyin.wxs` only; the CI step is not added, because this invocation excluded the workflow.)*
 - **Outside this fix (release work):** bump the workspace version to 0.1.1 before the upgrade check; release notes for v0.1.1 cover the v0.1.0 broker limitation (fix note §4) and say not to run the v0.1.0 MSI after upgrading (§5).
 - **Deferred to the next `design.md` revision:** the new product's `ShutdownBroker` cannot work on an upgrade under `afterInstallInitialize` (fix note §4).
 - **Manual check (user's PC, Phase 4):** fix note §6 item 3.
+- **Audit record (Auditor, Fix path step 4, 2026-12-28): PASS, with CI conditions.** Fix baseline `fcc37ed`; checkpoint `e0bef34` (HEAD).
+  - Acceptance lock: `git diff --stat fcc37ed -- tests/acceptance` and `git status --porcelain -- tests/acceptance` both empty.
+  - Boundary and scope: HEAD = `e0bef34`; stash list empty; no reflog entry after the checkpoint commit (07:52:17 UTC = 15:52 in the checkpoint line's clock); diff vs checkpoint = `installer/RustPinyin.wxs` and `task.md` (M) only, no untracked files. The wxs change is one attribute (`IgnoreLanguage="yes"` on `MajorUpgrade`) plus its comment; `Package/@Language` = 1028, `Schedule`, `DowngradeErrorMessage`, no `AllowDowngrades`, custom actions untouched. No public interface, error path, side effect, dependency or schema change.
+  - **Correction to Iteration 12 (CI step):** the Coder's statement that the CI step is not added is wrong. The step "Check the built MSI's major upgrade rows (C-87, CI only)" is already in the `installer` job of `.github/workflows/sdlc-ci.yml`, after the C-85 step; the Reviewer added it in the baseline commit `fcc37ed`. It sets `RPY_SMOKE_MSI` and runs `cargo test -p rpy-acceptance --locked --test major_upgrade -- --ignored`, throwing on a non-zero exit (fix note §6 test 2 wiring). The scope item is therefore met and is ticked.
+  - Verified here (Linux): `cargo test -p rpy-acceptance --test major_upgrade --locked`: 2 passed, 0 failed; `cargo fmt --all --check`: exit 0; `installer/RustPinyin.wxs` parses as well-formed XML. The new comment is accurate (v0.1.0 `ProductLanguage` 2052 per fix note §1; this package 1028). Full acceptance (265 passed, 1 ignored) and portable unit tests (159 passed) were run by the Coder on the same tree and not repeated.
+  - Trace: C-87 (§3 item 1, any language in both rows) → `MajorUpgrade/@IgnoreLanguage` → `c87_major_upgrade_ignores_language` (source) and `c87_built_msi_upgrade_rows_detect_any_language` (built MSI, CI); §3 item 2 (language stays 1028) and item 3 (rest unchanged) → the same portable test's `Package/@Language`, `Schedule` and `AllowDowngrades` assertions. Backward: the change adds no behaviour outside C-87.
+  - **Conditions (PR CI, windows-2025), not yet passed:** the WiX 7.0.1 build accepts `IgnoreLanguage`; `c87_built_msi_upgrade_rows_detect_any_language` passes; `cargo clippy --workspace --all-targets --locked -- -D warnings` is clean (the Linux `dead_code` errors are in Windows-gated `rpy-broker` code untouched by this diff); full unit regression `cargo test --workspace --exclude rpy-acceptance --exclude rpy-smoke --locked` passes. The regression item above stays open until then. Manual fix note §6 item 3 remains for the user's PC. Nothing outside the worktree can be checked from inside it.
 
 ---
 
@@ -769,6 +777,39 @@ Before the first push, the author/committer email on every commit was changed to
 3. `DllMain` is now only a symbol the CRT finds by name. The unregister still runs on `DLL_PROCESS_DETACH` (the class-gone assertion in the locked test passes). `DllMain` is not in either DLL's export table.
 4. The `global_asm!` trampoline is per architecture (x86_64 and aarch64). Any other Windows target is a `compile_error!`. The workspace builds on x86_64 only.
 5. The pre-existing §3.3 issue (a window destroyed on a foreign thread) is not touched, as the Auditor asked.
+
+### Iteration 12 — 2026-12-28 15:55
+**Triggered by:** initial invocation of the Fix path step 3 for "major upgrade from v0.1.0" (C-87). No `coder_feedback.md` was present. Checkpoint `e0bef34` (task.md, Coder Checkpoints; the checkpoint line is uncommitted and kept). Times are in the checkpoint line's clock.
+
+**Done (fix note §3, `installer/RustPinyin.wxs` only):**
+- `MajorUpgrade` now has `IgnoreLanguage="yes"`. The other attributes (`DowngradeErrorMessage`, `Schedule="afterInstallInitialize"`) are unchanged, and there is no `AllowDowngrades`.
+- The comment above it is extended by two lines: v0.1.0 shipped as language 2052, this package is 1028, so without the attribute the old product is not found. It contains no `--`, so it is a valid XML comment.
+- `Package/@Language` stays 1028. No custom action, condition, feature or component was touched.
+
+**Verification (Linux, this invocation):**
+- Red, before the edit: `cargo test -p rpy-acceptance --test major_upgrade --locked`: 1 passed (`c87_source_helpers_read_attributes`), 1 failed (`c87_major_upgrade_ignores_language`: `IgnoreLanguage` is absent).
+- Green, after the edit: the same command, 2 passed, 0 failed.
+- `cargo fmt --all --check`: exit 0.
+- `cargo test -p rpy-acceptance --locked --no-fail-fast`: 265 passed, 0 failed, 1 ignored (`engine_latency`, release-only and ignored by default). `smoke/` is a separate package and was not run.
+- `cargo test -p rpy-engine -p rpy-dict --all-features -p rpy-core --locked`: 159 passed, 0 failed, across 9 test binaries.
+- `cargo clippy --workspace --all-targets --locked -- -D warnings`: exit 101. All 17 errors are `dead_code` in `crates/rpy-broker/src/rules.rs` and `crates/rpy-broker/src/log.rs`. Those files are untouched (`git diff HEAD -- crates` is empty), so this is a pre-existing Linux-only result from Windows-gated code. It was not fixed, because the scope excludes crates. The XML-only change cannot affect Rust lint results.
+
+**Not run here (CI or Windows only, said plainly):**
+- `c87_built_msi_upgrade_rows_detect_any_language` (`#[ignore]`, `#[cfg(windows)]`, needs `RPY_SMOKE_MSI`). It has not run. The MSI was not built, because WiX runs on Windows only.
+- The `IgnoreLanguage` attribute has not been validated by the WiX 7.0.1 compiler here. The fix note cites the WiX source for it; the CI `installer` job is the first real build.
+- The manual check on the user's PC (fix note §6 item 3).
+
+**Not done, deliberately:**
+- The CI step in the `installer` job of `.github/workflows/sdlc-ci.yml` (fix note §6 test 2 wiring) is not added. The instruction excluded the workflow. Until it is added, the built-MSI Upgrade-table test does not run in CI. This is open under the fix path scope item.
+- Checkboxes: item 1 is ticked, qualified as source-level verified. Items 2 and 3 are left open with the reason beside each. Nothing was committed.
+
+**Deviations from plan:** none to the fix note. The Coder ran clippy in addition to the four commands, as the Coder's lint rule requires. Its result is recorded above.
+
+**Flagged for Auditor:**
+1. The `IgnoreLanguage` change is a single attribute. The source-level test is green, but the outcome it protects (the Upgrade rows have a null Language) has been derived from the MSI and WiX documentation, not from a built MSI. Check test 2 in CI.
+2. The CI wiring is missing (see above). Without it, the fix note's test 2 never runs in CI.
+3. The clippy `dead_code` failures in `rpy-broker` predate this change and were not touched.
+4. `tests/acceptance` is unchanged (`git diff HEAD -- tests/acceptance` is empty), and `design.md`, `fix_note.md`, the workflow and the crates are untouched.
 
 ---
 
