@@ -25,14 +25,21 @@
 //!   "foreign" selection changes notified through `ITextStoreACPSink::OnSelectionChange`. It observes compositions
 //!   through `ITfContextOwnerCompositionSink`. The harness also advises its own `ITfTextEditSink` on the context, so it
 //!   can tell whether TSF reported a foreign change at all, and whether TSF says the TIP wrote (`InWriteSession`).
-//! - Keys go through `ITfKeystrokeMgr::TestKeyDown`/`KeyDown` (and the matching key-ups); Ctrl+Shift+F through
-//!   `SimulatePreservedKey`.
+//! - The TIP is activated with a proxy thread manager written here (re-baseline 2026-12-28, fix note §6 amendment).
+//!   Real TSF refused `AdviseKeyEventSink` from a text service it did not activate (CI run 52272889263: `ActivateEx`
+//!   E_INVALIDARG with both client ids). The proxy captures the key sink and the preserved keys and forwards every
+//!   other call (focus, documents, `ITfSource` sinks, compartments, active flags) to the real thread manager, logging
+//!   each call and its HRESULT. The TIP's client id is the one real TSF grants a probe edit session to.
+//! - Keys: the harness calls the captured sink's `OnTestKeyDown`/`OnKeyDown` (and the matching key-ups) with the real
+//!   focused context on the STA thread; Ctrl+Shift+F is `OnPreservedKey`, called only when the TIP preserved it
+//!   (otherwise the key reaches the app). Contexts, edit sessions, OnEndEdit, compositions and focus are real TSF.
+//!   What this no longer shows: how the real `ITfKeystrokeMgr` routes keys and orders its calls.
 //!
 //! Results:
 //! - A setup failure, or a step that proves the harness cannot route keys or report a foreign change, fails the test
 //!   with `INCONCLUSIVE (harness, not a product result)`, as `tip_unload.rs` does. It never passes.
-//! - `c59_c61_control_test_then_keydown_composes_ni` is expected green before the fix. It shows that keys are routed
-//!   and that the red results of the other tests come from the TIP.
+//! - `c59_c61_control_test_then_keydown_composes_ni` is expected green before the fix. It shows that keys reach
+//!   the TIP and its edit sessions run, and that the red results of the other tests come from the TIP.
 //! - Every failure message carries the step log: each call's HRESULT and eaten flag, the store text and selection,
 //!   the composition events, lock requests, and the edit notifications TSF sent.
 #![cfg(windows)]
@@ -42,7 +49,8 @@ use std::ffi::c_void;
 use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use rpy_acceptance::{bin_path, workspace_root};
 use rpy_tip::{CLSID_TEXT_SERVICE, GUID_PRESERVED_KEY_SCRIPT};
@@ -57,11 +65,13 @@ use windows::Win32::System::LibraryLoader::{GetModuleFileNameW, GetProcAddress, 
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::System::Variant::{VARIANT, VARIANT_0, VARIANT_0_0, VARIANT_0_0_0, VT_UNKNOWN};
 use windows::Win32::UI::TextServices::{
-    CLSID_TF_ThreadMgr, GUID_PROP_INPUTSCOPE, IS_DEFAULT, IS_PASSWORD, ITextStoreACP, ITextStoreACP_Impl,
-    ITextStoreACPSink, ITfClientId, ITfCompositionView, ITfContext, ITfContextOwnerCompositionSink,
-    ITfContextOwnerCompositionSink_Impl, ITfDocumentMgr, ITfEditRecord, ITfInputScope, ITfInputScope_Impl,
-    ITfKeystrokeMgr, ITfRange, ITfSource, ITfTextEditSink, ITfTextEditSink_Impl, ITfTextInputProcessorEx, ITfThreadMgr,
-    ITfThreadMgrEx, InputScope, TEXT_STORE_LOCK_FLAGS, TF_MOD_CONTROL, TF_MOD_SHIFT, TF_POPF_ALL, TF_PRESERVEDKEY,
+    CLSID_TF_ThreadMgr, GUID_PROP_INPUTSCOPE, IEnumTfDocumentMgrs, IEnumTfFunctionProviders, IS_DEFAULT, IS_PASSWORD,
+    ITextStoreACP, ITextStoreACP_Impl, ITextStoreACPSink, ITfClientId, ITfCompartmentMgr, ITfCompositionView,
+    ITfContext, ITfContextOwnerCompositionSink, ITfContextOwnerCompositionSink_Impl, ITfDocumentMgr, ITfEditRecord,
+    ITfEditSession, ITfEditSession_Impl, ITfFunctionProvider, ITfInputScope, ITfInputScope_Impl, ITfKeyEventSink,
+    ITfKeystrokeMgr, ITfKeystrokeMgr_Impl, ITfRange, ITfSource, ITfSource_Impl, ITfTextEditSink, ITfTextEditSink_Impl,
+    ITfTextInputProcessorEx, ITfThreadMgr, ITfThreadMgr_Impl, ITfThreadMgrEx, ITfThreadMgrEx_Impl, InputScope,
+    TEXT_STORE_LOCK_FLAGS, TF_CONTEXT_EDIT_CONTEXT_FLAGS, TF_ES_READ, TF_ES_SYNC, TF_POPF_ALL, TF_PRESERVEDKEY,
     TF_TMAE_NOACTIVATETIP, TF_TMAE_SECUREMODE, TS_AE_END, TS_ATTRVAL, TS_DEFAULT_SELECTION, TS_E_INVALIDPOS,
     TS_E_NOLOCK, TS_E_SYNCHRONOUS, TS_IAS_QUERYONLY, TS_LF_READ, TS_LF_READWRITE, TS_LF_SYNC, TS_RT_PLAIN, TS_RUNINFO,
     TS_S_ASYNC, TS_SELECTION_ACP, TS_SELECTIONSTYLE, TS_SS_NOHIDDENTEXT, TS_STATUS, TS_TEXTCHANGE,
@@ -1020,6 +1030,379 @@ impl ITfTextEditSink_Impl for Watch_Impl {
     }
 }
 
+// ----------------------------------------------------------------------------- the proxy thread manager
+
+/// What the TIP did through the proxy: its captured key sink, its preserved keys, and every proxied call.
+#[derive(Default)]
+struct ProxyState {
+    sink: Option<(u32, ITfKeyEventSink)>,
+    preserved: Vec<(GUID, u32, u32)>,
+    log: Vec<String>,
+}
+
+/// The thread manager the TIP is activated with (fix note 0006 §6, amendment 2026-12-28). Real TSF refuses
+/// `AdviseKeyEventSink` from a text service it did not activate itself (E_INVALIDARG in CI run 52272889263), so the
+/// proxy keeps the key sink and the preserved keys for the harness, which calls the sink as TSF would. Every other
+/// call goes to the real thread manager, so documents, contexts, edit sessions, OnEndEdit, focus and compositions
+/// are real TSF. `ITfUIElementMgr` is not offered, so the TIP draws its own candidate window.
+#[implement(ITfThreadMgrEx, ITfThreadMgr, ITfKeystrokeMgr, ITfSource)]
+struct Proxy {
+    owner: u32,
+    real: ITfThreadMgr,
+    st: Rc<RefCell<ProxyState>>,
+}
+
+// SAFETY: as for `Store`: created on the test's STA thread; every method checks the thread before touching the `Rc`
+// state or the real thread manager.
+unsafe impl Send for Proxy {}
+// SAFETY: as above.
+unsafe impl Sync for Proxy {}
+
+impl Proxy_Impl {
+    fn check(&self) -> windows::core::Result<()> {
+        if on_owner_thread(self.owner) {
+            Ok(())
+        } else {
+            Err(RPC_E_WRONG_THREAD.into())
+        }
+    }
+
+    /// Runs one call after the thread check and logs its name and result.
+    fn logged<T>(&self, what: &str, f: impl FnOnce() -> windows::core::Result<T>) -> windows::core::Result<T> {
+        self.check()?;
+        let r = f();
+        if let Ok(mut s) = self.st.try_borrow_mut() {
+            let res = match &r {
+                Ok(_) => "S_OK".to_string(),
+                Err(e) => hr_text(e.code()),
+            };
+            s.log.push(format!("TIP -> proxy {what}: {res}"));
+        }
+        r
+    }
+
+    fn real_ex(&self) -> windows::core::Result<ITfThreadMgrEx> {
+        self.real.cast()
+    }
+}
+
+impl ITfThreadMgr_Impl for Proxy_Impl {
+    fn Activate(&self) -> windows::core::Result<u32> {
+        // SAFETY: forwarded unchanged to the real thread manager on its thread (as for every method below).
+        self.logged("Activate", || unsafe { self.real.Activate() })
+    }
+    fn Deactivate(&self) -> windows::core::Result<()> {
+        self.logged("Deactivate", || unsafe { self.real.Deactivate() })
+    }
+    fn CreateDocumentMgr(&self) -> windows::core::Result<ITfDocumentMgr> {
+        self.logged("CreateDocumentMgr", || unsafe { self.real.CreateDocumentMgr() })
+    }
+    fn EnumDocumentMgrs(&self) -> windows::core::Result<IEnumTfDocumentMgrs> {
+        self.logged("EnumDocumentMgrs", || unsafe { self.real.EnumDocumentMgrs() })
+    }
+    fn GetFocus(&self) -> windows::core::Result<ITfDocumentMgr> {
+        self.logged("GetFocus", || unsafe { self.real.GetFocus() })
+    }
+    fn SetFocus(&self, pdimfocus: Ref<ITfDocumentMgr>) -> windows::core::Result<()> {
+        self.logged("SetFocus", || unsafe { self.real.SetFocus(pdimfocus.as_ref()) })
+    }
+    fn AssociateFocus(&self, hwnd: HWND, pdimnew: Ref<ITfDocumentMgr>) -> windows::core::Result<ITfDocumentMgr> {
+        self.logged("AssociateFocus", || unsafe {
+            self.real.AssociateFocus(hwnd, pdimnew.as_ref())
+        })
+    }
+    fn IsThreadFocus(&self) -> windows::core::Result<BOOL> {
+        self.logged("IsThreadFocus", || unsafe { self.real.IsThreadFocus() })
+    }
+    fn GetFunctionProvider(&self, clsid: *const GUID) -> windows::core::Result<ITfFunctionProvider> {
+        self.logged("GetFunctionProvider", || unsafe {
+            self.real.GetFunctionProvider(clsid)
+        })
+    }
+    fn EnumFunctionProviders(&self) -> windows::core::Result<IEnumTfFunctionProviders> {
+        self.logged("EnumFunctionProviders", || unsafe { self.real.EnumFunctionProviders() })
+    }
+    fn GetGlobalCompartment(&self) -> windows::core::Result<ITfCompartmentMgr> {
+        self.logged("GetGlobalCompartment", || unsafe { self.real.GetGlobalCompartment() })
+    }
+}
+
+impl ITfThreadMgrEx_Impl for Proxy_Impl {
+    fn ActivateEx(&self, ptid: *mut u32, dwflags: u32) -> windows::core::Result<()> {
+        self.logged("ActivateEx", || unsafe { self.real_ex()?.ActivateEx(ptid, dwflags) })
+    }
+    fn GetActiveFlags(&self) -> windows::core::Result<u32> {
+        self.logged("GetActiveFlags", || unsafe { self.real_ex()?.GetActiveFlags() })
+    }
+}
+
+impl ITfSource_Impl for Proxy_Impl {
+    fn AdviseSink(&self, riid: *const GUID, punk: Ref<IUnknown>) -> windows::core::Result<u32> {
+        // SAFETY: TSF-style IID pointer from the TIP.
+        let iid = unsafe { riid.as_ref() }.copied().unwrap_or_default();
+        self.logged(&format!("ITfSource::AdviseSink({iid:?})"), || {
+            let src: ITfSource = self.real.cast()?;
+            let unk = punk.ok()?;
+            // SAFETY: forwarded to the real thread manager's ITfSource.
+            unsafe { src.AdviseSink(&iid, unk) }
+        })
+    }
+    fn UnadviseSink(&self, dwcookie: u32) -> windows::core::Result<()> {
+        self.logged("ITfSource::UnadviseSink", || {
+            let src: ITfSource = self.real.cast()?;
+            // SAFETY: forwarded.
+            unsafe { src.UnadviseSink(dwcookie) }
+        })
+    }
+}
+
+impl ITfKeystrokeMgr_Impl for Proxy_Impl {
+    fn AdviseKeyEventSink(
+        &self,
+        tid: u32,
+        psink: Ref<ITfKeyEventSink>,
+        fforeground: BOOL,
+    ) -> windows::core::Result<()> {
+        self.logged(
+            &format!(
+                "AdviseKeyEventSink(tid {tid}, foreground {}) [captured]",
+                fforeground.as_bool()
+            ),
+            || {
+                let sink = psink.ok()?.clone();
+                let mut s = self
+                    .st
+                    .try_borrow_mut()
+                    .map_err(|_| windows::core::Error::from(E_UNEXPECTED))?;
+                s.sink = Some((tid, sink));
+                Ok(())
+            },
+        )
+    }
+    fn UnadviseKeyEventSink(&self, tid: u32) -> windows::core::Result<()> {
+        self.logged(&format!("UnadviseKeyEventSink(tid {tid}) [captured]"), || {
+            let mut s = self
+                .st
+                .try_borrow_mut()
+                .map_err(|_| windows::core::Error::from(E_UNEXPECTED))?;
+            s.sink = None;
+            Ok(())
+        })
+    }
+    fn GetForeground(&self) -> windows::core::Result<GUID> {
+        self.logged("GetForeground", || Ok(CLSID_TEXT_SERVICE))
+    }
+    fn TestKeyDown(&self, _w: WPARAM, _l: LPARAM) -> windows::core::Result<BOOL> {
+        self.logged("TestKeyDown", || Err(E_NOTIMPL.into()))
+    }
+    fn TestKeyUp(&self, _w: WPARAM, _l: LPARAM) -> windows::core::Result<BOOL> {
+        self.logged("TestKeyUp", || Err(E_NOTIMPL.into()))
+    }
+    fn KeyDown(&self, _w: WPARAM, _l: LPARAM) -> windows::core::Result<BOOL> {
+        self.logged("KeyDown", || Err(E_NOTIMPL.into()))
+    }
+    fn KeyUp(&self, _w: WPARAM, _l: LPARAM) -> windows::core::Result<BOOL> {
+        self.logged("KeyUp", || Err(E_NOTIMPL.into()))
+    }
+    fn GetPreservedKey(&self, _pic: Ref<ITfContext>, _k: *const TF_PRESERVEDKEY) -> windows::core::Result<GUID> {
+        self.logged("GetPreservedKey", || Err(E_NOTIMPL.into()))
+    }
+    fn IsPreservedKey(&self, rguid: *const GUID, pprekey: *const TF_PRESERVEDKEY) -> windows::core::Result<BOOL> {
+        self.logged("IsPreservedKey", || {
+            // SAFETY: valid pointers from the caller, or null.
+            let (g, k) = unsafe { (rguid.as_ref().copied(), pprekey.as_ref().copied()) };
+            let s = self
+                .st
+                .try_borrow()
+                .map_err(|_| windows::core::Error::from(E_UNEXPECTED))?;
+            Ok(BOOL::from(s.preserved.iter().any(|p| {
+                Some(p.0) == g && k.is_some_and(|k| (k.uVKey, k.uModifiers) == (p.1, p.2))
+            })))
+        })
+    }
+    fn PreserveKey(
+        &self,
+        tid: u32,
+        rguid: *const GUID,
+        prekey: *const TF_PRESERVEDKEY,
+        _d: &PCWSTR,
+        _c: u32,
+    ) -> windows::core::Result<()> {
+        // SAFETY: valid pointers from the TIP, or null.
+        let (g, k) = unsafe { (rguid.as_ref().copied(), prekey.as_ref().copied()) };
+        self.logged(&format!("PreserveKey(tid {tid}, {g:?}, {k:?}) [captured]"), || {
+            let (Some(g), Some(k)) = (g, k) else {
+                return Err(E_INVALIDARG.into());
+            };
+            let mut s = self
+                .st
+                .try_borrow_mut()
+                .map_err(|_| windows::core::Error::from(E_UNEXPECTED))?;
+            s.preserved.push((g, k.uVKey, k.uModifiers));
+            Ok(())
+        })
+    }
+    fn UnpreserveKey(&self, rguid: *const GUID, _k: *const TF_PRESERVEDKEY) -> windows::core::Result<()> {
+        // SAFETY: a valid pointer from the TIP, or null.
+        let g = unsafe { rguid.as_ref().copied() };
+        self.logged("UnpreserveKey [captured]", || {
+            let mut s = self
+                .st
+                .try_borrow_mut()
+                .map_err(|_| windows::core::Error::from(E_UNEXPECTED))?;
+            s.preserved.retain(|p| Some(p.0) != g);
+            Ok(())
+        })
+    }
+    fn SetPreservedKeyDescription(&self, _g: *const GUID, _d: &PCWSTR, _c: u32) -> windows::core::Result<()> {
+        self.logged("SetPreservedKeyDescription", || Ok(()))
+    }
+    fn GetPreservedKeyDescription(&self, _g: *const GUID) -> windows::core::Result<BSTR> {
+        self.logged("GetPreservedKeyDescription", || Err(E_NOTIMPL.into()))
+    }
+    fn SimulatePreservedKey(&self, _pic: Ref<ITfContext>, _g: *const GUID) -> windows::core::Result<BOOL> {
+        self.logged("SimulatePreservedKey", || Err(E_NOTIMPL.into()))
+    }
+}
+
+/// The keystroke side of TSF, played by the harness: calls the TIP's captured key sink with the real focused
+/// context, on the STA thread, as `ITfKeystrokeMgr` would after deciding the TIP is the foreground keyboard TIP.
+struct Keys {
+    st: Rc<RefCell<ProxyState>>,
+    ctx: ITfContext,
+}
+
+impl Keys {
+    fn sink(&self) -> Option<ITfKeyEventSink> {
+        self.st.borrow().sink.as_ref().map(|(_, k)| k.clone())
+    }
+
+    /// # Safety
+    /// Calls into the TIP on the current (STA) thread; the context is the live focused context.
+    unsafe fn call(
+        &self,
+        f: impl FnOnce(&ITfKeyEventSink, &ITfContext) -> windows::core::Result<BOOL>,
+    ) -> windows::core::Result<BOOL> {
+        match self.sink() {
+            Some(k) => f(&k, &self.ctx),
+            // No sink advised: TSF would not call the TIP, so the key is not eaten.
+            None => Ok(BOOL(0)),
+        }
+    }
+
+    unsafe fn test_key_down(&self, w: WPARAM, l: LPARAM) -> windows::core::Result<BOOL> {
+        // SAFETY: see `call`.
+        unsafe { self.call(|k, c| k.OnTestKeyDown(c, w, l)) }
+    }
+    unsafe fn key_down(&self, w: WPARAM, l: LPARAM) -> windows::core::Result<BOOL> {
+        // SAFETY: see `call`.
+        unsafe { self.call(|k, c| k.OnKeyDown(c, w, l)) }
+    }
+    unsafe fn test_key_up(&self, w: WPARAM, l: LPARAM) -> windows::core::Result<BOOL> {
+        // SAFETY: see `call`.
+        unsafe { self.call(|k, c| k.OnTestKeyUp(c, w, l)) }
+    }
+    unsafe fn key_up(&self, w: WPARAM, l: LPARAM) -> windows::core::Result<BOOL> {
+        // SAFETY: see `call`.
+        unsafe { self.call(|k, c| k.OnKeyUp(c, w, l)) }
+    }
+    /// Ctrl+Shift+F as TSF delivers a preserved key: OnPreservedKey only when the TIP preserved it; otherwise the key
+    /// goes to the application (not eaten).
+    unsafe fn simulate_preserved_key(&self, guid: &GUID) -> windows::core::Result<BOOL> {
+        let preserved = self.st.borrow().preserved.iter().any(|p| p.0 == *guid);
+        if !preserved {
+            return Ok(BOOL(0));
+        }
+        // SAFETY: see `call`.
+        unsafe { self.call(|k, c| k.OnPreservedKey(c, guid)) }
+    }
+}
+
+// ----------------------------------------------------------------------------- choosing the TIP's client id
+
+#[implement(ITfEditSession)]
+struct Probe {
+    ran: Arc<AtomicBool>,
+}
+
+impl ITfEditSession_Impl for Probe_Impl {
+    fn DoEditSession(&self, _ec: u32) -> windows::core::Result<()> {
+        self.ran.store(true, Ordering::SeqCst);
+        Ok(())
+    }
+}
+
+/// Picks the client id the TIP runs with: the first candidate for which real TSF grants a synchronous read edit
+/// session on a pushed throwaway context. Logs every result.
+fn probe_client_id(tm: &ITfThreadMgr, app_tid: u32, candidates: &[(u32, &str)], setup: &mut Vec<String>) -> u32 {
+    let attempt = || -> windows::core::Result<Vec<(u32, String, bool)>> {
+        let st = Rc::new(RefCell::new(StoreState::default()));
+        // SAFETY: a plain query.
+        let owner = unsafe { GetCurrentThreadId() };
+        let store: ITextStoreACP = Store { owner, st }.into();
+        let unk: IUnknown = store.cast()?;
+        // SAFETY: a throwaway document on the real thread manager, popped below.
+        let dim = unsafe { tm.CreateDocumentMgr() }?;
+        let mut ctx: Option<ITfContext> = None;
+        let mut ec = 0u32;
+        // SAFETY: valid out pointers.
+        unsafe { dim.CreateContext(app_tid, 0, &unk, &mut ctx, &mut ec) }?;
+        let ctx = ctx.ok_or_else(|| windows::core::Error::from(E_FAIL))?;
+        // SAFETY: pushes the throwaway context.
+        unsafe { dim.Push(&ctx) }?;
+        let mut out = Vec::new();
+        for (tid, name) in candidates {
+            let ran = Arc::new(AtomicBool::new(false));
+            let session: ITfEditSession = Probe { ran: ran.clone() }.into();
+            // SAFETY: a synchronous read session with the candidate client id.
+            let r = unsafe {
+                ctx.RequestEditSession(
+                    *tid,
+                    &session,
+                    TF_CONTEXT_EDIT_CONTEXT_FLAGS(TF_ES_SYNC.0 | TF_ES_READ.0),
+                )
+            };
+            let text = match &r {
+                Ok(hr) => format!("S_OK, session result {}", hr_text(*hr)),
+                Err(e) => format!("FAILED {}", hr_text(e.code())),
+            };
+            let ok = matches!(&r, Ok(hr) if hr.is_ok()) && ran.load(Ordering::SeqCst);
+            out.push((*tid, format!("probe RequestEditSession(tid {tid}, {name}): {text}"), ok));
+        }
+        // SAFETY: undoes the push.
+        let _ = unsafe { dim.Pop(TF_POPF_ALL) };
+        Ok(out)
+    };
+    match attempt() {
+        Ok(results) => {
+            let mut chosen = None;
+            for (tid, line, ok) in results {
+                setup.push(line);
+                if ok && chosen.is_none() {
+                    chosen = Some(tid);
+                }
+            }
+            let tid = chosen.unwrap_or(candidates[0].0);
+            setup.push(format!(
+                "TIP client id: {tid}{}",
+                if chosen.is_some() {
+                    ""
+                } else {
+                    " (no candidate passed the probe; using the first)"
+                }
+            ));
+            tid
+        }
+        Err(e) => {
+            setup.push(format!(
+                "client id probe failed to run: {e}; using tid {}",
+                candidates[0].0
+            ));
+            candidates[0].0
+        }
+    }
+}
+
 // ----------------------------------------------------------------------------- one TSF host with the TIP active
 
 /// How the "application" sends a key (fix note §1 item 3).
@@ -1071,9 +1454,10 @@ struct Host {
     clause: &'static str,
     tm: ITfThreadMgr,
     tip: ITfTextInputProcessorEx,
-    keys: ITfKeystrokeMgr,
+    keys: Keys,
+    proxy: Rc<RefCell<ProxyState>>,
+    _proxy: ITfThreadMgr,
     dim: ITfDocumentMgr,
-    ctx: ITfContext,
     st: Rc<RefCell<StoreState>>,
     _store: ITextStoreACP,
     watch: Rc<RefCell<WatchState>>,
@@ -1082,6 +1466,7 @@ struct Host {
     steps: Vec<String>,
     log_mark: usize,
     watch_mark: usize,
+    proxy_mark: usize,
     has_data: bool,
 }
 
@@ -1149,44 +1534,46 @@ impl Host {
         let clsid_tid = unsafe { client.GetClientId(&CLSID_TEXT_SERVICE) };
         setup.push(format!("ITfClientId::GetClientId(CLSID_TEXT_SERVICE) = {clsid_tid:?}"));
 
-        // The text service, activated with the client id TSF gives its CLSID; with the app's id if that fails.
-        let mut tip = step!("create the text service", new_text_service(iso));
-        let mut tip_tid = 0u32;
-        let mut activated = false;
+        // The text service's client id: the one TSF gives its CLSID, else the app's; whichever real TSF accepts
+        // for edit sessions (probed). The TIP is activated with the proxy thread manager (fix note §6 amendment).
+        let mut candidates: Vec<(u32, &str)> = Vec::new();
         if let Ok(t) = clsid_tid {
-            // SAFETY: the thread manager and the client id are valid for the call.
-            match unsafe { tip.ActivateEx(&tm, t, 0) } {
-                Ok(()) => {
-                    tip_tid = t;
-                    activated = true;
-                    setup.push(format!("TIP ActivateEx(tid {t} from GetClientId): ok"));
-                }
-                Err(e) => setup.push(format!("TIP ActivateEx(tid {t} from GetClientId): {e}")),
+            candidates.push((t, "GetClientId(CLSID_TEXT_SERVICE)"));
+        }
+        candidates.push((app_tid, "the app's client id"));
+        let tip_tid = probe_client_id(&tm, app_tid, &candidates, &mut setup);
+        // SAFETY: a plain query.
+        let owner = unsafe { GetCurrentThreadId() };
+        let proxy_st = Rc::new(RefCell::new(ProxyState::default()));
+        let proxy: ITfThreadMgr = Proxy {
+            owner,
+            real: tm.clone(),
+            st: proxy_st.clone(),
+        }
+        .into();
+        let tip = step!("create the text service", new_text_service(iso));
+        // SAFETY: the proxy and the client id are valid for the call.
+        let activated = unsafe { tip.ActivateEx(&proxy, tip_tid, 0) };
+        setup.append(&mut proxy_st.borrow_mut().log);
+        step!(
+            format!("TIP ActivateEx(proxy thread manager, tid {tip_tid})"),
+            activated
+        );
+        {
+            let p = proxy_st.borrow();
+            setup.push(format!(
+                "captured key sink: {}; preserved keys: {:?}",
+                p.sink
+                    .as_ref()
+                    .map_or("none".to_string(), |(t, _)| format!("advised with tid {t}")),
+                p.preserved
+            ));
+            if p.sink.is_none() {
+                let why = "the TIP activated without advising a key sink through the proxy".to_string();
+                setup.push(why.clone());
+                return Err((why, setup));
             }
         }
-        if !activated {
-            tip = step!("create a second text service", new_text_service(iso));
-            // SAFETY: as above.
-            step!(format!("TIP ActivateEx(app tid {app_tid})"), unsafe {
-                tip.ActivateEx(&tm, app_tid, 0)
-            });
-            tip_tid = app_tid;
-        }
-        let keys: ITfKeystrokeMgr = step!("ITfThreadMgr -> ITfKeystrokeMgr", tm.cast());
-        // SAFETY: a plain query.
-        let fg = unsafe { keys.GetForeground() };
-        setup.push(format!(
-            "ITfKeystrokeMgr::GetForeground = {fg:?} (CLSID_TEXT_SERVICE is {CLSID_TEXT_SERVICE:?})"
-        ));
-        let prekey = TF_PRESERVEDKEY {
-            uVKey: u32::from(VK_F),
-            uModifiers: TF_MOD_CONTROL | TF_MOD_SHIFT,
-        };
-        // SAFETY: valid pointers for the call.
-        let preserved = unsafe { keys.IsPreservedKey(&GUID_PRESERVED_KEY_SCRIPT, &prekey) };
-        setup.push(format!(
-            "IsPreservedKey(GUID_PRESERVED_KEY_SCRIPT, Ctrl+Shift+F) = {preserved:?}"
-        ));
 
         let st = Rc::new(RefCell::new(StoreState {
             text: opts.text.encode_utf16().collect(),
@@ -1194,8 +1581,6 @@ impl Host {
             scope: opts.scope,
             ..Default::default()
         }));
-        // SAFETY: a plain query.
-        let owner = unsafe { GetCurrentThreadId() };
         let store: ITextStoreACP = Store { owner, st: st.clone() }.into();
         let unk: IUnknown = step!("store -> IUnknown", store.cast());
         // SAFETY: creates a document manager on the active thread manager.
@@ -1249,9 +1634,13 @@ impl Host {
             clause,
             tm,
             tip,
-            keys,
+            keys: Keys {
+                st: proxy_st.clone(),
+                ctx,
+            },
+            proxy: proxy_st,
+            _proxy: proxy,
             dim,
-            ctx,
             st,
             _store: store,
             watch,
@@ -1260,6 +1649,7 @@ impl Host {
             steps: Vec::new(),
             log_mark: 0,
             watch_mark: 0,
+            proxy_mark: 0,
             has_data: iso.has_data,
         })
     }
@@ -1320,6 +1710,13 @@ impl Host {
             }
             self.watch_mark = w.log.len();
         }
+        {
+            let p = self.proxy.borrow();
+            for l in &p.log[self.proxy_mark.min(p.log.len())..] {
+                let _ = write!(line, "\n      {l}");
+            }
+            self.proxy_mark = p.log.len();
+        }
         self.steps.push(line);
     }
 
@@ -1360,25 +1757,25 @@ impl Host {
         let w = WPARAM(usize::from(vk));
         let test = (route == Route::TestThenDown).then(|| {
             // SAFETY: plain keystroke calls on the active thread manager.
-            let r = unsafe { self.keys.TestKeyDown(w, down_l) }
+            let r = unsafe { self.keys.test_key_down(w, down_l) }
                 .map(|b| b.as_bool())
                 .map_err(|e| e.code());
             pump();
             r
         });
         // SAFETY: as above.
-        let down = unsafe { self.keys.KeyDown(w, down_l) }
+        let down = unsafe { self.keys.key_down(w, down_l) }
             .map(|b| b.as_bool())
             .map_err(|e| e.code());
         pump();
         // SAFETY: as above. Key-ups are never eaten (C-59); their results are only logged.
         let test_up = (route == Route::TestThenDown).then(|| {
-            unsafe { self.keys.TestKeyUp(w, up_l) }
+            unsafe { self.keys.test_key_up(w, up_l) }
                 .map(|b| b.as_bool())
                 .map_err(|e| e.code())
         });
         // SAFETY: as above.
-        let up = unsafe { self.keys.KeyUp(w, up_l) }
+        let up = unsafe { self.keys.key_up(w, up_l) }
             .map(|b| b.as_bool())
             .map_err(|e| e.code());
         pump();
@@ -1408,9 +1805,12 @@ impl Host {
     fn test_only(&mut self, vk: u16) -> Result<bool, HRESULT> {
         let scan = scan_of(vk) as isize;
         // SAFETY: a plain keystroke call on the active thread manager.
-        let r = unsafe { self.keys.TestKeyDown(WPARAM(usize::from(vk)), LPARAM(1 | (scan << 16))) }
-            .map(|b| b.as_bool())
-            .map_err(|e| e.code());
+        let r = unsafe {
+            self.keys
+                .test_key_down(WPARAM(usize::from(vk)), LPARAM(1 | (scan << 16)))
+        }
+        .map(|b| b.as_bool())
+        .map_err(|e| e.code());
         pump();
         self.record(format!("{} TestKeyDown only: {}", key_name(vk), show_result(&r)));
         r
@@ -1418,11 +1818,14 @@ impl Host {
 
     fn ctrl_shift_f(&mut self) -> Result<bool, HRESULT> {
         // SAFETY: the context and GUID are valid for the call.
-        let r = unsafe { self.keys.SimulatePreservedKey(&self.ctx, &GUID_PRESERVED_KEY_SCRIPT) }
+        let r = unsafe { self.keys.simulate_preserved_key(&GUID_PRESERVED_KEY_SCRIPT) }
             .map(|b| b.as_bool())
             .map_err(|e| e.code());
         pump();
-        self.record(format!("Ctrl+Shift+F SimulatePreservedKey: {}", show_result(&r)));
+        self.record(format!(
+            "Ctrl+Shift+F (OnPreservedKey if preserved): {}",
+            show_result(&r)
+        ));
         r
     }
 
@@ -1554,7 +1957,7 @@ fn window_visible() -> bool {
 }
 
 /// The first key of a test must be eaten in an ordinary field; this is idle-path behaviour the defect does not
-/// touch. When it is not, keys are not routed to the TIP and nothing else in the test means anything.
+/// touch. When it is not, the harness does not work and nothing else in the test means anything.
 fn require_routed(h: &Host, p: &Press, what: &str) {
     let eaten = match p.test {
         Some(_) => p.test_eaten() && p.down_eaten(),
@@ -1562,8 +1965,9 @@ fn require_routed(h: &Host, p: &Press, what: &str) {
     };
     if !eaten {
         h.inconclusive(&format!(
-            "{what} in an ordinary field was not eaten, so ITfKeystrokeMgr does not route keys to the directly \
-             activated TIP (fix note §6 feasibility risk i)"
+            "{what} in an ordinary field was not eaten although it was delivered to the TIP's captured key sink; \
+             idle keys are not touched by the defect, so the harness is not working (see the log: a refused edit \
+             session or a proxied call that failed)"
         ));
     }
 }
@@ -1676,14 +2080,14 @@ fn c59_c61_foreign_change_between_testkeydown_and_keydown() {
         h.foreign_change_or_inconclusive();
         let scan = scan_of(VK_I) as isize;
         // SAFETY: a plain keystroke call on the active thread manager.
-        let down = unsafe { h.keys.KeyDown(WPARAM(usize::from(VK_I)), LPARAM(1 | (scan << 16))) }
+        let down = unsafe { h.keys.key_down(WPARAM(usize::from(VK_I)), LPARAM(1 | (scan << 16))) }
             .map(|b| b.as_bool())
             .map_err(|e| e.code());
         pump();
         // SAFETY: as above; the matching key-up, never eaten.
         let up = unsafe {
             h.keys
-                .KeyUp(WPARAM(usize::from(VK_I)), LPARAM(1 | (scan << 16) | (3 << 30)))
+                .key_up(WPARAM(usize::from(VK_I)), LPARAM(1 | (scan << 16) | (3 << 30)))
         }
         .map(|b| b.as_bool())
         .map_err(|e| e.code());
@@ -1758,8 +2162,8 @@ fn c60_ctrl_shift_f_after_a_commit_toggles_the_script() {
         if r != Ok(true) {
             failures.push(format!(
                 "C-60: Ctrl+Shift+F while composing after a commit, in an ordinary field, is eaten (toggles the \
-                 script and is not passed to the app); SimulatePreservedKey gave {}. If IsPreservedKey (setup) is \
-                 FALSE, check that the user's config.toml does not set traditional_hotkey = false",
+                 script and is not passed to the app); OnPreservedKey gave {}. If no preserved key is listed in the \
+                 setup log, check that the user's config.toml does not set traditional_hotkey = false",
                 show_result(&r)
             ));
         }
@@ -1795,7 +2199,7 @@ fn c60_ctrl_shift_f_after_a_commit_toggles_the_script() {
         let idle = h.ctrl_shift_f();
         if idle != Ok(true) {
             failures.push(format!(
-                "C-60: Ctrl+Shift+F when idle after a commit, in an ordinary field, is eaten; SimulatePreservedKey \
+                "C-60: Ctrl+Shift+F when idle after a commit, in an ordinary field, is eaten; OnPreservedKey \
                  gave {}",
                 show_result(&idle)
             ));
@@ -1809,7 +2213,7 @@ fn c60_ctrl_shift_f_after_a_commit_toggles_the_script() {
 
 /// INV-16 (fix note §6 test 4, guard): in a Password scope set before typing, no key is eaten (with or without
 /// TestKeyDown), no composition starts, no window shows, and Ctrl+Shift+F reaches the application. Green before
-/// the fix. The test then shows that keys are routed, so the green result means something.
+/// the fix. The test then shows that keys are handled, so the green result means something.
 #[test]
 #[ignore = "CI (windows-2025, seam step): needs an interactive desktop with TSF; run with --ignored"]
 fn inv16_password_scope_before_typing_eats_no_key() {
@@ -1861,8 +2265,8 @@ fn inv16_password_scope_before_typing_eats_no_key() {
         let k = h.press(VK_N, Route::TestThenDown);
         if !(k.test_eaten() && k.down_eaten()) {
             h.inconclusive(
-                "after the scope went back to ordinary, TestKeyDown+KeyDown 'n' was not eaten, so key routing to the \
-                 TIP is not shown and the guard result above means nothing",
+                "after the scope went back to ordinary, TestKeyDown+KeyDown 'n' was not eaten, so the harness is \
+                 not shown to work and the guard result above means nothing",
             );
         }
         h.trace();
@@ -1888,9 +2292,7 @@ fn inv16_sec01_idle_switch_to_password_without_focus_change() {
         );
         // Routing proof without side effects: TestKeyDown only (INV-02).
         if h.test_only(VK_N) != Ok(true) {
-            h.inconclusive(
-                "TestKeyDown('n') in an ordinary idle field was not TRUE, so keys are not routed to the TIP",
-            );
+            h.inconclusive("TestKeyDown('n') in an ordinary idle field was not TRUE, so the harness is not working");
         }
         h.set_scope(vec![IS_PASSWORD.0]);
         h.foreign_change_or_inconclusive();

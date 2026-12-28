@@ -114,6 +114,11 @@ The decision logic is private (`service.rs` is a private module of `rpy-tip`), a
 
 **Manual check (user's PC, Phase 4):** in the app that failed, and in Notepad: `nihao`+Space gives `你好`; `shi`+`4` then `shi` (J-03); Ctrl+Shift+F after a commit toggles (J-05); a browser password field receives raw keys (J-07 equivalent).
 
+**Amendment 2026-12-28 (Reviewer, re-baseline of option A; no change to §1–§5 or to what the tests assert):**
+- **What happened:** CI run 52272889263 (windows-2025) ran the first baseline. All 8 tests were INCONCLUSIVE at setup. `ITfTextInputProcessorEx::ActivateEx` returned E_INVALIDARG (0x80070057) with both client ids: 31 from `ITfClientId::GetClientId(CLSID_TEXT_SERVICE)` and 32, the app's id. The likely cause, not proven, is that the real `ITfKeystrokeMgr::AdviseKeyEventSink` refuses a text service that TSF did not activate from a registration. It is the first TSF call in `activate` that can fail. This is feasibility risk (i).
+- **The harness change:** the TIP is now activated with a test-owned proxy thread manager. The proxy keeps the key sink (`AdviseKeyEventSink`) and the preserved keys (`PreserveKey`). It forwards every other call to the real thread manager and logs each call with its HRESULT: focus, documents, `ITfSource` sinks, `GetGlobalCompartment`, `GetActiveFlags`. It offers no `ITfUIElementMgr`, so the TIP draws its own window. The harness then calls the captured sink's `OnTestKeyDown`/`OnKeyDown`/key-ups, and `OnPreservedKey` when the key is preserved, with the real focused context on the STA thread. The TIP's client id is the first id that real TSF grants a probe edit session to. Contexts, edit sessions, OnEndEdit, `InWriteSession`, compositions and focus stay real TSF. Still no registration, no product change, no system change.
+- **What it no longer shows:** how the real `ITfKeystrokeMgr` routes keys to a TIP, and whether TSF itself calls `OnTestKeyDown` before `OnKeyDown`. The harness now chooses the call order (TestKeyDown+KeyDown, or KeyDown only), which is how cases (a) and (b) are reproduced. The manual check (above) is still the only check of real key routing.
+
 ## 7. Why this qualifies for the Fix path
 
 | Rule (standard_sdlc.md, Fix Path) | Holds? | Reason |
