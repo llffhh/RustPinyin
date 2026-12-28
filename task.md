@@ -888,6 +888,8 @@ Acceptance baseline: `dc8b2439db75feb51705e02ff69a80e88f6a9023` (2026-12-28), ca
 
 Acceptance baseline: `af1177f738d8129739a7e31d3b4954db2cf99bfe` (2026-12-28), candidate; supersedes `dc8b2439db75feb51705e02ff69a80e88f6a9023`. Red confirmed for tests 1 and R6 on the CI run above; the corrected guard and the seam-step tests are still to be confirmed on Windows CI.
 
+Coder checkpoint (fix 0005): the commit that adds this line, 2026-12-28, trigger: first Coder round.
+
 ## Fix: C-59 keys not eaten while composing (the TIP's own write marks the policy stale)
 <!-- Fix path (standard_sdlc.md, Fix Path). APPROVED by the user 2026-12-28 (option A; D-3 i; D-4 confirmed). Source: fix_notes/0006-c59-keys-dropped-while-composing.md. Not reproduced on Windows yet. -->
 <!-- Violated clauses: C-59 (Eating keys), C-61, C-60; C-15 via C-59; INV-16 (partly: re-read during a composition). Must stay true: INV-16, C-58, C-93, E-26, INV-02, C-62, C-68, SEC-01 single-context protection. -->
