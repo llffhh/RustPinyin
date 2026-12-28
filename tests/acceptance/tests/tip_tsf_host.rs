@@ -9,9 +9,9 @@
 //! The harness (fix note §6):
 //! - `rpy_tip.dll` is copied from `RPY_BIN_DIR` (default `target/release`) into a new temp folder, laid out as an
 //!   install (`<root>\bin\<version>\rpy_tip.dll`, `<root>\data\`). No `rpy-broker.exe` is put there, so the TIP can
-//!   never launch a broker. The system lexicon and converter are copied into `<root>\data\` when they exist
-//!   (`RPY_SYSTEM_LEXICON` / `RPY_S2T_CONVERTER`, else `target/rpy-data/`). The copy is loaded once and never
-//!   freed. Nothing is registered: the text service comes from the DLL's own `DllGetClassObject`.
+//!   never launch a broker. `<root>\data\` gets a small synthetic system lexicon (Simplified text) and converter
+//!   built with `rpy-dict` (re-baseline 2026-12-28: the real lexicon stores Traditional text, so it cannot show a
+//!   script toggle). The copy is loaded once and never freed. Nothing is registered: the text service comes from the DLL's own `DllGetClassObject`.
 //! - Each test runs on its own STA thread (one TSF thread manager per thread), and the tests are serialised.
 //! - The thread manager is activated with `TF_TMAE_NOACTIVATETIP` (no installed text service is started in this
 //!   thread, so a RustPinyin installed on the PC never runs here) and `TF_TMAE_SECUREMODE`. In secure mode the C-44
@@ -52,7 +52,7 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
-use rpy_acceptance::{bin_path, workspace_root};
+use rpy_acceptance::bin_path;
 use rpy_tip::{CLSID_TEXT_SERVICE, GUID_PRESERVED_KEY_SCRIPT};
 use windows::Win32::Foundation::{
     E_FAIL, E_INVALIDARG, E_NOTIMPL, E_UNEXPECTED, HMODULE, HWND, LPARAM, POINT, RECT, RPC_E_WRONG_THREAD, S_OK, WPARAM,
@@ -171,17 +171,63 @@ struct IsolatedTip {
     dll: PathBuf,
     get_class_object: usize,
     data_note: String,
-    has_data: bool,
 }
 
 static ISOLATED: OnceLock<Result<IsolatedTip, String>> = OnceLock::new();
 
-fn data_source(var: &str, name: &str) -> Option<PathBuf> {
-    let p = match std::env::var_os(var) {
-        Some(v) => PathBuf::from(v),
-        None => workspace_root().join("target").join("rpy-data").join(name),
-    };
-    p.is_file().then_some(p)
+/// The synthetic system data written into the isolated `data\` folder (re-baseline 2026-12-28). The real lexicon
+/// stores Traditional text, so its Simplified and Traditional output look alike; this one has Simplified source text
+/// and a converter that maps it, so the C-60 script check is real and deterministic.
+const SYNTH_LEXICON: &[(&str, &str, u32)] = &[
+    ("发展", "fa zhan", 1000),
+    ("你", "ni", 1000),
+    ("你好", "ni hao", 1000),
+    ("好", "hao", 800),
+];
+const SYNTH_PHRASES: &[(&str, &str)] = &[("发展", "發展")];
+const SYNTH_CHARS: &[(char, char)] = &[('发', '發')];
+
+fn write_synthetic_data(data: &std::path::Path) -> Result<String, String> {
+    use rpy_dict::{DataKind, LexiconMeta, compile_converter, compile_lexicon};
+    let entries: Vec<rpy_engine::LexEntry> = SYNTH_LEXICON
+        .iter()
+        .map(|(t, p, w)| rpy_engine::LexEntry::parse(t, p, *w).map_err(|e| format!("LexEntry::parse({t}): {e:?}")))
+        .collect::<Result<_, _>>()?;
+    let lex = compile_lexicon(
+        &LexiconMeta {
+            kind: DataKind::SystemLexicon,
+            id: "tip-tsf-host".into(),
+            license: "test".into(),
+            source: "tests/acceptance/tests/tip_tsf_host.rs".into(),
+        },
+        &entries,
+    )
+    .map_err(|e| format!("compile_lexicon: {e:?}"))?;
+    let phrases: Vec<(String, Vec<String>)> = SYNTH_PHRASES
+        .iter()
+        .map(|(k, v)| (k.to_string(), vec![v.to_string()]))
+        .collect();
+    let chars: Vec<(char, Vec<char>)> = SYNTH_CHARS.iter().map(|(k, v)| (*k, vec![*v])).collect();
+    let conv = compile_converter(
+        &LexiconMeta {
+            kind: DataKind::Converter,
+            id: "tip-tsf-host-s2t".into(),
+            license: "test".into(),
+            source: "tests/acceptance/tests/tip_tsf_host.rs".into(),
+        },
+        &phrases,
+        &chars,
+    )
+    .map_err(|e| format!("compile_converter: {e:?}"))?;
+    for (name, bytes) in [("system.rpylex", &lex), ("s2t.rpyconv", &conv)] {
+        std::fs::write(data.join(name), bytes).map_err(|e| format!("write {name}: {e}"))?;
+    }
+    Ok(format!(
+        "synthetic system.rpylex ({} entries, Simplified text) and s2t.rpyconv ({:?}, {:?})",
+        entries.len(),
+        SYNTH_PHRASES,
+        SYNTH_CHARS
+    ))
 }
 
 fn isolate() -> Result<IsolatedTip, String> {
@@ -197,23 +243,7 @@ fn isolate() -> Result<IsolatedTip, String> {
     std::fs::create_dir_all(&data).map_err(|e| format!("create {}: {e}", data.display()))?;
     let dll = bin.join("rpy_tip.dll");
     std::fs::copy(&src, &dll).map_err(|e| format!("copy {} to {}: {e}", src.display(), dll.display()))?;
-    let mut data_note = String::new();
-    let mut found = 0;
-    for (var, name) in [
-        ("RPY_SYSTEM_LEXICON", "system.rpylex"),
-        ("RPY_S2T_CONVERTER", "s2t.rpyconv"),
-    ] {
-        match data_source(var, name) {
-            Some(p) => {
-                std::fs::copy(&p, data.join(name)).map_err(|e| format!("copy {}: {e}", p.display()))?;
-                let _ = write!(data_note, "{name} from {}; ", p.display());
-                found += 1;
-            }
-            None => {
-                let _ = write!(data_note, "{name} absent ({var} unset and no target/rpy-data/{name}); ");
-            }
-        }
-    }
+    let data_note = write_synthetic_data(&data)?;
     // No broker beside the DLL, in either layout `broker_exe_for` looks at.
     for p in [root.join("rpy-broker.exe"), bin.join("rpy-broker.exe")] {
         if p.exists() {
@@ -242,7 +272,6 @@ fn isolate() -> Result<IsolatedTip, String> {
         dll,
         get_class_object: proc as usize,
         data_note,
-        has_data: found == 2,
     })
 }
 
@@ -1467,7 +1496,6 @@ struct Host {
     log_mark: usize,
     watch_mark: usize,
     proxy_mark: usize,
-    has_data: bool,
 }
 
 fn inconclusive_msg(clause: &str, why: &str) -> String {
@@ -1650,7 +1678,6 @@ impl Host {
             log_mark: 0,
             watch_mark: 0,
             proxy_mark: 0,
-            has_data: iso.has_data,
         })
     }
 
@@ -1658,6 +1685,12 @@ impl Host {
 
     fn text(&self) -> String {
         self.st.borrow().text_string()
+    }
+
+    /// Composition events seen by the store: starts, updates, ends.
+    fn events(&self) -> (u32, u32, u32) {
+        let s = self.st.borrow();
+        (s.starts, s.updates, s.ends)
     }
 
     fn starts(&self) -> u32 {
@@ -2173,28 +2206,21 @@ fn c60_ctrl_shift_f_after_a_commit_toggles_the_script() {
         }
         let second = h.text();
         let added = second.strip_prefix(first.as_str()).unwrap_or(&second).to_string();
-        if h.has_data {
-            if has_simplified(&first) && !has_traditional(&added) {
-                failures.push(format!(
-                    "C-60, C-18: after the toggle, the composition commits Traditional 發展; first commit {first:?}, \
-                     second {added:?}"
-                ));
-            } else if has_traditional(&first) && !has_simplified(&added) {
-                failures.push(format!(
-                    "C-60, C-18: after the toggle (from Traditional, set by the user's state.toml), the composition \
-                     commits Simplified 发展; first commit {first:?}, second {added:?}"
-                ));
-            } else if !has_simplified(&first) && !has_traditional(&first) {
-                h.record(format!(
-                    "note: the first commit {first:?} holds neither 发展 nor 發展; the script check is skipped, only \
-                     \"eaten\" is asserted"
-                ));
-            }
-        } else {
-            h.record(
-                "note: no system lexicon or converter in the isolated data folder; only \"eaten\" is asserted"
-                    .to_string(),
-            );
+        if has_simplified(&first) && !has_traditional(&added) {
+            failures.push(format!(
+                "C-60, C-18: after the toggle, the composition commits Traditional 發展; first commit {first:?}, \
+                 second {added:?}"
+            ));
+        } else if has_traditional(&first) && !has_simplified(&added) {
+            failures.push(format!(
+                "C-60, C-18: after the toggle (from Traditional, set by the user's state.toml), the composition \
+                 commits Simplified 发展; first commit {first:?}, second {added:?}"
+            ));
+        } else if !has_simplified(&first) && !has_traditional(&first) {
+            failures.push(format!(
+                "C-59, C-61 (setup of C-60): fazhan + Space commits 发展 from the synthetic lexicon; first commit \
+                 {first:?}"
+            ));
         }
         let idle = h.ctrl_shift_f();
         if idle != Ok(true) {
@@ -2459,6 +2485,222 @@ fn e26_c61_refused_reread_while_composing_resets_the_engine() {
             failures.push(format!(
                 "C-61 (R5): the old inline `n` stays and `h` composes after it: \"nh\", got {:?}",
                 h.text()
+            ));
+        }
+        h.trace();
+        h.verdict(&failures);
+    });
+}
+
+// ----------------------------------------------------------------------------- fix note §10 (amendment) tests
+
+/// After a TestKeyDown-only key that ended a composition: back in an ordinary field, `h` starts a new composition
+/// after the inline `n` (the engine was reset, nothing committed).
+fn expect_new_composition_after(h: &mut Host, failures: &mut Vec<String>, clause: &str) {
+    h.set_scope(vec![IS_DEFAULT.0]);
+    h.foreign_change_or_inconclusive();
+    let k = h.press(VK_H, Route::TestThenDown);
+    if !(k.test_eaten() && k.down_eaten()) {
+        failures.push(format!(
+            "C-59: the next keystroke follows the idle rule: TestKeyDown+KeyDown('h') are eaten ({clause})"
+        ));
+    }
+    if h.starts() != 2 {
+        failures.push(format!(
+            "{clause}: the composition ended and the engine reset, so `h` starts a new composition (2 starts in \
+             total); got {} start(s)",
+            h.starts()
+        ));
+    }
+    if h.text() != "nh" {
+        failures.push(format!(
+            "{clause}: the old inline `n` stays and `h` composes after it: \"nh\", got {:?}",
+            h.text()
+        ));
+    }
+}
+
+/// INV-16, C-62 (fix note §10, test 6b; strict host: OnKeyDown only after a TRUE OnTestKeyDown): composing `n`, the
+/// field turns into a Password field without a focus change; TestKeyDown('i') returns FALSE and ends the composition
+/// without a commit, the inline `n` stays and the window hides. Red before the §10 fix.
+#[test]
+#[ignore = "CI (windows-2025, seam step): needs an interactive desktop with TSF; run with --ignored"]
+fn inv16_c62_password_while_composing_ends_it_at_testkeydown() {
+    on_sta(|| {
+        let mut h = Host::new("INV-16/C-62 (6b, at TestKeyDown)", Options::default());
+        let n = h.press(VK_N, Route::TestThenDown);
+        require_routed(&h, &n, "TestKeyDown+KeyDown 'n'");
+        let shown_after_n = window_visible();
+        h.set_scope(vec![IS_PASSWORD.0]);
+        h.foreign_change_or_inconclusive();
+        let mut failures = Vec::new();
+        let t = h.test_only(VK_I);
+        if t != Ok(false) {
+            failures.push(format!(
+                "INV-16 (§10): TestKeyDown('i') after a switch to Password during a composition returns FALSE, got {}",
+                show_result(&t)
+            ));
+        }
+        if h.text() != "n" {
+            failures.push(format!(
+                "C-62 (§10): nothing is committed and the inline text stays: \"n\", got {:?}",
+                h.text()
+            ));
+        }
+        if shown_after_n && window_visible() {
+            failures.push(
+                "INV-16, C-62 (§10): the candidate window, shown for `n`, is hidden once TestKeyDown sees the Password \
+                 scope"
+                    .to_string(),
+            );
+        }
+        if !failures.is_empty() && h.scope_queries() == 0 {
+            h.inconclusive(&format!(
+                "TSF never asked the store for GUID_PROP_INPUTSCOPE, so the TIP could not see the Password scope; \
+                 failures were: {failures:?}"
+            ));
+        }
+        expect_new_composition_after(&mut h, &mut failures, "C-62 (§10)");
+        h.trace();
+        h.verdict(&failures);
+    });
+}
+
+/// E-26, C-61 (fix note §10, test 7b; strict host): composing `n`, a foreign change makes the policy stale and the
+/// store refuses the synchronous read during TestKeyDown('i'). TestKeyDown returns FALSE, the engine resets and the
+/// window hides; the next `h` starts a new composition. Red before the §10 fix.
+#[test]
+#[ignore = "CI (windows-2025, seam step): needs an interactive desktop with TSF; run with --ignored"]
+fn e26_c61_refused_reread_at_testkeydown_resets_the_engine() {
+    on_sta(|| {
+        let mut h = Host::new("E-26/C-61 (7b, at TestKeyDown)", Options::default());
+        let n = h.press(VK_N, Route::TestThenDown);
+        require_routed(&h, &n, "TestKeyDown+KeyDown 'n'");
+        let shown_after_n = window_visible();
+        h.foreign_change_or_inconclusive();
+        let before = h.refuse_sync_reads(true);
+        let t = h.test_only(VK_I);
+        let after = h.refuse_sync_reads(false);
+        let mut failures = Vec::new();
+        if t != Ok(false) {
+            failures.push(format!(
+                "E-26, C-93: with the scope read refused, TestKeyDown('i') returns FALSE, got {}",
+                show_result(&t)
+            ));
+        }
+        if after == before {
+            failures.push(
+                "C-58 (setup of 7b): TestKeyDown('i') with a stale policy re-reads it; the store saw no synchronous \
+                 read request"
+                    .to_string(),
+            );
+        }
+        if h.text() != "n" {
+            failures.push(format!(
+                "C-61 (§10): nothing is committed and the inline text stays: \"n\", got {:?}",
+                h.text()
+            ));
+        }
+        if shown_after_n && window_visible() {
+            failures.push("E-26, C-61 (§10): the candidate window is hidden once the read is refused".to_string());
+        }
+        expect_new_composition_after(&mut h, &mut failures, "E-26, C-61 (§10)");
+        h.trace();
+        h.verdict(&failures);
+    });
+}
+
+/// C-59, R7 (fix note §10, test 8): composing `n`, a foreign change makes the policy stale; the read is refused
+/// during TestKeyDown('i') and granted during the KeyDown('i') that follows for the same keystroke. That KeyDown is
+/// not eaten and starts no composition; the next keystroke composes.
+#[test]
+#[ignore = "CI (windows-2025, seam step): needs an interactive desktop with TSF; run with --ignored"]
+fn c59_r7_refused_at_test_granted_at_keydown_is_not_eaten() {
+    on_sta(|| {
+        let mut h = Host::new("C-59/R7 (8)", Options::default());
+        let n = h.press(VK_N, Route::TestThenDown);
+        require_routed(&h, &n, "TestKeyDown+KeyDown 'n'");
+        h.foreign_change_or_inconclusive();
+        h.refuse_sync_reads(true);
+        let t = h.test_only(VK_I);
+        h.refuse_sync_reads(false);
+        let mut failures = Vec::new();
+        if t != Ok(false) {
+            failures.push(format!(
+                "E-26, C-93: with the scope read refused, TestKeyDown('i') returns FALSE, got {}",
+                show_result(&t)
+            ));
+        }
+        let d = h.press(VK_I, Route::DownOnly);
+        if d.down_eaten() {
+            failures.push(
+                "C-59, R7: the KeyDown('i') of the same keystroke, after TestKeyDown answered FALSE, is not eaten"
+                    .to_string(),
+            );
+        }
+        if h.starts() != 1 {
+            failures.push(format!(
+                "C-59, R7: that KeyDown('i') starts no composition; got {} start(s) in total (expected 1)",
+                h.starts()
+            ));
+        }
+        if h.text() != "n" {
+            failures.push(format!(
+                "C-59, R7, C-62: the document stays \"n\" after the refused keystroke, got {:?}",
+                h.text()
+            ));
+        }
+        let k = h.press(VK_H, Route::TestThenDown);
+        if !(k.test_eaten() && k.down_eaten()) {
+            failures.push("C-59, R7: the next keystroke composes: TestKeyDown+KeyDown('h') are eaten".to_string());
+        }
+        if h.starts() != 2 || h.text() != "nh" {
+            failures.push(format!(
+                "C-59, R7: `h` starts a new composition after the inline `n` (2 starts, \"nh\"); got {} start(s), \
+                 {:?}",
+                h.starts(),
+                h.text()
+            ));
+        }
+        h.trace();
+        h.verdict(&failures);
+    });
+}
+
+/// C-59 guard (fix note §10, test 9): a TestKeyDown while composing under a fresh policy, with no KeyDown, answers
+/// TRUE and has no effect on the composition: no composition event, the inline text and the window stay.
+#[test]
+#[ignore = "CI (windows-2025, seam step): needs an interactive desktop with TSF; run with --ignored"]
+fn c59_fresh_testkeydown_has_no_composition_effect() {
+    on_sta(|| {
+        let mut h = Host::new("C-59 (9, fresh TestKeyDown)", Options::default());
+        let n = h.press(VK_N, Route::TestThenDown);
+        require_routed(&h, &n, "TestKeyDown+KeyDown 'n'");
+        let events = h.events();
+        let shown = window_visible();
+        let mut failures = Vec::new();
+        let t = h.test_only(VK_I);
+        if t != Ok(true) {
+            failures.push(format!(
+                "C-59: TestKeyDown('i') while composing `n` returns TRUE (would_handle), got {}",
+                show_result(&t)
+            ));
+        }
+        if h.events() != events {
+            failures.push(format!(
+                "C-59 (§10): a fresh-policy TestKeyDown causes no composition event; start/update/end before {:?}, \
+                 after {:?}",
+                events,
+                h.events()
+            ));
+        }
+        if h.text() != "n" {
+            failures.push(format!("C-59 (§10): the inline text stays \"n\", got {:?}", h.text()));
+        }
+        if window_visible() != shown {
+            failures.push(format!(
+                "C-59 (§10): the candidate window stays as it was (visible = {shown}), got visible = {}",
+                window_visible()
             ));
         }
         h.trace();

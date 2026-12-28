@@ -149,3 +149,26 @@ The decision logic is private (`service.rs` is a private module of `rpy-tip`), a
   - **F-2:** after it happens, does typing `n` again in the same app still show candidates? **Answered 2026-12-28: yes**, so the cause is not a poisoned instance (E-24).
   - **F-3:** after `i`, is there a plain `ni` (or `n` underlined plus a plain `i`), or is `ni` still underlined with no list?
   - **F-4:** after signing out and in (with only one RustPinyin entry left), does it still happen?
+
+## 10. Amendment 2026-12-28 (Architect, after the audit of `ac2b902`): R4/R5 at OnTestKeyDown
+
+**Why:** the Auditor found that R4 and R5 never run in strict hosts. A strict host calls OnKeyDown only when OnTestKeyDown returned TRUE, which is the documented pattern. In that case the re-read happens in `test_key`, which returns FALSE, and the engine keeps composing with the window up. The cause is in this note, not the code. §3 R3 said "OnTestKeyDown keeps its current refresh", and §2 described INV-02 as "no side effects apart from the policy refresh". That is not what `design.md` says: INV-02 is about the engine's `would_handle` ("has no side effects and agrees with `handle_key`"), not about the TIP's OnTestKeyDown. §2's wording of INV-02 is withdrawn.
+
+**Amended requirements (in addition to §3):**
+- **R4/R5 apply wherever the re-read happens, OnTestKeyDown included.** If OnTestKeyDown re-reads a stale policy during a composition, and the read disallows composition (R4) or is refused (R5), then:
+  - OnTestKeyDown returns FALSE;
+  - the composition ends exactly as §3 R4/R5 say: the engine resets without learning, the window hides, the UI element ends, and the inline text stays.
+- **A fresh-policy OnTestKeyDown still has no effect on the composition.** When the policy is fresh, or a stale policy re-reads as allowed, OnTestKeyDown only answers `would_handle`. It changes neither the engine nor the composition nor the window.
+- **R7 — one keystroke, one answer.** Some hosts call OnKeyDown for the same keystroke even after OnTestKeyDown ended a composition under R4/R5 and returned FALSE. That OnKeyDown is **not eaten and starts no composition**, even if its own re-read now succeeds and the TIP is idle. The next keystroke follows the normal idle rule (re-read, then compose if allowed).
+  - **Why not just the idle rule:** TSF treats OnTestKeyDown's answer as the TIP's answer for that keystroke. C-59 pairs the two calls: OnTestKeyDown returns `would_handle`, and OnKeyDown eats exactly when `handled`. Eating the key after answering FALSE breaks that pairing, and a host that has already passed the key on would show the character twice.
+  - **Not covered by R7:** when TestKeyDown returns FALSE while idle with no composition ended, the existing behaviour is unchanged. This fix does not widen to that case.
+
+**Why this is within the approved D-4 and `design.md`:** the D-4 card said that if the field turns into a password field, or cannot be confirmed, while composing, the composition ends without learning. It set no host or call-order limit. INV-16 says "no window is shown" in a Password/Pin scope, which the current strict-host behaviour breaks. C-62 already covers ending a composition. INV-02 constrains the engine's `would_handle`, which remains side-effect free; the reset is a separate TIP action. R7 only enforces C-59's existing pairing. There is no Section A, error-code or trust-boundary change. I do not disagree that this is within the approval.
+
+**Additional locked tests (Reviewer, re-baseline; clause IDs in each name):**
+- 6b `inv16_c62_password_while_composing_ends_it_at_testkeydown` (TestKeyDown-only route): `i` gives FALSE; the composition ends without a commit; `n` stays; the window is hidden. Red today.
+- 7b `e26_c61_refused_reread_at_testkeydown_resets_the_engine` (TestKeyDown-only): `i` gives FALSE; the engine resets (the next `h` starts a new composition); the window is hidden. Red today.
+- 8 `c59_r7_refused_at_test_granted_at_keydown_is_not_eaten` (TestKeyDown then KeyDown; the read is refused at test time and granted at KeyDown): the KeyDown is not eaten and no new composition starts; the next keystroke composes. Red after 6b/7b are fixed naively.
+- 9 `c59_fresh_testkeydown_has_no_composition_effect` (guard): a TestKeyDown while composing under a fresh policy, with no KeyDown, causes no composition event and keeps the inline text and the window.
+
+**Scope:** still `crates/rpy-tip/src/service.rs` only (§5). Flow: re-baseline (Reviewer), then a Coder round, then a new audit.
