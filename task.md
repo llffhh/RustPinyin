@@ -780,4 +780,6 @@ Before the first push, the author/committer email on every commit was changed to
 
 **Reproducing tests (Reviewer, Fix path step 2, 2026-12-28):** `tests/acceptance/tests/broker_c47_load.rs` (its own test binary, so the publish load never overlaps the 1 s bounds in `broker.rs`; the three tests share a lock and run one at a time). `c47_tip_client_gets_every_publish_after_its_welcome` (C-47, R1; expected red before the fix), `c48_c47_welcome_is_first_frame_under_publish_load` (C-48, R2; guard, green), `c47_ctl_client_gets_no_user_layer_changed` (C-47, R5; guard, green). No existing test changed; no product code or test seam.
 
-Acceptance baseline: <pending red confirmation on CI>
+Acceptance baseline: `040ab8c3d45b343071fa40857d3d9490c80824f2` (2026-12-28). Red confirmed on windows-2025, CI run 52253358836 (debug): `c47_tip_client_gets_every_publish_after_its_welcome` failed with 93 of 408 probes missing a generation (173 publishes/s); the two guard tests and all 32 tests in `broker.rs` passed. The later test binaries did not run because cargo stops at the first failing binary.
+
+Coder checkpoint: the commit that adds this line, 2026-12-28, trigger: first Coder round.
