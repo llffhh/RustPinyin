@@ -143,8 +143,76 @@ fn every_learn_forget_and_clear_publishes_a_generation_and_pushes_a_change() {
         Ok(Response::UserLayerChanged { generation: 4 })
     );
 
-    service.unsubscribe(sub);
+    drop(sub);
     assert_eq!(rx.try_recv(), Err(TryRecvError::Disconnected));
+    service.close_layers();
+}
+
+#[test]
+fn subscribe_reads_the_current_generation_and_queues_the_next_publish() {
+    let s = Scratch::new("subscribe-generation");
+    let service = open(&s);
+    let mut c = ctx(ClientKind::Tip);
+    // A publish before the subscription is covered by the generation the subscription returns, so it is not queued.
+    let learned = answer(
+        &service,
+        &mut c,
+        Request::Learn {
+            record: wire("你好", &["ni", "hao"]),
+        },
+    );
+    assert_eq!(learned, Response::Ok);
+    assert_eq!(service.generation(), 2);
+
+    let (tx, rx) = sync_channel(16);
+    let sub = service.subscribe(tx);
+    assert_eq!(sub.generation, 2);
+    assert_eq!(rx.try_recv(), Err(TryRecvError::Empty));
+
+    let forgot = answer(
+        &service,
+        &mut c,
+        Request::Forget {
+            record: wire("你好", &["ni", "hao"]),
+        },
+    );
+    assert_eq!(forgot, Response::Ok);
+    assert_eq!(
+        rx.try_recv(),
+        Ok(Response::UserLayerChanged { generation: 3 })
+    );
+    drop(sub);
+    service.close_layers();
+}
+
+#[test]
+fn dropping_a_subscription_stops_its_pushes_and_leaves_others_running() {
+    let s = Scratch::new("subscribe-drop");
+    let service = open(&s);
+    let mut c = ctx(ClientKind::Tip);
+    let (gone_tx, gone_rx) = sync_channel(16);
+    let (kept_tx, kept_rx) = sync_channel(16);
+    let gone = service.subscribe(gone_tx);
+    let kept = service.subscribe(kept_tx);
+    assert_eq!(gone.generation, 1);
+    drop(gone);
+    // The dropped subscriber's sender is removed, so its receiver reports disconnection and gets no push.
+    assert_eq!(gone_rx.try_recv(), Err(TryRecvError::Disconnected));
+
+    let learned = answer(
+        &service,
+        &mut c,
+        Request::Learn {
+            record: wire("你好", &["ni", "hao"]),
+        },
+    );
+    assert_eq!(learned, Response::Ok);
+    assert_eq!(
+        kept_rx.try_recv(),
+        Ok(Response::UserLayerChanged { generation: 2 })
+    );
+    assert_eq!(gone_rx.try_recv(), Err(TryRecvError::Disconnected));
+    drop(kept);
     service.close_layers();
 }
 

@@ -19,7 +19,7 @@ Sign out and in after installing.
 - Traditional output and the lexicon use Taiwan standard character forms (for example 吃, 為, 裡, 群
   instead of 喫, 爲, 裏, 羣).
 - The package language is now Chinese (Taiwan), LCID 1028 (it was 2052).
-- Dependencies: `rusqlite` 0.44.0 and `serde` 1.0.230. `memmap2` is removed.
+- Dependencies: `rusqlite` 0.44.0 (bundled SQLite 3.55.0) and `serde` 1.0.230. `memmap2` is removed.
 
 ### Added
 
@@ -37,6 +37,7 @@ Sign out and in after installing.
 - A Shift tap now works in hosts that skip `OnKeyDown` for keys the input method does not take.
 - The candidate window follows the text when the host scrolls or moves it, and no longer keeps a pointer
   to a window that was destroyed with its owner.
+- A newly connected app no longer misses a user dictionary update that happens while it connects (C-47).
 - A busy or locked user dictionary is no longer treated as corrupt, and a backup is checked before it
   replaces the live dictionary.
 - The candidate window class is unregistered outside `DllMain`.
