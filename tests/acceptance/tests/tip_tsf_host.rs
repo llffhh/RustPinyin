@@ -1,0 +1,2065 @@
+//! Acceptance tests: the release `rpy_tip.dll` driven through a real TSF thread manager in this process. Fix path
+//! "keys not eaten while composing" (fix_notes/0006-c59-keys-dropped-while-composing.md §6, option A). Covers C-59,
+//! C-60, C-61, C-62, INV-16, E-26 and the SEC-01 single-context protection. Windows-only. Written by the Reviewer
+//! (Fix path step 2); locked.
+//!
+//! Every test is `#[ignore]`: it needs an interactive Windows desktop with TSF, so CI runs it with `--ignored` in the
+//! seam step of `.github/workflows/sdlc-ci.yml` (fix note §9, D-3 (i)).
+//!
+//! The harness (fix note §6):
+//! - `rpy_tip.dll` is copied from `RPY_BIN_DIR` (default `target/release`) into a new temp folder, laid out as an
+//!   install (`<root>\bin\<version>\rpy_tip.dll`, `<root>\data\`). No `rpy-broker.exe` is put there, so the TIP can
+//!   never launch a broker. The system lexicon and converter are copied into `<root>\data\` when they exist
+//!   (`RPY_SYSTEM_LEXICON` / `RPY_S2T_CONVERTER`, else `target/rpy-data/`). The copy is loaded once and never
+//!   freed. Nothing is registered: the text service comes from the DLL's own `DllGetClassObject`.
+//! - Each test runs on its own STA thread (one TSF thread manager per thread), and the tests are serialised.
+//! - The thread manager is activated with `TF_TMAE_NOACTIVATETIP` (no installed text service is started in this
+//!   thread, so a RustPinyin installed on the PC never runs here) and `TF_TMAE_SECUREMODE`. In secure mode the C-44
+//!   policy gives `broker = None`, so the TIP never touches the broker pipe: no `Learn`, `SetScript` or `Diag` can
+//!   reach a broker that may be running for the user (C-65: `None` never touches the pipe). Composition is allowed in
+//!   secure mode, so key handling is unchanged.
+//! - The TIP reads the user's `%LOCALAPPDATA%\RustPinyin\shared\config.toml` and `state.toml` read-only (INV-12). The
+//!   harness never writes there. A user config with `traditional_hotkey = false` makes the C-60 test fail with a note.
+//! - The document is a minimal `ITextStoreACP` written here: a text buffer, one selection, synchronous lock grants,
+//!   an InputScope it reports through `GUID_PROP_INPUTSCOPE`, a switch that refuses synchronous read locks, and
+//!   "foreign" selection changes notified through `ITextStoreACPSink::OnSelectionChange`. It observes compositions
+//!   through `ITfContextOwnerCompositionSink`. The harness also advises its own `ITfTextEditSink` on the context, so it
+//!   can tell whether TSF reported a foreign change at all, and whether TSF says the TIP wrote (`InWriteSession`).
+//! - Keys go through `ITfKeystrokeMgr::TestKeyDown`/`KeyDown` (and the matching key-ups); Ctrl+Shift+F through
+//!   `SimulatePreservedKey`.
+//!
+//! Results:
+//! - A setup failure, or a step that proves the harness cannot route keys or report a foreign change, fails the test
+//!   with `INCONCLUSIVE (harness, not a product result)`, as `tip_unload.rs` does. It never passes.
+//! - `c59_c61_control_test_then_keydown_composes_ni` is expected green before the fix. It shows that keys are routed
+//!   and that the red results of the other tests come from the TIP.
+//! - Every failure message carries the step log: each call's HRESULT and eaten flag, the store text and selection,
+//!   the composition events, lock requests, and the edit notifications TSF sent.
+#![cfg(windows)]
+
+use std::cell::RefCell;
+use std::ffi::c_void;
+use std::fmt::Write as _;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::{Mutex, MutexGuard, OnceLock};
+
+use rpy_acceptance::{bin_path, workspace_root};
+use rpy_tip::{CLSID_TEXT_SERVICE, GUID_PRESERVED_KEY_SCRIPT};
+use windows::Win32::Foundation::{
+    E_FAIL, E_INVALIDARG, E_NOTIMPL, E_UNEXPECTED, HMODULE, HWND, LPARAM, POINT, RECT, RPC_E_WRONG_THREAD, S_OK, WPARAM,
+};
+use windows::Win32::System::Com::{
+    CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemAlloc, CoUninitialize,
+    FORMATETC, IClassFactory, IDataObject,
+};
+use windows::Win32::System::LibraryLoader::{GetModuleFileNameW, GetProcAddress, LoadLibraryW};
+use windows::Win32::System::Threading::GetCurrentThreadId;
+use windows::Win32::System::Variant::{VARIANT, VARIANT_0, VARIANT_0_0, VARIANT_0_0_0, VT_UNKNOWN};
+use windows::Win32::UI::TextServices::{
+    CLSID_TF_ThreadMgr, GUID_PROP_INPUTSCOPE, IS_DEFAULT, IS_PASSWORD, ITextStoreACP, ITextStoreACP_Impl,
+    ITextStoreACPSink, ITfClientId, ITfCompositionView, ITfContext, ITfContextOwnerCompositionSink,
+    ITfContextOwnerCompositionSink_Impl, ITfDocumentMgr, ITfEditRecord, ITfInputScope, ITfInputScope_Impl,
+    ITfKeystrokeMgr, ITfRange, ITfSource, ITfTextEditSink, ITfTextEditSink_Impl, ITfTextInputProcessorEx, ITfThreadMgr,
+    ITfThreadMgrEx, InputScope, TEXT_STORE_LOCK_FLAGS, TF_MOD_CONTROL, TF_MOD_SHIFT, TF_POPF_ALL, TF_PRESERVEDKEY,
+    TF_TMAE_NOACTIVATETIP, TF_TMAE_SECUREMODE, TS_AE_END, TS_ATTRVAL, TS_DEFAULT_SELECTION, TS_E_INVALIDPOS,
+    TS_E_NOLOCK, TS_E_SYNCHRONOUS, TS_IAS_QUERYONLY, TS_LF_READ, TS_LF_READWRITE, TS_LF_SYNC, TS_RT_PLAIN, TS_RUNINFO,
+    TS_S_ASYNC, TS_SELECTION_ACP, TS_SELECTIONSTYLE, TS_SS_NOHIDDENTEXT, TS_STATUS, TS_TEXTCHANGE,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    DispatchMessageW, EnumThreadWindows, GetClassNameW, IsWindowVisible, MSG, PM_REMOVE, PeekMessageW, TranslateMessage,
+};
+use windows::core::{BOOL, BSTR, GUID, HRESULT, HSTRING, IUnknown, Interface, PCSTR, PCWSTR, PWSTR, Ref, implement};
+
+/// The candidate window's class (`window.rs`; as in `tip_unload.rs`).
+const WINDOW_CLASS: &str = "RustPinyin.CandidateWindow";
+
+/// Virtual keys and their US-layout scan codes. Letters map to `Key::Letter` from the virtual key alone (C-59).
+const VK_N: u16 = 0x4E;
+const VK_I: u16 = 0x49;
+const VK_H: u16 = 0x48;
+const VK_SPACE: u16 = 0x20;
+const VK_F: u16 = 0x46;
+
+fn scan_of(vk: u16) -> u32 {
+    match vk {
+        0x41 => 0x1E, // A
+        0x46 => 0x21, // F
+        0x48 => 0x23, // H
+        0x49 => 0x17, // I
+        0x4E => 0x31, // N
+        0x5A => 0x2C, // Z
+        0x20 => 0x39, // Space
+        _ => 0,
+    }
+}
+
+fn key_name(vk: u16) -> String {
+    match vk {
+        0x20 => "Space".to_string(),
+        0x41..=0x5A => format!("'{}'", char::from(vk as u8).to_ascii_lowercase()),
+        _ => format!("vk {vk:#04x}"),
+    }
+}
+
+fn vk_of(c: char) -> u16 {
+    match c {
+        'a'..='z' => c.to_ascii_uppercase() as u16,
+        ' ' => VK_SPACE,
+        _ => panic!("harness: no virtual key for {c:?}"),
+    }
+}
+
+fn hr_text(hr: HRESULT) -> String {
+    format!("{:#010x}", hr.0 as u32)
+}
+
+// ----------------------------------------------------------------------------- serialisation and STA threads
+
+/// The tests share one loaded DLL copy and count windows of one class; one at a time.
+static SERIAL: Mutex<()> = Mutex::new(());
+
+fn serial() -> MutexGuard<'static, ()> {
+    SERIAL.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Runs `body` on a new STA thread with COM initialised, and re-raises its panic in the test thread.
+fn on_sta(body: impl FnOnce() + Send + 'static) {
+    let _serial = serial();
+    let worker = std::thread::Builder::new()
+        .name("tsf-sta".to_string())
+        .spawn(move || {
+            // SAFETY: plain COM initialisation of a new thread; undone below.
+            let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+            assert!(
+                hr.is_ok(),
+                "INCONCLUSIVE (harness, not a product result): CoInitializeEx(STA) failed with {}",
+                hr_text(hr)
+            );
+            struct Uninit;
+            impl Drop for Uninit {
+                fn drop(&mut self) {
+                    // SAFETY: balances the successful CoInitializeEx above, on the same thread.
+                    unsafe { CoUninitialize() };
+                }
+            }
+            let _uninit = Uninit;
+            body();
+        })
+        .unwrap_or_else(|e| panic!("INCONCLUSIVE (harness, not a product result): spawn the STA thread: {e}"));
+    if let Err(payload) = worker.join() {
+        std::panic::resume_unwind(payload);
+    }
+}
+
+// ----------------------------------------------------------------------------- the isolated DLL copy
+
+/// The DLL copy this process uses, loaded once and never freed (freeing it under live windows or COM objects would
+/// leave unmapped code reachable; see `tip_unload.rs`).
+struct IsolatedTip {
+    root: PathBuf,
+    dll: PathBuf,
+    get_class_object: usize,
+    data_note: String,
+    has_data: bool,
+}
+
+static ISOLATED: OnceLock<Result<IsolatedTip, String>> = OnceLock::new();
+
+fn data_source(var: &str, name: &str) -> Option<PathBuf> {
+    let p = match std::env::var_os(var) {
+        Some(v) => PathBuf::from(v),
+        None => workspace_root().join("target").join("rpy-data").join(name),
+    };
+    p.is_file().then_some(p)
+}
+
+fn isolate() -> Result<IsolatedTip, String> {
+    let src = bin_path("rpy_tip.dll");
+    let root = tempfile::Builder::new()
+        .prefix("rpy-tsf-host-")
+        .tempdir()
+        .map_err(|e| format!("create a temp folder: {e}"))?
+        .keep();
+    let bin = root.join("bin").join(env!("CARGO_PKG_VERSION"));
+    let data = root.join("data");
+    std::fs::create_dir_all(&bin).map_err(|e| format!("create {}: {e}", bin.display()))?;
+    std::fs::create_dir_all(&data).map_err(|e| format!("create {}: {e}", data.display()))?;
+    let dll = bin.join("rpy_tip.dll");
+    std::fs::copy(&src, &dll).map_err(|e| format!("copy {} to {}: {e}", src.display(), dll.display()))?;
+    let mut data_note = String::new();
+    let mut found = 0;
+    for (var, name) in [
+        ("RPY_SYSTEM_LEXICON", "system.rpylex"),
+        ("RPY_S2T_CONVERTER", "s2t.rpyconv"),
+    ] {
+        match data_source(var, name) {
+            Some(p) => {
+                std::fs::copy(&p, data.join(name)).map_err(|e| format!("copy {}: {e}", p.display()))?;
+                let _ = write!(data_note, "{name} from {}; ", p.display());
+                found += 1;
+            }
+            None => {
+                let _ = write!(data_note, "{name} absent ({var} unset and no target/rpy-data/{name}); ");
+            }
+        }
+    }
+    // No broker beside the DLL, in either layout `broker_exe_for` looks at.
+    for p in [root.join("rpy-broker.exe"), bin.join("rpy-broker.exe")] {
+        if p.exists() {
+            return Err(format!(
+                "{} exists; the isolated folder must hold no broker",
+                p.display()
+            ));
+        }
+    }
+    // SAFETY: loads the copied DLL by its full path; it is never freed.
+    let h = unsafe { LoadLibraryW(&HSTRING::from(dll.as_os_str())) }
+        .map_err(|e| format!("LoadLibraryW({}): {e}", dll.display()))?;
+    let loaded = module_file(h);
+    if !loaded.eq_ignore_ascii_case(&dll.to_string_lossy()) {
+        return Err(format!(
+            "the loader mapped {loaded}, not the isolated copy {}",
+            dll.display()
+        ));
+    }
+    let name = std::ffi::CString::new("DllGetClassObject").unwrap();
+    // SAFETY: `h` is the module loaded above; the name is NUL-terminated.
+    let proc = unsafe { GetProcAddress(h, PCSTR(name.as_ptr() as *const u8)) }
+        .ok_or_else(|| format!("A.6: {} exports DllGetClassObject", dll.display()))?;
+    Ok(IsolatedTip {
+        root,
+        dll,
+        get_class_object: proc as usize,
+        data_note,
+        has_data: found == 2,
+    })
+}
+
+fn module_file(h: HMODULE) -> String {
+    let mut buf = vec![0u16; 1024];
+    // SAFETY: the buffer is valid for its length.
+    let n = unsafe { GetModuleFileNameW(Some(h), &mut buf) } as usize;
+    String::from_utf16_lossy(&buf[..n.min(buf.len())])
+}
+
+fn isolated() -> Result<&'static IsolatedTip, String> {
+    ISOLATED.get_or_init(isolate).as_ref().map_err(Clone::clone)
+}
+
+/// A new text service from the isolated DLL: `DllGetClassObject(CLSID_TEXT_SERVICE, IID_IClassFactory)`, then
+/// `CreateInstance(ITfTextInputProcessorEx)` (C-55).
+fn new_text_service(tip: &IsolatedTip) -> Result<ITfTextInputProcessorEx, String> {
+    type GetClassObject = unsafe extern "system" fn(*const GUID, *const GUID, *mut *mut c_void) -> HRESULT;
+    // SAFETY: the address is the DllGetClassObject export of the loaded DLL, which is never freed.
+    let f: GetClassObject = unsafe { std::mem::transmute::<usize, GetClassObject>(tip.get_class_object) };
+    let mut out: *mut c_void = std::ptr::null_mut();
+    // SAFETY: valid GUID pointers and out pointer for the call.
+    let hr = unsafe { f(&CLSID_TEXT_SERVICE, &IClassFactory::IID, &mut out) };
+    if hr.is_err() || out.is_null() {
+        return Err(format!(
+            "DllGetClassObject(CLSID_TEXT_SERVICE) returned {}",
+            hr_text(hr)
+        ));
+    }
+    // SAFETY: `out` is an owned IClassFactory reference returned by the export.
+    let factory = unsafe { IClassFactory::from_raw(out) };
+    // SAFETY: creates the text service; no aggregation.
+    unsafe { factory.CreateInstance::<_, ITfTextInputProcessorEx>(None) }
+        .map_err(|e| format!("IClassFactory::CreateInstance(ITfTextInputProcessorEx): {e}"))
+}
+
+// ----------------------------------------------------------------------------- the text store (the "application")
+
+#[derive(Default)]
+struct StoreState {
+    text: Vec<u16>,
+    sel: (i32, i32),
+    sink: Option<ITextStoreACPSink>,
+    /// The lock currently granted (TS_LF_READ or TS_LF_READWRITE), 0 when none.
+    lock: u32,
+    queued: Option<u32>,
+    /// The InputScope values reported through GUID_PROP_INPUTSCOPE.
+    scope: Vec<i32>,
+    /// While set, every synchronous read-only lock request is refused (E-26 for the TIP's scope read).
+    refuse_sync_reads: bool,
+    refused: u32,
+    pending_attrs: Vec<GUID>,
+    scope_queries: u32,
+    starts: u32,
+    updates: u32,
+    ends: u32,
+    active: i32,
+    log: Vec<String>,
+}
+
+impl StoreState {
+    fn note(&mut self, line: String) {
+        if self.log.len() < 2000 {
+            self.log.push(line);
+        }
+    }
+
+    fn text_string(&self) -> String {
+        String::from_utf16_lossy(&self.text)
+    }
+
+    fn len(&self) -> i32 {
+        self.text.len() as i32
+    }
+
+    fn can_read(&self) -> bool {
+        self.lock & TS_LF_READ.0 == TS_LF_READ.0
+    }
+
+    fn can_write(&self) -> bool {
+        self.lock & TS_LF_READWRITE.0 == TS_LF_READWRITE.0
+    }
+}
+
+fn lock_name(flags: u32) -> String {
+    let rw = if flags & TS_LF_READWRITE.0 == TS_LF_READWRITE.0 {
+        "readwrite"
+    } else if flags & TS_LF_READ.0 != 0 {
+        "read"
+    } else {
+        "none"
+    };
+    let sync = if flags & TS_LF_SYNC != 0 { "sync" } else { "async" };
+    format!("{rw}/{sync}")
+}
+
+#[implement(ITextStoreACP, ITfContextOwnerCompositionSink)]
+struct Store {
+    owner: u32,
+    st: Rc<RefCell<StoreState>>,
+}
+
+// SAFETY: `Store` and `Watch` are created on the test's STA thread and TSF calls them there. Every method that
+// touches the `Rc` state first checks the calling thread (`owner`) and returns RPC_E_WRONG_THREAD on any other, so the
+// `Rc` is never used off its thread. This is the product's `apartment_bound!` pattern (SEC-13).
+unsafe impl Send for Store {}
+// SAFETY: as above.
+unsafe impl Sync for Store {}
+// SAFETY: as above.
+unsafe impl Send for Watch {}
+// SAFETY: as above.
+unsafe impl Sync for Watch {}
+
+fn on_owner_thread(owner: u32) -> bool {
+    // SAFETY: a plain query.
+    unsafe { GetCurrentThreadId() == owner }
+}
+
+#[implement(ITfInputScope)]
+struct Scope {
+    values: Vec<i32>,
+}
+
+impl ITfInputScope_Impl for Scope_Impl {
+    fn GetInputScopes(&self, pprginputscopes: *mut *mut InputScope, pccount: *mut u32) -> windows::core::Result<()> {
+        if pprginputscopes.is_null() || pccount.is_null() {
+            return Err(E_INVALIDARG.into());
+        }
+        let n = self.values.len();
+        // SAFETY: the caller frees the array with CoTaskMemFree, as ITfInputScope requires.
+        let p = unsafe { CoTaskMemAlloc(n.max(1) * std::mem::size_of::<InputScope>()) } as *mut InputScope;
+        if p.is_null() {
+            return Err(E_FAIL.into());
+        }
+        for (i, v) in self.values.iter().enumerate() {
+            // SAFETY: `p` holds `n` entries.
+            unsafe { p.add(i).write(InputScope(*v)) };
+        }
+        // SAFETY: both out pointers were checked above.
+        unsafe {
+            *pprginputscopes = p;
+            *pccount = n as u32;
+        }
+        Ok(())
+    }
+
+    fn GetPhrase(&self, _pp: *mut *mut BSTR, _pc: *mut u32) -> windows::core::Result<()> {
+        Err(E_NOTIMPL.into())
+    }
+
+    fn GetRegularExpression(&self) -> windows::core::Result<BSTR> {
+        Err(E_NOTIMPL.into())
+    }
+
+    fn GetSRGS(&self) -> windows::core::Result<BSTR> {
+        Err(E_NOTIMPL.into())
+    }
+
+    fn GetXML(&self) -> windows::core::Result<BSTR> {
+        Err(E_NOTIMPL.into())
+    }
+}
+
+fn scope_variant(values: &[i32]) -> VARIANT {
+    if values.is_empty() {
+        return VARIANT::default();
+    }
+    let unk: IUnknown = Scope {
+        values: values.to_vec(),
+    }
+    .into();
+    VARIANT {
+        Anonymous: VARIANT_0 {
+            Anonymous: std::mem::ManuallyDrop::new(VARIANT_0_0 {
+                vt: VT_UNKNOWN,
+                wReserved1: 0,
+                wReserved2: 0,
+                wReserved3: 0,
+                Anonymous: VARIANT_0_0_0 {
+                    punkVal: std::mem::ManuallyDrop::new(Some(unk)),
+                },
+            }),
+        },
+    }
+}
+
+impl Store_Impl {
+    fn state(&self) -> windows::core::Result<std::cell::RefMut<'_, StoreState>> {
+        if !on_owner_thread(self.owner) {
+            return Err(RPC_E_WRONG_THREAD.into());
+        }
+        self.st.try_borrow_mut().map_err(|_| E_UNEXPECTED.into())
+    }
+
+    fn grant(&self, flags: u32) -> HRESULT {
+        let sink = match self.state() {
+            Ok(mut s) => {
+                s.lock = flags;
+                s.sink.clone()
+            }
+            Err(e) => return e.code(),
+        };
+        let hr = match sink {
+            // SAFETY: TSF's sink, advised through AdviseSink; the store is not borrowed during the call.
+            Some(k) => unsafe { k.OnLockGranted(TEXT_STORE_LOCK_FLAGS(flags)) }.map_or_else(|e| e.code(), |()| S_OK),
+            None => E_UNEXPECTED,
+        };
+        if let Ok(mut s) = self.state() {
+            s.lock = 0;
+        }
+        hr
+    }
+}
+
+impl ITextStoreACP_Impl for Store_Impl {
+    fn AdviseSink(&self, riid: *const GUID, punk: Ref<IUnknown>, _dwmask: u32) -> windows::core::Result<()> {
+        // SAFETY: TSF passes a valid IID pointer.
+        if unsafe { riid.as_ref() } != Some(&ITextStoreACPSink::IID) {
+            return Err(E_INVALIDARG.into());
+        }
+        let sink: ITextStoreACPSink = punk.ok()?.cast()?;
+        let mut s = self.state()?;
+        s.sink = Some(sink);
+        s.note("store: TSF advised ITextStoreACPSink".to_string());
+        Ok(())
+    }
+
+    fn UnadviseSink(&self, _punk: Ref<IUnknown>) -> windows::core::Result<()> {
+        let mut s = self.state()?;
+        s.sink = None;
+        Ok(())
+    }
+
+    fn RequestLock(&self, dwlockflags: u32) -> windows::core::Result<HRESULT> {
+        let rw = dwlockflags & TS_LF_READWRITE.0;
+        let sync = dwlockflags & TS_LF_SYNC != 0;
+        {
+            let mut s = self.state()?;
+            if s.refuse_sync_reads && sync && rw == TS_LF_READ.0 {
+                s.refused += 1;
+                s.note(format!(
+                    "lock {}: REFUSED by the store (TS_E_SYNCHRONOUS)",
+                    lock_name(dwlockflags)
+                ));
+                return Ok(TS_E_SYNCHRONOUS);
+            }
+            if s.lock != 0 {
+                if sync {
+                    s.note(format!(
+                        "lock {}: refused, store already locked",
+                        lock_name(dwlockflags)
+                    ));
+                    return Ok(TS_E_SYNCHRONOUS);
+                }
+                s.queued = Some(s.queued.unwrap_or(0) | rw);
+                s.note(format!("lock {}: queued (store locked)", lock_name(dwlockflags)));
+                return Ok(TS_S_ASYNC);
+            }
+        }
+        let hr = self.grant(rw);
+        if let Ok(mut s) = self.state() {
+            s.note(format!(
+                "lock {}: granted, OnLockGranted -> {}",
+                lock_name(dwlockflags),
+                hr_text(hr)
+            ));
+        }
+        loop {
+            let next = match self.state() {
+                Ok(mut s) => s.queued.take(),
+                Err(_) => None,
+            };
+            let Some(q) = next else {
+                break;
+            };
+            let qhr = self.grant(q);
+            if let Ok(mut s) = self.state() {
+                s.note(format!(
+                    "lock {} (queued): granted, OnLockGranted -> {}",
+                    lock_name(q),
+                    hr_text(qhr)
+                ));
+            }
+        }
+        Ok(hr)
+    }
+
+    fn GetStatus(&self) -> windows::core::Result<TS_STATUS> {
+        Ok(TS_STATUS {
+            dwDynamicFlags: 0,
+            dwStaticFlags: TS_SS_NOHIDDENTEXT,
+        })
+    }
+
+    fn QueryInsert(
+        &self,
+        acpteststart: i32,
+        acptestend: i32,
+        _cch: u32,
+        pacpresultstart: *mut i32,
+        pacpresultend: *mut i32,
+    ) -> windows::core::Result<()> {
+        let s = self.state()?;
+        if acpteststart < 0 || acpteststart > acptestend || acptestend > s.len() {
+            return Err(E_INVALIDARG.into());
+        }
+        // SAFETY: TSF passes valid out pointers (checked for null).
+        unsafe {
+            if !pacpresultstart.is_null() {
+                *pacpresultstart = acpteststart;
+            }
+            if !pacpresultend.is_null() {
+                *pacpresultend = acptestend;
+            }
+        }
+        Ok(())
+    }
+
+    fn GetSelection(
+        &self,
+        ulindex: u32,
+        ulcount: u32,
+        pselection: *mut TS_SELECTION_ACP,
+        pcfetched: *mut u32,
+    ) -> windows::core::Result<()> {
+        let s = self.state()?;
+        if !s.can_read() {
+            return Err(TS_E_NOLOCK.into());
+        }
+        if ulindex != 0 && ulindex != TS_DEFAULT_SELECTION {
+            return Err(E_INVALIDARG.into());
+        }
+        let mut fetched = 0u32;
+        if ulcount > 0 && !pselection.is_null() {
+            // SAFETY: the caller's buffer holds at least `ulcount` (>= 1) entries.
+            unsafe {
+                pselection.write(TS_SELECTION_ACP {
+                    acpStart: s.sel.0,
+                    acpEnd: s.sel.1,
+                    style: TS_SELECTIONSTYLE {
+                        ase: TS_AE_END,
+                        fInterimChar: BOOL(0),
+                    },
+                })
+            };
+            fetched = 1;
+        }
+        if !pcfetched.is_null() {
+            // SAFETY: checked for null.
+            unsafe { *pcfetched = fetched };
+        }
+        Ok(())
+    }
+
+    fn SetSelection(&self, ulcount: u32, pselection: *const TS_SELECTION_ACP) -> windows::core::Result<()> {
+        let mut s = self.state()?;
+        if !s.can_write() {
+            return Err(TS_E_NOLOCK.into());
+        }
+        if ulcount == 0 || pselection.is_null() {
+            return Err(E_INVALIDARG.into());
+        }
+        // SAFETY: at least one entry, checked above.
+        let sel = unsafe { *pselection };
+        if sel.acpStart < 0 || sel.acpStart > sel.acpEnd || sel.acpEnd > s.len() {
+            return Err(TS_E_INVALIDPOS.into());
+        }
+        s.sel = (sel.acpStart, sel.acpEnd);
+        Ok(())
+    }
+
+    fn GetText(
+        &self,
+        acpstart: i32,
+        acpend: i32,
+        pchplain: PWSTR,
+        cchplainreq: u32,
+        pcchplainret: *mut u32,
+        prgruninfo: *mut TS_RUNINFO,
+        cruninforeq: u32,
+        pcruninforet: *mut u32,
+        pacpnext: *mut i32,
+    ) -> windows::core::Result<()> {
+        let s = self.state()?;
+        if !s.can_read() {
+            return Err(TS_E_NOLOCK.into());
+        }
+        let len = s.len();
+        let end = if acpend < 0 { len } else { acpend.min(len) };
+        if acpstart < 0 || acpstart > end {
+            return Err(TS_E_INVALIDPOS.into());
+        }
+        let avail = (end - acpstart) as u32;
+        let n = if pchplain.is_null() { 0 } else { avail.min(cchplainreq) };
+        // SAFETY: the caller's buffers hold `cchplainreq` chars and `cruninforeq` runs; out pointers are checked.
+        unsafe {
+            for i in 0..n {
+                *pchplain.0.add(i as usize) = s.text[(acpstart as u32 + i) as usize];
+            }
+            if !pcchplainret.is_null() {
+                *pcchplainret = n;
+            }
+            let runs = if cruninforeq > 0 && !prgruninfo.is_null() && n > 0 {
+                *prgruninfo = TS_RUNINFO {
+                    uCount: n,
+                    r#type: TS_RT_PLAIN,
+                };
+                1
+            } else {
+                0
+            };
+            if !pcruninforet.is_null() {
+                *pcruninforet = runs;
+            }
+            if !pacpnext.is_null() {
+                *pacpnext = acpstart + n as i32;
+            }
+        }
+        Ok(())
+    }
+
+    fn SetText(
+        &self,
+        _dwflags: u32,
+        acpstart: i32,
+        acpend: i32,
+        pchtext: &PCWSTR,
+        cch: u32,
+    ) -> windows::core::Result<TS_TEXTCHANGE> {
+        let mut s = self.state()?;
+        if !s.can_write() {
+            return Err(TS_E_NOLOCK.into());
+        }
+        let len = s.len();
+        let end = if acpend < 0 { len } else { acpend };
+        if acpstart < 0 || acpstart > end || end > len {
+            return Err(TS_E_INVALIDPOS.into());
+        }
+        let new: Vec<u16> = if cch == 0 || pchtext.is_null() {
+            Vec::new()
+        } else {
+            // SAFETY: TSF passes `cch` characters.
+            unsafe { std::slice::from_raw_parts(pchtext.0, cch as usize) }.to_vec()
+        };
+        let new_end = acpstart + new.len() as i32;
+        let shown = String::from_utf16_lossy(&new);
+        s.text.splice(acpstart as usize..end as usize, new);
+        s.sel = (new_end, new_end);
+        let after = s.text_string();
+        s.note(format!("SetText [{acpstart},{end}) <- {shown:?}; text now {after:?}"));
+        Ok(TS_TEXTCHANGE {
+            acpStart: acpstart,
+            acpOldEnd: end,
+            acpNewEnd: new_end,
+        })
+    }
+
+    fn GetFormattedText(&self, _a: i32, _b: i32) -> windows::core::Result<IDataObject> {
+        Err(E_NOTIMPL.into())
+    }
+
+    fn GetEmbedded(&self, _p: i32, _g: *const GUID, _r: *const GUID) -> windows::core::Result<IUnknown> {
+        Err(E_NOTIMPL.into())
+    }
+
+    fn QueryInsertEmbedded(&self, _g: *const GUID, _f: *const FORMATETC) -> windows::core::Result<BOOL> {
+        Ok(BOOL(0))
+    }
+
+    fn InsertEmbedded(&self, _f: u32, _a: i32, _b: i32, _d: Ref<IDataObject>) -> windows::core::Result<TS_TEXTCHANGE> {
+        Err(E_NOTIMPL.into())
+    }
+
+    fn InsertTextAtSelection(
+        &self,
+        dwflags: u32,
+        pchtext: &PCWSTR,
+        cch: u32,
+        pacpstart: *mut i32,
+        pacpend: *mut i32,
+        pchange: *mut TS_TEXTCHANGE,
+    ) -> windows::core::Result<()> {
+        let mut s = self.state()?;
+        let (a, b) = s.sel;
+        if dwflags & TS_IAS_QUERYONLY != 0 {
+            // SAFETY: out pointers are checked for null.
+            unsafe {
+                if !pacpstart.is_null() {
+                    *pacpstart = a;
+                }
+                if !pacpend.is_null() {
+                    *pacpend = b;
+                }
+            }
+            return Ok(());
+        }
+        if !s.can_write() {
+            return Err(TS_E_NOLOCK.into());
+        }
+        let new: Vec<u16> = if cch == 0 || pchtext.is_null() {
+            Vec::new()
+        } else {
+            // SAFETY: TSF passes `cch` characters.
+            unsafe { std::slice::from_raw_parts(pchtext.0, cch as usize) }.to_vec()
+        };
+        let new_end = a + new.len() as i32;
+        let shown = String::from_utf16_lossy(&new);
+        s.text.splice(a as usize..b as usize, new);
+        s.sel = (new_end, new_end);
+        let after = s.text_string();
+        s.note(format!(
+            "InsertTextAtSelection [{a},{b}) <- {shown:?}; text now {after:?}"
+        ));
+        // SAFETY: out pointers are checked for null.
+        unsafe {
+            if !pacpstart.is_null() {
+                *pacpstart = a;
+            }
+            if !pacpend.is_null() {
+                *pacpend = new_end;
+            }
+            if !pchange.is_null() {
+                *pchange = TS_TEXTCHANGE {
+                    acpStart: a,
+                    acpOldEnd: b,
+                    acpNewEnd: new_end,
+                };
+            }
+        }
+        Ok(())
+    }
+
+    fn InsertEmbeddedAtSelection(
+        &self,
+        _f: u32,
+        _d: Ref<IDataObject>,
+        _a: *mut i32,
+        _b: *mut i32,
+        _c: *mut TS_TEXTCHANGE,
+    ) -> windows::core::Result<()> {
+        Err(E_NOTIMPL.into())
+    }
+
+    fn RequestSupportedAttrs(
+        &self,
+        _dwflags: u32,
+        cfilterattrs: u32,
+        pafilterattrs: *const GUID,
+    ) -> windows::core::Result<()> {
+        self.request_attrs("RequestSupportedAttrs", cfilterattrs, pafilterattrs)
+    }
+
+    fn RequestAttrsAtPosition(
+        &self,
+        _acppos: i32,
+        cfilterattrs: u32,
+        pafilterattrs: *const GUID,
+        _dwflags: u32,
+    ) -> windows::core::Result<()> {
+        self.request_attrs("RequestAttrsAtPosition", cfilterattrs, pafilterattrs)
+    }
+
+    fn RequestAttrsTransitioningAtPosition(
+        &self,
+        _acppos: i32,
+        _c: u32,
+        _p: *const GUID,
+        _f: u32,
+    ) -> windows::core::Result<()> {
+        self.state()?.pending_attrs.clear();
+        Ok(())
+    }
+
+    fn FindNextAttrTransition(
+        &self,
+        _acpstart: i32,
+        acphalt: i32,
+        _c: u32,
+        _p: *const GUID,
+        _f: u32,
+        pacpnext: *mut i32,
+        pffound: *mut BOOL,
+        plfoundoffset: *mut i32,
+    ) -> windows::core::Result<()> {
+        // SAFETY: out pointers are checked for null.
+        unsafe {
+            if !pacpnext.is_null() {
+                *pacpnext = acphalt;
+            }
+            if !pffound.is_null() {
+                *pffound = BOOL(0);
+            }
+            if !plfoundoffset.is_null() {
+                *plfoundoffset = 0;
+            }
+        }
+        Ok(())
+    }
+
+    fn RetrieveRequestedAttrs(
+        &self,
+        ulcount: u32,
+        paattrvals: *mut TS_ATTRVAL,
+        pcfetched: *mut u32,
+    ) -> windows::core::Result<()> {
+        let (pending, scope) = {
+            let mut s = self.state()?;
+            (std::mem::take(&mut s.pending_attrs), s.scope.clone())
+        };
+        let mut n = 0u32;
+        if !paattrvals.is_null() {
+            for id in pending.into_iter().take(ulcount as usize) {
+                let value = if id == GUID_PROP_INPUTSCOPE {
+                    scope_variant(&scope)
+                } else {
+                    VARIANT::default()
+                };
+                // SAFETY: the caller's buffer holds `ulcount` entries; `write` does not drop the old contents.
+                unsafe {
+                    paattrvals.add(n as usize).write(TS_ATTRVAL {
+                        idAttr: id,
+                        dwOverlapId: 0,
+                        varValue: value,
+                    })
+                };
+                n += 1;
+            }
+        }
+        if !pcfetched.is_null() {
+            // SAFETY: checked for null.
+            unsafe { *pcfetched = n };
+        }
+        if let Ok(mut s) = self.state() {
+            s.note(format!("RetrieveRequestedAttrs: {n} value(s), input scope {scope:?}"));
+        }
+        Ok(())
+    }
+
+    fn GetEndACP(&self) -> windows::core::Result<i32> {
+        let s = self.state()?;
+        if !s.can_read() {
+            return Err(TS_E_NOLOCK.into());
+        }
+        Ok(s.len())
+    }
+
+    fn GetActiveView(&self) -> windows::core::Result<u32> {
+        Ok(1)
+    }
+
+    fn GetACPFromPoint(&self, _v: u32, _p: *const POINT, _f: u32) -> windows::core::Result<i32> {
+        Err(E_NOTIMPL.into())
+    }
+
+    fn GetTextExt(
+        &self,
+        _vcview: u32,
+        acpstart: i32,
+        _acpend: i32,
+        prc: *mut RECT,
+        pfclipped: *mut BOOL,
+    ) -> windows::core::Result<()> {
+        // SAFETY: out pointers are checked for null.
+        unsafe {
+            if !prc.is_null() {
+                *prc = RECT {
+                    left: 200 + 10 * acpstart,
+                    top: 200,
+                    right: 210 + 10 * acpstart,
+                    bottom: 220,
+                };
+            }
+            if !pfclipped.is_null() {
+                *pfclipped = BOOL(0);
+            }
+        }
+        Ok(())
+    }
+
+    fn GetScreenExt(&self, _vcview: u32) -> windows::core::Result<RECT> {
+        Ok(RECT {
+            left: 100,
+            top: 100,
+            right: 900,
+            bottom: 700,
+        })
+    }
+
+    fn GetWnd(&self, _vcview: u32) -> windows::core::Result<HWND> {
+        Ok(HWND::default())
+    }
+}
+
+impl Store_Impl {
+    fn request_attrs(&self, what: &str, count: u32, attrs: *const GUID) -> windows::core::Result<()> {
+        let mut s = self.state()?;
+        s.pending_attrs.clear();
+        if !attrs.is_null() {
+            // SAFETY: TSF passes `count` GUIDs.
+            let list = unsafe { std::slice::from_raw_parts(attrs, count as usize) };
+            if list.contains(&GUID_PROP_INPUTSCOPE) {
+                s.pending_attrs.push(GUID_PROP_INPUTSCOPE);
+                s.scope_queries += 1;
+                s.note(format!(
+                    "{what}: asks for GUID_PROP_INPUTSCOPE ({count} attribute(s) in the filter)"
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+impl ITfContextOwnerCompositionSink_Impl for Store_Impl {
+    fn OnStartComposition(&self, _pcomposition: Ref<ITfCompositionView>) -> windows::core::Result<BOOL> {
+        let mut s = self.state()?;
+        s.starts += 1;
+        s.active += 1;
+        let n = s.starts;
+        s.note(format!("composition START #{n} (accepted)"));
+        Ok(BOOL(1))
+    }
+
+    fn OnUpdateComposition(
+        &self,
+        _pcomposition: Ref<ITfCompositionView>,
+        _prangenew: Ref<ITfRange>,
+    ) -> windows::core::Result<()> {
+        let mut s = self.state()?;
+        s.updates += 1;
+        Ok(())
+    }
+
+    fn OnEndComposition(&self, _pcomposition: Ref<ITfCompositionView>) -> windows::core::Result<()> {
+        let mut s = self.state()?;
+        s.ends += 1;
+        s.active -= 1;
+        let n = s.ends;
+        s.note(format!("composition END #{n}"));
+        Ok(())
+    }
+}
+
+// ----------------------------------------------------------------------------- the harness's own edit sink
+
+#[derive(Default)]
+struct WatchState {
+    end_edits: u32,
+    tip_writes: u32,
+    log: Vec<String>,
+}
+
+#[implement(ITfTextEditSink)]
+struct Watch {
+    owner: u32,
+    st: Rc<RefCell<WatchState>>,
+    tip_tid: u32,
+}
+
+impl ITfTextEditSink_Impl for Watch_Impl {
+    fn OnEndEdit(&self, pic: Ref<ITfContext>, _ec: u32, peditrecord: Ref<ITfEditRecord>) -> windows::core::Result<()> {
+        if !on_owner_thread(self.owner) {
+            return Err(RPC_E_WRONG_THREAD.into());
+        }
+        // SAFETY: plain queries on the context and edit record TSF passes in.
+        let in_tip = pic
+            .ok()
+            .ok()
+            .map(|c| unsafe { c.InWriteSession(self.tip_tid) }.map(|b| b.as_bool()));
+        // SAFETY: as above.
+        let sel = peditrecord
+            .ok()
+            .ok()
+            .map(|r| unsafe { r.GetSelectionStatus() }.map(|b| b.as_bool()));
+        if let Ok(mut s) = self.st.try_borrow_mut() {
+            s.end_edits += 1;
+            if matches!(in_tip, Some(Ok(true))) {
+                s.tip_writes += 1;
+            }
+            let n = s.end_edits;
+            s.log.push(format!(
+                "OnEndEdit #{n}: InWriteSession(TIP tid) = {in_tip:?}, selection changed = {sel:?}"
+            ));
+        }
+        Ok(())
+    }
+}
+
+// ----------------------------------------------------------------------------- one TSF host with the TIP active
+
+/// How the "application" sends a key (fix note §1 item 3).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Route {
+    /// `TestKeyDown`, then `KeyDown` (and `TestKeyUp`, then `KeyUp`), always both.
+    TestThenDown,
+    /// `KeyDown` and `KeyUp` only, as hosts of type (a) do.
+    DownOnly,
+}
+
+struct Press {
+    test: Option<Result<bool, HRESULT>>,
+    down: Result<bool, HRESULT>,
+}
+
+impl Press {
+    fn test_eaten(&self) -> bool {
+        matches!(self.test, Some(Ok(true)))
+    }
+
+    fn down_eaten(&self) -> bool {
+        matches!(self.down, Ok(true))
+    }
+}
+
+fn show_result(r: &Result<bool, HRESULT>) -> String {
+    match r {
+        Ok(b) => format!("S_OK eaten={}", if *b { "TRUE" } else { "FALSE" }),
+        Err(hr) => format!("FAILED {}", hr_text(*hr)),
+    }
+}
+
+struct Options {
+    text: &'static str,
+    scope: Vec<i32>,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Options {
+            text: "",
+            scope: vec![IS_DEFAULT.0],
+        }
+    }
+}
+
+struct Host {
+    clause: &'static str,
+    tm: ITfThreadMgr,
+    tip: ITfTextInputProcessorEx,
+    keys: ITfKeystrokeMgr,
+    dim: ITfDocumentMgr,
+    ctx: ITfContext,
+    st: Rc<RefCell<StoreState>>,
+    _store: ITextStoreACP,
+    watch: Rc<RefCell<WatchState>>,
+    watch_cookie: Option<(ITfSource, u32)>,
+    setup: Vec<String>,
+    steps: Vec<String>,
+    log_mark: usize,
+    watch_mark: usize,
+    has_data: bool,
+}
+
+fn inconclusive_msg(clause: &str, why: &str) -> String {
+    format!(
+        "{clause}: INCONCLUSIVE (harness, not a product result): {why}. The in-process TSF host could not show the \
+         behaviour, so this run says nothing about the TIP; return to fix note 0006 D-2 (§6 feasibility)."
+    )
+}
+
+impl Host {
+    fn new(clause: &'static str, opts: Options) -> Host {
+        match Host::try_new(clause, opts) {
+            Ok(h) => h,
+            Err((why, setup)) => panic!(
+                "{}\nsetup:\n  {}",
+                inconclusive_msg(clause, &format!("setup failed: {why}")),
+                setup.join("\n  ")
+            ),
+        }
+    }
+
+    fn try_new(clause: &'static str, opts: Options) -> Result<Host, (String, Vec<String>)> {
+        let mut setup: Vec<String> = Vec::new();
+        macro_rules! step {
+            ($what:expr, $e:expr) => {
+                match $e {
+                    Ok(v) => {
+                        setup.push(format!("{}: ok", $what));
+                        v
+                    }
+                    Err(e) => {
+                        let why = format!("{}: {}", $what, e);
+                        setup.push(why.clone());
+                        return Err((why, setup));
+                    }
+                }
+            };
+        }
+        let iso = step!("isolate rpy_tip.dll", isolated());
+        setup.push(format!(
+            "DLL copy {} (root {}); data: {}",
+            iso.dll.display(),
+            iso.root.display(),
+            iso.data_note
+        ));
+        setup.push(format!("thread {}", unsafe { GetCurrentThreadId() }));
+
+        // SAFETY: creates TSF's thread manager for this STA thread.
+        let tm: ITfThreadMgr = step!("CoCreateInstance(CLSID_TF_ThreadMgr)", unsafe {
+            CoCreateInstance(&CLSID_TF_ThreadMgr, None, CLSCTX_INPROC_SERVER)
+        });
+        let tmx: ITfThreadMgrEx = step!("ITfThreadMgr -> ITfThreadMgrEx", tm.cast());
+        let mut app_tid = 0u32;
+        let flags = TF_TMAE_NOACTIVATETIP | TF_TMAE_SECUREMODE;
+        // SAFETY: the out pointer is valid; deactivated in Drop.
+        step!("ITfThreadMgrEx::ActivateEx(NOACTIVATETIP | SECUREMODE)", unsafe {
+            tmx.ActivateEx(&mut app_tid, flags)
+        });
+        // SAFETY: a plain query.
+        let active = unsafe { tmx.GetActiveFlags() };
+        setup.push(format!("app client id {app_tid}; GetActiveFlags = {active:?}"));
+        let client: ITfClientId = step!("ITfThreadMgr -> ITfClientId", tm.cast());
+        // SAFETY: the GUID is a static.
+        let clsid_tid = unsafe { client.GetClientId(&CLSID_TEXT_SERVICE) };
+        setup.push(format!("ITfClientId::GetClientId(CLSID_TEXT_SERVICE) = {clsid_tid:?}"));
+
+        // The text service, activated with the client id TSF gives its CLSID; with the app's id if that fails.
+        let mut tip = step!("create the text service", new_text_service(iso));
+        let mut tip_tid = 0u32;
+        let mut activated = false;
+        if let Ok(t) = clsid_tid {
+            // SAFETY: the thread manager and the client id are valid for the call.
+            match unsafe { tip.ActivateEx(&tm, t, 0) } {
+                Ok(()) => {
+                    tip_tid = t;
+                    activated = true;
+                    setup.push(format!("TIP ActivateEx(tid {t} from GetClientId): ok"));
+                }
+                Err(e) => setup.push(format!("TIP ActivateEx(tid {t} from GetClientId): {e}")),
+            }
+        }
+        if !activated {
+            tip = step!("create a second text service", new_text_service(iso));
+            // SAFETY: as above.
+            step!(format!("TIP ActivateEx(app tid {app_tid})"), unsafe {
+                tip.ActivateEx(&tm, app_tid, 0)
+            });
+            tip_tid = app_tid;
+        }
+        let keys: ITfKeystrokeMgr = step!("ITfThreadMgr -> ITfKeystrokeMgr", tm.cast());
+        // SAFETY: a plain query.
+        let fg = unsafe { keys.GetForeground() };
+        setup.push(format!(
+            "ITfKeystrokeMgr::GetForeground = {fg:?} (CLSID_TEXT_SERVICE is {CLSID_TEXT_SERVICE:?})"
+        ));
+        let prekey = TF_PRESERVEDKEY {
+            uVKey: u32::from(VK_F),
+            uModifiers: TF_MOD_CONTROL | TF_MOD_SHIFT,
+        };
+        // SAFETY: valid pointers for the call.
+        let preserved = unsafe { keys.IsPreservedKey(&GUID_PRESERVED_KEY_SCRIPT, &prekey) };
+        setup.push(format!(
+            "IsPreservedKey(GUID_PRESERVED_KEY_SCRIPT, Ctrl+Shift+F) = {preserved:?}"
+        ));
+
+        let st = Rc::new(RefCell::new(StoreState {
+            text: opts.text.encode_utf16().collect(),
+            sel: (opts.text.len() as i32, opts.text.len() as i32),
+            scope: opts.scope,
+            ..Default::default()
+        }));
+        // SAFETY: a plain query.
+        let owner = unsafe { GetCurrentThreadId() };
+        let store: ITextStoreACP = Store { owner, st: st.clone() }.into();
+        let unk: IUnknown = step!("store -> IUnknown", store.cast());
+        // SAFETY: creates a document manager on the active thread manager.
+        let dim: ITfDocumentMgr = step!("ITfThreadMgr::CreateDocumentMgr", unsafe { tm.CreateDocumentMgr() });
+        let mut ctx: Option<ITfContext> = None;
+        let mut ec = 0u32;
+        // SAFETY: valid out pointers; the store lives as long as the host.
+        step!("ITfDocumentMgr::CreateContext(store)", unsafe {
+            dim.CreateContext(app_tid, 0, &unk, &mut ctx, &mut ec)
+        });
+        let Some(ctx) = ctx else {
+            let why = "CreateContext returned no context".to_string();
+            setup.push(why.clone());
+            return Err((why, setup));
+        };
+        let watch = Rc::new(RefCell::new(WatchState::default()));
+        let watch_sink: ITfTextEditSink = Watch {
+            owner,
+            st: watch.clone(),
+            tip_tid,
+        }
+        .into();
+        let watch_cookie = match ctx.cast::<ITfSource>() {
+            // SAFETY: advises the harness's edit sink on the context; undone in Drop.
+            Ok(src) => match unsafe { src.AdviseSink(&ITfTextEditSink::IID, &watch_sink) } {
+                Ok(c) => {
+                    setup.push("harness ITfTextEditSink advised".to_string());
+                    Some((src, c))
+                }
+                Err(e) => {
+                    setup.push(format!("harness ITfTextEditSink not advised: {e}"));
+                    None
+                }
+            },
+            Err(e) => {
+                setup.push(format!("context -> ITfSource: {e}"));
+                None
+            }
+        };
+        // SAFETY: pushes the context and focuses its document manager; undone in Drop.
+        step!("ITfDocumentMgr::Push", unsafe { dim.Push(&ctx) });
+        // SAFETY: as above.
+        step!("ITfThreadMgr::SetFocus", unsafe { tm.SetFocus(&dim) });
+        pump();
+        if st.borrow().sink.is_none() {
+            let why = "TSF never advised ITextStoreACPSink on the store".to_string();
+            setup.push(why.clone());
+            return Err((why, setup));
+        }
+        Ok(Host {
+            clause,
+            tm,
+            tip,
+            keys,
+            dim,
+            ctx,
+            st,
+            _store: store,
+            watch,
+            watch_cookie,
+            setup,
+            steps: Vec::new(),
+            log_mark: 0,
+            watch_mark: 0,
+            has_data: iso.has_data,
+        })
+    }
+
+    // ------------------------------------------------------------------------- observations
+
+    fn text(&self) -> String {
+        self.st.borrow().text_string()
+    }
+
+    fn starts(&self) -> u32 {
+        self.st.borrow().starts
+    }
+
+    fn active(&self) -> i32 {
+        self.st.borrow().active
+    }
+
+    fn scope_queries(&self) -> u32 {
+        self.st.borrow().scope_queries
+    }
+
+    fn state_line(&self) -> String {
+        let s = self.st.borrow();
+        let w = self.watch.borrow();
+        format!(
+            "text={:?} sel=({},{}) compositions start/update/end/active={}/{}/{}/{} scope={:?} scope queries={} \
+             OnEndEdit seen={} (TIP's own per InWriteSession={}) candidate window visible={}",
+            s.text_string(),
+            s.sel.0,
+            s.sel.1,
+            s.starts,
+            s.updates,
+            s.ends,
+            s.active,
+            s.scope,
+            s.scope_queries,
+            w.end_edits,
+            w.tip_writes,
+            window_visible()
+        )
+    }
+
+    /// Records one step: what was done, and what the store and TSF reported since the previous step.
+    fn record(&mut self, what: String) {
+        let mut line = format!("[{}] {what}\n      {}", self.steps.len() + 1, self.state_line());
+        {
+            let s = self.st.borrow();
+            for l in &s.log[self.log_mark.min(s.log.len())..] {
+                let _ = write!(line, "\n      store: {l}");
+            }
+            self.log_mark = s.log.len();
+        }
+        {
+            let w = self.watch.borrow();
+            for l in &w.log[self.watch_mark.min(w.log.len())..] {
+                let _ = write!(line, "\n      tsf: {l}");
+            }
+            self.watch_mark = w.log.len();
+        }
+        self.steps.push(line);
+    }
+
+    fn report(&self) -> String {
+        format!(
+            "setup:\n  {}\nsteps:\n  {}\nfinal: {}",
+            self.setup.join("\n  "),
+            self.steps.join("\n  "),
+            self.state_line()
+        )
+    }
+
+    fn inconclusive(&self, why: &str) -> ! {
+        panic!("{}\n{}", inconclusive_msg(self.clause, why), self.report())
+    }
+
+    fn verdict(&self, failures: &[String]) {
+        assert!(
+            failures.is_empty(),
+            "{} FAILED:\n- {}\n{}",
+            self.clause,
+            failures.join("\n- "),
+            self.report()
+        );
+    }
+
+    /// Prints the log of a passing test too, so one CI run shows every test's trace (`--nocapture`).
+    fn trace(&self) {
+        eprintln!("---- {} trace\n{}", self.clause, self.report());
+    }
+
+    // ------------------------------------------------------------------------- actions
+
+    fn press(&mut self, vk: u16, route: Route) -> Press {
+        let scan = scan_of(vk) as isize;
+        let down_l = LPARAM(1 | (scan << 16));
+        let up_l = LPARAM(1 | (scan << 16) | (1 << 30) | (1 << 31));
+        let w = WPARAM(usize::from(vk));
+        let test = (route == Route::TestThenDown).then(|| {
+            // SAFETY: plain keystroke calls on the active thread manager.
+            let r = unsafe { self.keys.TestKeyDown(w, down_l) }
+                .map(|b| b.as_bool())
+                .map_err(|e| e.code());
+            pump();
+            r
+        });
+        // SAFETY: as above.
+        let down = unsafe { self.keys.KeyDown(w, down_l) }
+            .map(|b| b.as_bool())
+            .map_err(|e| e.code());
+        pump();
+        // SAFETY: as above. Key-ups are never eaten (C-59); their results are only logged.
+        let test_up = (route == Route::TestThenDown).then(|| {
+            unsafe { self.keys.TestKeyUp(w, up_l) }
+                .map(|b| b.as_bool())
+                .map_err(|e| e.code())
+        });
+        // SAFETY: as above.
+        let up = unsafe { self.keys.KeyUp(w, up_l) }
+            .map(|b| b.as_bool())
+            .map_err(|e| e.code());
+        pump();
+        let mut what = format!("{} {route:?}:", key_name(vk));
+        if let Some(t) = &test {
+            let _ = write!(what, " TestKeyDown {};", show_result(t));
+        }
+        let _ = write!(what, " KeyDown {};", show_result(&down));
+        if let Some(t) = &test_up {
+            let _ = write!(what, " TestKeyUp {};", show_result(t));
+        }
+        let _ = write!(what, " KeyUp {}", show_result(&up));
+        self.record(what);
+        Press { test, down }
+    }
+
+    /// Types `s` with both calls per key; true when every TestKeyDown and KeyDown was eaten.
+    fn type_str(&mut self, s: &str) -> bool {
+        let mut all = true;
+        for c in s.chars() {
+            let p = self.press(vk_of(c), Route::TestThenDown);
+            all &= p.test_eaten() && p.down_eaten();
+        }
+        all
+    }
+
+    fn test_only(&mut self, vk: u16) -> Result<bool, HRESULT> {
+        let scan = scan_of(vk) as isize;
+        // SAFETY: a plain keystroke call on the active thread manager.
+        let r = unsafe { self.keys.TestKeyDown(WPARAM(usize::from(vk)), LPARAM(1 | (scan << 16))) }
+            .map(|b| b.as_bool())
+            .map_err(|e| e.code());
+        pump();
+        self.record(format!("{} TestKeyDown only: {}", key_name(vk), show_result(&r)));
+        r
+    }
+
+    fn ctrl_shift_f(&mut self) -> Result<bool, HRESULT> {
+        // SAFETY: the context and GUID are valid for the call.
+        let r = unsafe { self.keys.SimulatePreservedKey(&self.ctx, &GUID_PRESERVED_KEY_SCRIPT) }
+            .map(|b| b.as_bool())
+            .map_err(|e| e.code());
+        pump();
+        self.record(format!("Ctrl+Shift+F SimulatePreservedKey: {}", show_result(&r)));
+        r
+    }
+
+    fn set_scope(&mut self, scope: Vec<i32>) {
+        self.st.borrow_mut().scope = scope.clone();
+        self.record(format!("store: input scope is now {scope:?} (no focus change)"));
+    }
+
+    /// One `OnSelectionChange` from the application, outside any lock, after setting the caret to `pos`.
+    fn notify_selection(&mut self, pos: i32) -> String {
+        let sink = {
+            let mut s = self.st.borrow_mut();
+            s.sel = (pos, pos);
+            s.sink.clone()
+        };
+        let r = match sink {
+            // SAFETY: TSF's sink; called outside any lock, with no store borrow held.
+            Some(k) => unsafe { k.OnSelectionChange() }.map_err(|e| e.code()),
+            None => Err(E_UNEXPECTED),
+        };
+        pump();
+        format!("sel->({pos},{pos}) OnSelectionChange {:?}", r.map_err(hr_text))
+    }
+
+    /// A foreign change, as a host reports its own selection changes: first one `OnSelectionChange` with the caret
+    /// where it is (so a composition is not disturbed); if TSF reported nothing, the caret moves to the start and back
+    /// to the end, each with `OnSelectionChange`. Returns the number of `OnEndEdit` notifications TSF sent to the
+    /// harness's own sink meanwhile, or None when that sink is not advised.
+    fn foreign_selection_change(&mut self) -> Option<u32> {
+        let before = self.watch.borrow().end_edits;
+        let (end, caret) = {
+            let s = self.st.borrow();
+            (s.len(), s.sel.1)
+        };
+        let mut results = vec![self.notify_selection(caret)];
+        if self.watch.borrow().end_edits == before {
+            results.push(self.notify_selection(0));
+            results.push(self.notify_selection(end));
+        }
+        let seen = self.watch.borrow().end_edits - before;
+        self.record(format!(
+            "foreign selection change by the application: {}; OnEndEdit to the harness sink: {seen}",
+            results.join(", ")
+        ));
+        self.watch_cookie.is_some().then_some(seen)
+    }
+
+    /// The foreign change, and INCONCLUSIVE when TSF reported none of it (the harness cannot reproduce cases b–c).
+    fn foreign_change_or_inconclusive(&mut self) {
+        if self.foreign_selection_change() == Some(0) {
+            self.inconclusive(
+                "the application's OnSelectionChange produced no OnEndEdit at all, so the harness cannot make \
+                 TSF report a foreign change",
+            );
+        }
+    }
+
+    fn refuse_sync_reads(&mut self, on: bool) -> u32 {
+        let mut s = self.st.borrow_mut();
+        s.refuse_sync_reads = on;
+        let n = s.refused;
+        drop(s);
+        self.record(format!(
+            "store: synchronous read locks are {}",
+            if on { "REFUSED" } else { "granted" }
+        ));
+        n
+    }
+}
+
+impl Drop for Host {
+    fn drop(&mut self) {
+        if let Some((src, cookie)) = self.watch_cookie.take() {
+            // SAFETY: undoes the advise made in `try_new`.
+            let _ = unsafe { src.UnadviseSink(cookie) };
+        }
+        // SAFETY: undoes the activation, the push and the thread manager activation, in reverse order.
+        unsafe {
+            let _ = self.tip.Deactivate();
+            let _ = self.dim.Pop(TF_POPF_ALL);
+            let _ = self.tm.Deactivate();
+        }
+        pump();
+    }
+}
+
+/// Dispatches the messages queued for this thread (TSF and the candidate window post to it).
+fn pump() {
+    for _ in 0..2 {
+        let mut msg = MSG::default();
+        for _ in 0..1000 {
+            // SAFETY: `msg` is a valid out buffer; messages of this thread only.
+            if !unsafe { PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE) }.as_bool() {
+                break;
+            }
+            // SAFETY: dispatches the message just retrieved.
+            unsafe {
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+unsafe extern "system" fn collect(h: HWND, l: LPARAM) -> BOOL {
+    // SAFETY: `l` is the `Vec<HWND>` passed by `window_visible`, alive for the enumeration.
+    unsafe { (*(l.0 as *mut Vec<HWND>)).push(h) };
+    BOOL(1)
+}
+
+/// Whether a candidate window of the TIP is visible on this thread (C-62, INV-16: no window).
+fn window_visible() -> bool {
+    let mut all: Vec<HWND> = Vec::new();
+    // SAFETY: enumerates this thread's windows into `all`.
+    unsafe {
+        let _ = EnumThreadWindows(
+            GetCurrentThreadId(),
+            Some(collect),
+            LPARAM(&mut all as *mut Vec<HWND> as isize),
+        );
+    }
+    all.into_iter().any(|h| {
+        let mut buf = [0u16; 256];
+        // SAFETY: valid buffer; `h` was just enumerated.
+        let n = unsafe { GetClassNameW(h, &mut buf) };
+        String::from_utf16_lossy(&buf[..n.max(0) as usize]) == WINDOW_CLASS && unsafe { IsWindowVisible(h) }.as_bool()
+    })
+}
+
+/// The first key of a test must be eaten in an ordinary field; this is idle-path behaviour the defect does not
+/// touch. When it is not, keys are not routed to the TIP and nothing else in the test means anything.
+fn require_routed(h: &Host, p: &Press, what: &str) {
+    let eaten = match p.test {
+        Some(_) => p.test_eaten() && p.down_eaten(),
+        None => p.down_eaten(),
+    };
+    if !eaten {
+        h.inconclusive(&format!(
+            "{what} in an ordinary field was not eaten, so ITfKeystrokeMgr does not route keys to the directly \
+             activated TIP (fix note §6 feasibility risk i)"
+        ));
+    }
+}
+
+// ----------------------------------------------------------------------------- control (expected green today)
+
+/// Control for C-59 and C-61 (fix note §6): TestKeyDown then KeyDown for `n`, then for `i`, composes `ni` in one
+/// composition. Expected to pass before the fix: it shows that keys reach the TIP and that compositions are seen, so
+/// the red results of the other tests are about the TIP.
+#[test]
+#[ignore = "CI (windows-2025, seam step): needs an interactive desktop with TSF; run with --ignored"]
+fn c59_c61_control_test_then_keydown_composes_ni() {
+    on_sta(|| {
+        let mut h = Host::new("C-59/C-61 control", Options::default());
+        let n = h.press(VK_N, Route::TestThenDown);
+        require_routed(&h, &n, "TestKeyDown+KeyDown 'n'");
+        let i = h.press(VK_I, Route::TestThenDown);
+        let mut failures = Vec::new();
+        if !i.test_eaten() {
+            failures.push("C-59: TestKeyDown('i') while composing `n` returns TRUE (would_handle)".to_string());
+        }
+        if !i.down_eaten() {
+            failures.push("C-59: KeyDown('i') right after TestKeyDown('i') is eaten".to_string());
+        }
+        if h.text() != "ni" {
+            failures.push(format!(
+                "C-61: the document shows the inline text \"ni\", got {:?}",
+                h.text()
+            ));
+        }
+        if h.starts() != 1 || h.active() != 1 {
+            failures.push(format!(
+                "C-61: one TSF composition, started once and still alive; got {} start(s), {} active",
+                h.starts(),
+                h.active()
+            ));
+        }
+        if !failures.is_empty() {
+            failures.push(
+                "CONTROL FAILED: the harness or TSF behaves unlike fix note 0006 assumes, so the red results of the \
+                 other tip_tsf_host tests cannot be read as reproductions"
+                    .to_string(),
+            );
+        }
+        h.trace();
+        h.verdict(&failures);
+    });
+}
+
+// ----------------------------------------------------------------------------- fix note §6 test 1
+
+/// C-59, C-61 (fix note §1 item 3 case a, §3 R1): a host that calls KeyDown without TestKeyDown. `n` then `i` are
+/// both eaten and compose `ni` in one composition. Red before the fix: the TIP's own write for `n` marks the policy
+/// stale, and KeyDown while composing does not re-read it.
+#[test]
+#[ignore = "CI (windows-2025, seam step): needs an interactive desktop with TSF; run with --ignored"]
+fn c59_c61_keydown_without_testkeydown_composes_ni() {
+    on_sta(|| {
+        let mut h = Host::new("C-59/C-61 (case a)", Options::default());
+        let n = h.press(VK_N, Route::DownOnly);
+        require_routed(&h, &n, "KeyDown 'n' (no TestKeyDown)");
+        let i = h.press(VK_I, Route::DownOnly);
+        let mut failures = Vec::new();
+        if !i.down_eaten() {
+            failures.push(
+                "C-59: KeyDown('i') without TestKeyDown, composing `n` in an ordinary field, is eaten (the policy \
+                 allows composition and the IME is open)"
+                    .to_string(),
+            );
+        }
+        if h.text() != "ni" {
+            failures.push(format!(
+                "C-61: the document shows the inline text \"ni\", got {:?}",
+                h.text()
+            ));
+        }
+        if h.starts() != 1 || h.active() != 1 {
+            failures.push(format!(
+                "C-61: one TSF composition, started once and still alive; got {} start(s), {} active",
+                h.starts(),
+                h.active()
+            ));
+        }
+        h.trace();
+        h.verdict(&failures);
+    });
+}
+
+// ----------------------------------------------------------------------------- fix note §6 test 2
+
+/// C-59, C-61 (fix note §1 item 3 case b, §3 R2, R3): TestKeyDown('i') succeeds, then the application changes the
+/// selection inside the composition (a foreign edit), then KeyDown('i'). The key is eaten and `ni` stays one
+/// composition. Red before the fix: the foreign change marks the policy stale and KeyDown while composing does not
+/// re-read it.
+#[test]
+#[ignore = "CI (windows-2025, seam step): needs an interactive desktop with TSF; run with --ignored"]
+fn c59_c61_foreign_change_between_testkeydown_and_keydown() {
+    on_sta(|| {
+        let mut h = Host::new("C-59/C-61 (case b)", Options::default());
+        let n = h.press(VK_N, Route::TestThenDown);
+        require_routed(&h, &n, "TestKeyDown+KeyDown 'n'");
+        let mut failures = Vec::new();
+        let t = h.test_only(VK_I);
+        if t != Ok(true) {
+            failures.push(format!(
+                "C-59: TestKeyDown('i') while composing `n` returns TRUE (would_handle), got {}",
+                show_result(&t)
+            ));
+        }
+        h.foreign_change_or_inconclusive();
+        let scan = scan_of(VK_I) as isize;
+        // SAFETY: a plain keystroke call on the active thread manager.
+        let down = unsafe { h.keys.KeyDown(WPARAM(usize::from(VK_I)), LPARAM(1 | (scan << 16))) }
+            .map(|b| b.as_bool())
+            .map_err(|e| e.code());
+        pump();
+        // SAFETY: as above; the matching key-up, never eaten.
+        let up = unsafe {
+            h.keys
+                .KeyUp(WPARAM(usize::from(VK_I)), LPARAM(1 | (scan << 16) | (3 << 30)))
+        }
+        .map(|b| b.as_bool())
+        .map_err(|e| e.code());
+        pump();
+        h.record(format!(
+            "'i' KeyDown {}; KeyUp {}",
+            show_result(&down),
+            show_result(&up)
+        ));
+        if down != Ok(true) {
+            failures.push(
+                "C-59 (R2, R3): KeyDown('i') after a foreign selection change is eaten: the stale policy is re-read \
+                 before the decision and still allows composition"
+                    .to_string(),
+            );
+        }
+        if h.text() != "ni" {
+            failures.push(format!(
+                "C-61: the document shows the inline text \"ni\", got {:?}",
+                h.text()
+            ));
+        }
+        if h.starts() != 1 || h.active() != 1 {
+            failures.push(format!(
+                "C-61: one TSF composition, started once and still alive; got {} start(s), {} active",
+                h.starts(),
+                h.active()
+            ));
+        }
+        h.trace();
+        h.verdict(&failures);
+    });
+}
+
+// ----------------------------------------------------------------------------- fix note §6 test 3
+
+fn has_simplified(s: &str) -> bool {
+    s.contains("发展")
+}
+
+fn has_traditional(s: &str) -> bool {
+    s.contains("發展")
+}
+
+/// C-60 (fix note §1 item 4): Ctrl+Shift+F is eaten and toggles the script both while composing after a commit and
+/// when idle after a commit. Red before the fix: every TIP write marks the policy stale and OnPreservedKey never
+/// re-reads it.
+///
+/// With the real data, the toggle is observed inside one composition: `fazhan`, Ctrl+Shift+F, Space commits the other
+/// script than the `fazhan` + Space before it. The toggle is not observed across a composition start, because the
+/// TIP reloads `state.toml` there (C-40, C-79), and with `broker = None` (the harness's secure mode) nothing persists
+/// the toggle, so that result would depend on behaviour outside this fix. The idle toggle is asserted as eaten only.
+#[test]
+#[ignore = "CI (windows-2025, seam step): needs an interactive desktop with TSF; run with --ignored"]
+fn c60_ctrl_shift_f_after_a_commit_toggles_the_script() {
+    on_sta(|| {
+        let mut h = Host::new("C-60", Options::default());
+        let f = h.press(VK_F, Route::TestThenDown);
+        require_routed(&h, &f, "TestKeyDown+KeyDown 'f'");
+        let mut failures = Vec::new();
+        if !h.type_str("azhan ") {
+            failures.push(
+                "C-59 (setup of C-60): typing \"azhan\" + Space with TestKeyDown+KeyDown is eaten key by key"
+                    .to_string(),
+            );
+        }
+        let first = h.text();
+        if !h.type_str("fazhan") {
+            failures.push("C-59 (setup of C-60): typing \"fazhan\" after the commit is eaten key by key".to_string());
+        }
+        let r = h.ctrl_shift_f();
+        if r != Ok(true) {
+            failures.push(format!(
+                "C-60: Ctrl+Shift+F while composing after a commit, in an ordinary field, is eaten (toggles the \
+                 script and is not passed to the app); SimulatePreservedKey gave {}. If IsPreservedKey (setup) is \
+                 FALSE, check that the user's config.toml does not set traditional_hotkey = false",
+                show_result(&r)
+            ));
+        }
+        let space = h.press(VK_SPACE, Route::TestThenDown);
+        if !(space.test_eaten() && space.down_eaten()) {
+            failures.push("C-59: Space after the toggle commits (TestKeyDown and KeyDown eaten)".to_string());
+        }
+        let second = h.text();
+        let added = second.strip_prefix(first.as_str()).unwrap_or(&second).to_string();
+        if h.has_data {
+            if has_simplified(&first) && !has_traditional(&added) {
+                failures.push(format!(
+                    "C-60, C-18: after the toggle, the composition commits Traditional 發展; first commit {first:?}, \
+                     second {added:?}"
+                ));
+            } else if has_traditional(&first) && !has_simplified(&added) {
+                failures.push(format!(
+                    "C-60, C-18: after the toggle (from Traditional, set by the user's state.toml), the composition \
+                     commits Simplified 发展; first commit {first:?}, second {added:?}"
+                ));
+            } else if !has_simplified(&first) && !has_traditional(&first) {
+                h.record(format!(
+                    "note: the first commit {first:?} holds neither 发展 nor 發展; the script check is skipped, only \
+                     \"eaten\" is asserted"
+                ));
+            }
+        } else {
+            h.record(
+                "note: no system lexicon or converter in the isolated data folder; only \"eaten\" is asserted"
+                    .to_string(),
+            );
+        }
+        let idle = h.ctrl_shift_f();
+        if idle != Ok(true) {
+            failures.push(format!(
+                "C-60: Ctrl+Shift+F when idle after a commit, in an ordinary field, is eaten; SimulatePreservedKey \
+                 gave {}",
+                show_result(&idle)
+            ));
+        }
+        h.trace();
+        h.verdict(&failures);
+    });
+}
+
+// ----------------------------------------------------------------------------- fix note §6 test 4
+
+/// INV-16 (fix note §6 test 4, guard): in a Password scope set before typing, no key is eaten (with or without
+/// TestKeyDown), no composition starts, no window shows, and Ctrl+Shift+F reaches the application. Green before
+/// the fix. The test then shows that keys are routed, so the green result means something.
+#[test]
+#[ignore = "CI (windows-2025, seam step): needs an interactive desktop with TSF; run with --ignored"]
+fn inv16_password_scope_before_typing_eats_no_key() {
+    on_sta(|| {
+        let mut h = Host::new(
+            "INV-16 (password before typing)",
+            Options {
+                text: "ab",
+                scope: vec![IS_PASSWORD.0],
+            },
+        );
+        let mut failures = Vec::new();
+        let p = h.press(VK_N, Route::TestThenDown);
+        if p.test_eaten() || p.down_eaten() {
+            failures.push(format!(
+                "INV-16: in a Password scope, TestKeyDown/KeyDown('n') are not eaten; got TestKeyDown {}, KeyDown {}",
+                show_result(p.test.as_ref().unwrap_or(&Ok(false))),
+                show_result(&p.down)
+            ));
+        }
+        let q = h.press(VK_N, Route::DownOnly);
+        if q.down_eaten() {
+            failures.push("INV-16: in a Password scope, KeyDown('n') without TestKeyDown is not eaten".to_string());
+        }
+        let r = h.ctrl_shift_f();
+        if r == Ok(true) {
+            failures.push("INV-16: in a Password scope, Ctrl+Shift+F is not eaten (it reaches the app)".to_string());
+        }
+        if h.starts() != 0 {
+            failures.push(format!("INV-16: no composition starts; got {} start(s)", h.starts()));
+        }
+        if h.text() != "ab" {
+            failures.push(format!(
+                "INV-16: the document is unchanged (\"ab\"), got {:?}",
+                h.text()
+            ));
+        }
+        if window_visible() {
+            failures.push("INV-16: no candidate window is shown".to_string());
+        }
+        if !failures.is_empty() && h.scope_queries() == 0 {
+            h.inconclusive(&format!(
+                "TSF never asked the store for GUID_PROP_INPUTSCOPE, so the TIP could not see the Password scope; \
+                 failures were: {failures:?}"
+            ));
+        }
+        // Routing proof: back to an ordinary field, the next idle key is eaten (idle keys always re-read, SEC-01).
+        h.set_scope(vec![IS_DEFAULT.0]);
+        let k = h.press(VK_N, Route::TestThenDown);
+        if !(k.test_eaten() && k.down_eaten()) {
+            h.inconclusive(
+                "after the scope went back to ordinary, TestKeyDown+KeyDown 'n' was not eaten, so key routing to the \
+                 TIP is not shown and the guard result above means nothing",
+            );
+        }
+        h.trace();
+        h.verdict(&failures);
+    });
+}
+
+// ----------------------------------------------------------------------------- fix note §6 test 5
+
+/// INV-16, SEC-01 (fix note §6 test 5, guard; §3 R2): idle in an ordinary field, the application switches the scope
+/// to Password and changes the selection, with no focus change. The next key is not eaten, with or without
+/// TestKeyDown, and nothing composes. Green before the fix.
+#[test]
+#[ignore = "CI (windows-2025, seam step): needs an interactive desktop with TSF; run with --ignored"]
+fn inv16_sec01_idle_switch_to_password_without_focus_change() {
+    on_sta(|| {
+        let mut h = Host::new(
+            "INV-16/SEC-01 (idle switch)",
+            Options {
+                text: "ab",
+                scope: vec![IS_DEFAULT.0],
+            },
+        );
+        // Routing proof without side effects: TestKeyDown only (INV-02).
+        if h.test_only(VK_N) != Ok(true) {
+            h.inconclusive(
+                "TestKeyDown('n') in an ordinary idle field was not TRUE, so keys are not routed to the TIP",
+            );
+        }
+        h.set_scope(vec![IS_PASSWORD.0]);
+        h.foreign_change_or_inconclusive();
+        let mut failures = Vec::new();
+        let p = h.press(VK_N, Route::TestThenDown);
+        if p.test_eaten() || p.down_eaten() {
+            failures.push(format!(
+                "INV-16, SEC-01: after a switch to Password without a focus change, TestKeyDown/KeyDown('n') are \
+                 not eaten; got TestKeyDown {}, KeyDown {}",
+                show_result(p.test.as_ref().unwrap_or(&Ok(false))),
+                show_result(&p.down)
+            ));
+        }
+        let q = h.press(VK_N, Route::DownOnly);
+        if q.down_eaten() {
+            failures.push(
+                "INV-16, SEC-01: after a switch to Password, KeyDown('n') without TestKeyDown is not eaten".to_string(),
+            );
+        }
+        if h.starts() != 0 {
+            failures.push(format!("INV-16: no composition starts; got {} start(s)", h.starts()));
+        }
+        if h.text() != "ab" {
+            failures.push(format!(
+                "INV-16: the document is unchanged (\"ab\"), got {:?}",
+                h.text()
+            ));
+        }
+        if window_visible() {
+            failures.push("INV-16: no candidate window is shown".to_string());
+        }
+        if !failures.is_empty() && h.scope_queries() == 0 {
+            h.inconclusive(&format!(
+                "TSF never asked the store for GUID_PROP_INPUTSCOPE, so the TIP could not see the Password scope; \
+                 failures were: {failures:?}"
+            ));
+        }
+        h.trace();
+        h.verdict(&failures);
+    });
+}
+
+// ----------------------------------------------------------------------------- fix note §6 test 6
+
+/// INV-16, C-59, C-62 (fix note §3 R2, R3, R4; D-4): composing `n`, the application switches the scope to Password
+/// and changes the selection, with no focus change; then KeyDown('i'). The key is not eaten, nothing is committed,
+/// the inline `n` stays, the window hides, and the engine is reset: back in an ordinary field, `h` starts a new
+/// composition. Red before the fix on the reset part.
+#[test]
+#[ignore = "CI (windows-2025, seam step): needs an interactive desktop with TSF; run with --ignored"]
+fn inv16_c62_switch_to_password_while_composing_ends_the_composition() {
+    on_sta(|| {
+        let mut h = Host::new("INV-16/C-62 (switch while composing)", Options::default());
+        let n = h.press(VK_N, Route::TestThenDown);
+        require_routed(&h, &n, "TestKeyDown+KeyDown 'n'");
+        let shown_after_n = window_visible();
+        h.set_scope(vec![IS_PASSWORD.0]);
+        h.foreign_change_or_inconclusive();
+        let mut failures = Vec::new();
+        let i = h.press(VK_I, Route::DownOnly);
+        if i.down_eaten() {
+            failures.push(
+                "INV-16, C-59 (R4): after a switch to Password during a composition, KeyDown('i') is not eaten"
+                    .to_string(),
+            );
+        }
+        if h.text() != "n" {
+            failures.push(format!(
+                "C-62 (R4): nothing is committed and the inline text stays: the document is \"n\", got {:?}",
+                h.text()
+            ));
+        }
+        if shown_after_n && window_visible() {
+            failures.push(
+                "INV-16, C-62 (R4): the candidate window, shown for `n`, is hidden once the Password scope is seen"
+                    .to_string(),
+            );
+        }
+        h.set_scope(vec![IS_DEFAULT.0]);
+        h.foreign_change_or_inconclusive();
+        let k = h.press(VK_H, Route::TestThenDown);
+        if !(k.test_eaten() && k.down_eaten()) {
+            failures.push(
+                "C-59: back in an ordinary field, TestKeyDown+KeyDown('h') are eaten (the engine was reset, so this \
+                 is an idle key)"
+                    .to_string(),
+            );
+        }
+        if h.starts() != 2 {
+            failures.push(format!(
+                "C-62 (R4): the engine was reset without learning, so `h` starts a new composition (2 starts in \
+                 total); got {} start(s): the old composition went on",
+                h.starts()
+            ));
+        }
+        if h.text() != "nh" {
+            failures.push(format!(
+                "C-62 (R4): the old inline `n` stays and `h` composes after it: \"nh\", got {:?}",
+                h.text()
+            ));
+        }
+        if !failures.is_empty() && h.scope_queries() == 0 {
+            h.inconclusive(&format!(
+                "TSF never asked the store for GUID_PROP_INPUTSCOPE, so the TIP could not see the Password scope; \
+                 failures were: {failures:?}"
+            ));
+        }
+        h.trace();
+        h.verdict(&failures);
+    });
+}
+
+// ----------------------------------------------------------------------------- fix note §6 test 7
+
+/// E-26, C-61, C-93 (fix note §3 R3, R5; D-4): composing `n`, a foreign change makes the policy stale, and the
+/// store refuses synchronous read sessions while KeyDown('i') runs. KeyDown re-reads the policy, the read is
+/// refused, the key is not eaten and the engine resets: the next `h` starts a new composition. Red before the fix:
+/// KeyDown does not re-read at all, and the engine keeps composing.
+#[test]
+#[ignore = "CI (windows-2025, seam step): needs an interactive desktop with TSF; run with --ignored"]
+fn e26_c61_refused_reread_while_composing_resets_the_engine() {
+    on_sta(|| {
+        let mut h = Host::new("E-26/C-61 (refused re-read)", Options::default());
+        let n = h.press(VK_N, Route::TestThenDown);
+        require_routed(&h, &n, "TestKeyDown+KeyDown 'n'");
+        h.foreign_change_or_inconclusive();
+        let before = h.refuse_sync_reads(true);
+        let i = h.press(VK_I, Route::DownOnly);
+        let after = h.refuse_sync_reads(false);
+        let mut failures = Vec::new();
+        if i.down_eaten() {
+            failures.push(
+                "E-26, C-93 (R5): with the scope read refused, KeyDown('i') is not eaten (fail closed)".to_string(),
+            );
+        }
+        if after == before {
+            failures.push(
+                "C-59 (R3): KeyDown('i') with a stale policy re-reads it before deciding: the store saw no \
+                 synchronous read request during KeyDown('i')"
+                    .to_string(),
+            );
+        }
+        if h.text() != "n" {
+            failures.push(format!(
+                "C-61 (R5): nothing is committed and the inline text stays: the document is \"n\", got {:?}",
+                h.text()
+            ));
+        }
+        let k = h.press(VK_H, Route::TestThenDown);
+        if !(k.test_eaten() && k.down_eaten()) {
+            failures.push(
+                "C-59: once reads are granted again, TestKeyDown+KeyDown('h') are eaten (the next key reads again)"
+                    .to_string(),
+            );
+        }
+        if h.starts() != 2 {
+            failures.push(format!(
+                "E-26, C-61 (R5): the engine was reset, so `h` starts a new composition (2 starts in total); got {} \
+                 start(s): the old composition went on",
+                h.starts()
+            ));
+        }
+        if h.text() != "nh" {
+            failures.push(format!(
+                "C-61 (R5): the old inline `n` stays and `h` composes after it: \"nh\", got {:?}",
+                h.text()
+            ));
+        }
+        h.trace();
+        h.verdict(&failures);
+    });
+}

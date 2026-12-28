@@ -5,7 +5,7 @@
 > **Design:** `design.md` revision 4 (approved). This fix does not edit it.
 > **File name:** `fix_notes/0006-…`, because `fix_note.md` holds the approved C-87 note on the same branch.
 > **Date:** 2026-12-28
-> **Status:** PENDING user approval. Decisions D-2 to D-4 in §9 are open. F-2 is answered (yes); F-1, F-3 and F-4 are still to come from the user.
+> **Status:** APPROVED by the user on 2026-12-28 (decision card: 「核准,含模擬打字測試」). D-2: option A. D-4: R4 and R5 confirmed (stated on the card). D-3: (i), the recommended wiring, chosen by the orchestrator. F-2 is answered (yes); F-1, F-3 and F-4 are still to come from the user.
 
 ## 1. The defect
 
