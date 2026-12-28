@@ -190,7 +190,7 @@
   - Open, not blocking: smoke `c71_j02_candidate_window_after_input_method_round_trip` and the manual UIA check (§6 tests 5, 6) run on staging in Phase 4. Iteration 11's "17:05" start time predates the checkpoint (17:10:03); file times (17:13–17:16) show the edits came after it — clerical only. The §3.3 foreign-thread `DestroyWindow` case remains as recorded. Nothing outside the worktree can be checked from inside it.
 
 ## Fix: major upgrade from v0.1.0
-<!-- Fix path (standard_sdlc.md, Fix Path). AWAITING USER APPROVAL. Source: fix_note.md (2026-12-28). The earlier note is now fix_notes/0002-c71-window-after-reload.md. -->
+<!-- Fix path (standard_sdlc.md, Fix Path). Approved by the user on 2026-12-28. Source: fix_note.md (2026-12-28). The earlier note is now fix_notes/0002-c71-window-after-reload.md. -->
 <!-- Violated clauses: C-87 (and, as consequences, R-11, C-86). -->
 - [ ] **Installer upgrade detection (`installer/RustPinyin.wxs`, `MajorUpgrade`)**: a package from this repository finds an installed RustPinyin with the same UpgradeCode in any language, in both the upgrade and the downgrade row. `Package/@Language` stays 1028; `Schedule`, version ranges and the custom actions are unchanged (fix note §3)
 - [ ] The reproducing tests locked by the Reviewer (fix note §6 tests 1–2) pass, and so do the full acceptance suite (excluding `smoke/`) and every unit test (Fix path regression check)

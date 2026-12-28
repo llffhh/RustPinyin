@@ -166,6 +166,17 @@ jobs:
           $env:RPY_SMOKE_MSI = $msis[0].FullName
           cargo test -p rpy-acceptance --locked --test install_acl -- --ignored
           if ($LASTEXITCODE -ne 0) { throw 'C-85: the built MSI does not grant BUILTIN\Users read and execute on the install folder.' }
+      # C-87 (fix_note.md §6, test 2): the locked CI-only test reads the Upgrade and Property tables of the MSI
+      # built above and checks that the upgrade and downgrade rows find an installed RustPinyin of any language. The
+      # portable test of the same rule runs in the acceptance step.
+      - name: Check the built MSI's major upgrade rows (C-87, CI only)
+        shell: pwsh
+        run: |
+          $msis = @(Get-ChildItem -Path target/installer -Filter 'RustPinyin-*.msi')
+          if ($msis.Count -ne 1) { throw "Expected one RustPinyin-*.msi in target/installer, found $($msis.Count)." }
+          $env:RPY_SMOKE_MSI = $msis[0].FullName
+          cargo test -p rpy-acceptance --locked --test major_upgrade -- --ignored
+          if ($LASTEXITCODE -ne 0) { throw 'C-87: the built MSI does not detect an installed RustPinyin of every language as a major upgrade.' }
       # Unsigned unless the signing secret is configured (C-88); the release step attaches the same files.
       - name: Upload the MSI
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

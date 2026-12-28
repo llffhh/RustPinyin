@@ -5,7 +5,7 @@
 > **Design:** `design.md` (approved). This fix does not edit it.
 > **Found in:** `installer/RustPinyin.wxs` after commit `989a276`, compared with the released v0.1.0 MSI
 > **Date:** 2026-12-28
-> **Status:** AWAITING USER APPROVAL
+> **Status:** APPROVED by the user on 2026-12-28, with §4 as a documented limitation; the 0.1.1 version bump is release work, done separately
 > **Earlier fix notes:** `fix_notes/0001-c85-install-acl.md`; `fix_notes/0002-c71-window-after-reload.md`
 
 ---
