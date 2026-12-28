@@ -9,7 +9,7 @@
 
 ## 1. The defect
 
-The user reports on the 0.1.1 build that learned words are never remembered. I found the cause by reading the code. **It has not been reproduced on Windows yet.**
+The user reports on the 0.1.1 build that learned words are never remembered. I found the cause by reading the code. **It has not been reproduced in an automated test on Windows yet.** On 2026-12-28 the user found `code=E-03` in `broker.log` on their PC. That matches this diagnosis; since candidates do appear, the system lexicon (the other main source of E-03) loaded.
 
 In `crates/rpy-tip/src/broker_link.rs`, `read_section` (called from `BrokerLink::user_layer`):
 1. opens the section named in `Response::UserLayer` with `OpenFileMappingW(FILE_MAP_READ)`. That is `SECTION_MAP_READ` (0x4) only;

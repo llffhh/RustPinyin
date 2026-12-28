@@ -864,3 +864,15 @@ Coder checkpoint: the commit that adds this line, 2026-12-28, trigger: first Cod
 - [ ] The reproducing tests and guards locked by the Reviewer (fix note §6) pass, and so do the full acceptance suite (excluding `smoke/`) and every unit test (Fix path regression check)
 - [ ] The diff stays within `crates/rpy-broker/src/section.rs`, `crates/rpy-tip/src/broker_link.rs` and, only if needed and still fail-closed, `crates/rpy-core/src/win.rs` `section_owner_matches_self`; plus, with D-2 B, `crates/rpy-tip/src/seam.rs` and `crates/rpy-tip/build.rs` (Fix path scope check)
 - **Manual check (user's PC, Phase 4):** fix note §1 / §6. A word learned in one Notepad is candidate 1 in a new Notepad; `broker.log` shows no new `diag code=E-03`.
+
+## Fix: C-59 keys not eaten while composing (the TIP's own write marks the policy stale)
+<!-- Fix path (standard_sdlc.md, Fix Path). PENDING user approval (2026-12-28). Source: fix_notes/0006-c59-keys-dropped-while-composing.md. Not reproduced on Windows yet. -->
+<!-- Violated clauses: C-59 (Eating keys), C-61, C-60; C-15 via C-59; INV-16 (partly: re-read during a composition). Must stay true: INV-16, C-58, C-93, E-26, INV-02, C-62, C-68, SEC-01 single-context protection. -->
+<!-- Open decisions: D-2 (test approach, A recommended), D-3 (where A runs, (i) recommended), D-4 (R4/R5 behaviour). Items marked (D-3 i) apply only if approved. Separate baseline and Coder round from fix 0005. -->
+- [ ] **Edit notifications (`rpy-tip`, `service.rs` `ContextSink::OnEndEdit`)**: an edit session the TIP itself performed does not mark the policy stale; a session it did not perform still does, in idle and composing states (fix note §3 R1, R2)
+- [ ] **Key decisions (`rpy-tip`, `service.rs` `key_down`, `toggle_script`, `feed_shift`, `test_key`)**: a stale policy is re-read before the eat decision at OnKeyDown, OnPreservedKey and a Shift tap, idle or composing; idle keys still always re-read (fix note §3 R3, R6)
+- [ ] **Policy off or refused read during a composition (`rpy-tip`, `service.rs`)**: the key is not eaten; the engine resets without learning, the window hides, the UI element ends, inline text stays (fix note §3 R4, R5; D-4)
+- [ ] **(D-3 i) CI wiring (`.github/workflows/sdlc-ci.yml`, seam step only)**: runs the Reviewer's `tip_tsf_host` tests with `--ignored`; test wiring only (fix note §6, §9)
+- [ ] The reproducing tests and guards locked by the Reviewer (fix note §6) pass, and so do the full acceptance suite (excluding `smoke/`) and every unit test (Fix path regression check)
+- [ ] The diff stays within `crates/rpy-tip/src/service.rs`, and only if needed `crates/rpy-tip/src/edit.rs` without behaviour change for its callers; plus, with D-3 (i), the one seam-step line in `.github/workflows/sdlc-ci.yml` (Fix path scope check)
+- **Manual check (user's PC, Phase 4):** fix note §6. In the app that failed and in Notepad: `nihao`+Space gives `你好`; J-03; Ctrl+Shift+F after a commit toggles (J-05); a password field receives raw keys.
