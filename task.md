@@ -853,6 +853,8 @@ Coder checkpoint: the commit that adds this line, 2026-12-28, trigger: first Cod
 
 **Audit record (Auditor, Fix path step 4, 2026-12-28): PASS.** Acceptance lock, boundary and scope clean against `6d09645`; R1 to R5 traced; no blocking findings. **Regression:** CI run 52254766253 on `13ad50c` (windows-2025), all six jobs passed, 0 failed tests; the three `broker_c47_load` tests passed in debug and release.
 
+**Harness re-baseline (Reviewer, 2026-12-28, not committed yet):** CI job 161685985307 on `cd1e8fc` (release acceptance step) failed `c47_ctl_client_gets_no_user_layer_changed` at the "test harness" assertion: two of four Ctl clients got no Status reply within 2 s, with 0 pushes and no publisher errors, on a runner about 3.5 times slower than usual. No design.md clause bounds the Status reply time (C-53), and a broker that drops a connection shows as "disconnected", not as a missing reply, so this is a harness wait, not a product defect. `broker_c47_load.rs` now has a separate `CTL_STATUS_WAIT` (10 s) for the Ctl clients only. The probes' `STATUS_WAIT` (2 s) is unchanged. Pushes during the wait are still counted and no assertion changed.
+
 ## Fix: C-47 TIP cannot read the user-layer section (owner check without READ_CONTROL)
 <!-- Fix path (standard_sdlc.md, Fix Path). APPROVED by the user 2026-12-28 (D-2 B, D-3 R6). Source: fix_notes/0005-c47-user-layer-read-control.md. -->
 <!-- Violated clauses: C-47 (1st and 4th bullets); INV-07 as a consequence in a new host process; R-04 traceability. Must stay true: TB-5, C-65, C-66. -->
