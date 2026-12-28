@@ -103,6 +103,21 @@ pub struct Service {
     inner: Mutex<Inner>,
 }
 
+/// A Tip client's `UserLayerChanged` subscription (C-47). Dropping it removes the subscriber, so the
+/// subscription ends on every exit path of the connection, including a failed Welcome write (fix 0004 R4).
+pub struct Subscription<'a> {
+    service: &'a Service,
+    id: u64,
+    /// The generation published when the subscription was registered; sent in the Welcome frame.
+    pub generation: u64,
+}
+
+impl Drop for Subscription<'_> {
+    fn drop(&mut self) {
+        self.service.unsubscribe(self.id);
+    }
+}
+
 fn now_secs() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -182,16 +197,21 @@ impl Service {
         self.lock().generation
     }
 
-    /// Registers a Tip client for `UserLayerChanged` pushes. Returns the subscription id.
-    pub fn subscribe(&self, tx: SyncSender<Response>) -> u64 {
+    /// Registers a Tip client for `UserLayerChanged` pushes. The generation is read in the same locked step, so
+    /// every publish after `Subscription::generation` reaches `tx` (C-47, fix 0004 R1).
+    pub fn subscribe(&self, tx: SyncSender<Response>) -> Subscription<'_> {
         let mut inner = self.lock();
         let id = inner.next_subscriber;
         inner.next_subscriber += 1;
         inner.subscribers.push((id, tx));
-        id
+        Subscription {
+            service: self,
+            id,
+            generation: inner.generation,
+        }
     }
 
-    pub fn unsubscribe(&self, id: u64) {
+    fn unsubscribe(&self, id: u64) {
         self.lock().subscribers.retain(|(s, _)| *s != id);
     }
 

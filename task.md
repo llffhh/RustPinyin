@@ -17,6 +17,7 @@
 - **Baseline SHA:** `cbf1144785af23f0993d8e571087f9a9ab88a167` — 2026-12-06 — re-baseline, Phase 1 revision 4 (approved by the user 2026-12-05: "Approve revision 4"): C-93 and INV-20 tests, C-28 off-inventory note test; `ScopeQuery`/`scopes_from_query` stubs added to `rpy-core`
 - **Baseline SHA:** `3337bd49f8101307c2c5eb4ab5ad78f276c59f52` — 2026-12-08 — Fix path, C-85 ACL (fix_note.md approved by the user 2026-12-08: "Approve fix note"): reproducing tests `c85_c84_install_folder_sddl_grants_users_read`, `c85_built_msi_lock_permissions_grant_users_read` (CI only, `RPY_SMOKE_MSI`), smoke `c84_j01_standard_user_can_use_install`
 - **Baseline SHA:** `913ad5b89c3e50b58f0b4d4ff64a864348d41736` — 2026-12-09 — Fix path, candidate window after a DLL reload (fix_note.md approved by the user 2026-12-08: "Approve fix note", including the `test-seam` seam and §4 item 3): reproducing tests `c71_c68_candidate_window_after_dll_reload`, `c68_dllcanunloadnow_false_while_a_window_exists` (both CI only, `RPY_SEAM_DLL`, `--ignored`), `c68_dllcanunloadnow_counts_factory_and_locks`, guard `a6_release_dll_has_no_test_seam`, smoke `c71_j02_candidate_window_after_input_method_round_trip`; CI step in `lint-test` (fix_note.md §11)
+- **Baseline SHA:** `040ab8c3d45b343071fa40857d3d9490c80824f2` — 2026-12-28 — Fix path, C-47 subscribe before Welcome (fix_notes/0004, approved by the user 2026-12-28: "核准"): reproducing test and two guards in `tests/acceptance/tests/broker_c47_load.rs`; red in CI run 52253358836 (93 of 408 probes)
 
 ## Coder Checkpoints (filled by Claude — orchestrator, before each Coder invocation)
 <!-- Read-only for the Coder. The Auditor's boundary check compares against the latest line. Add one line per invocation; never delete earlier lines (audit trail). -->
@@ -686,6 +687,7 @@
 - **Checkpoint SHA:** `de36820` — 2026-12-06 — invocation 8 — rejected by Auditor (the LaunchCondition is always false under msiexec) — round 8 approved by the user ("Approve round 8", then "OK"; stay with WiX, no Inno Setup)
 - **Checkpoint SHA:** `0fb536d` — 2026-12-08 — invocation 9 — Fix path (C-85 install-folder ACL; fix note approved by the user "Approve fix note"; fix baseline 3337bd4)
 - **Checkpoint SHA:** `c173e4f` — 2026-12-09 — invocation 10 — Fix path (candidate window after a DLL reload, plus the missing NUL in the class name found by the Reviewer, fix note §11; fix note approved by the user "Approve fix note"; fix baseline 913ad5b)
+- **Checkpoint SHA:** `6d09645` — 2026-12-28 — Fix path (C-47 subscribe before Welcome; fix note 0004; fix baseline 040ab8c)
 - **Checkpoint SHA:** the commit that adds this line — 2026-12-09 — invocation 11 — rejected by Auditor (rejection 1 of 3 for this fix): the release DLL exports DllMain (five exports; A.6 allows four); see coder_feedback.md
 
 ## History rewrite (orchestrator, 2026-12-06)
@@ -770,3 +772,31 @@ Before the first push, the author/committer email on every commit was changed to
 - **Staging:** none exists (GitHub Release product). Forward/backward migration check: manual checklist, all pass on the user's PC. The staging-VM smoke run is waived by the user ("I think I can test it myself", 2026-12-13; `release_checklist.md` Results). The release is therefore a pre-release.
 - **Docs:** `CHANGELOG.md`, `walkthrough.md`, `README.md` written.
 - **Pending user approval:** push of `release/v0.1.0` and its PR; creating the draft pre-release `v0.1.0` on 777558962624095edb079c67ff60948c8c6cdabb with the MSI and `.sha256`; publishing the draft; the later smoke run on a VM. Phase 7 observation starts after publishing.
+
+## Fix: C-47 Tip client subscribed before its Welcome generation
+<!-- Fix path (standard_sdlc.md, Fix Path). APPROVED by the user on 2026-12-28. Source: fix_notes/0004-c47-subscribe-before-welcome.md. -->
+<!-- Violated clause: C-47. Must stay true: C-48 (Welcome is the first frame). -->
+- [x] **Broker connection (`rpy-broker`, `server.rs` `run_connection`; `service.rs` subscription methods if needed)** — every generation published after a Tip client's Welcome generation is pushed to it; Welcome stays the first frame; the subscription ends on every exit path; Ctl and refused clients never subscribe (fix note §3, R1–R5)
+- [x] The reproducing tests locked by the Reviewer (fix note §6) pass, and so do the full acceptance suite (excluding `smoke/`) and every unit test (Fix path regression check)
+- [x] The diff stays within `crates/rpy-broker/src/server.rs`, `crates/rpy-broker/src/service.rs` and `crates/rpy-broker/src/service_tests.rs` (Fix path scope check)
+
+**Reproducing tests (Reviewer, Fix path step 2, 2026-12-28):** `tests/acceptance/tests/broker_c47_load.rs` (its own test binary, so the publish load never overlaps the 1 s bounds in `broker.rs`; the three tests share a lock and run one at a time). `c47_tip_client_gets_every_publish_after_its_welcome` (C-47, R1; expected red before the fix), `c48_c47_welcome_is_first_frame_under_publish_load` (C-48, R2; guard, green), `c47_ctl_client_gets_no_user_layer_changed` (C-47, R5; guard, green). No existing test changed; no product code or test seam.
+
+Acceptance baseline: `040ab8c3d45b343071fa40857d3d9490c80824f2` (2026-12-28). Red confirmed on windows-2025, CI run 52253358836 (debug): `c47_tip_client_gets_every_publish_after_its_welcome` failed with 93 of 408 probes missing a generation (173 publishes/s); the two guard tests and all 32 tests in `broker.rs` passed. The later test binaries did not run because cargo stops at the first failing binary.
+
+Coder checkpoint: the commit that adds this line, 2026-12-28, trigger: first Coder round.
+
+**Coder Notes (fix 0004, C-47):**
+
+### Iteration 1 — 2026-12-28 08:14
+- **Triggered by:** initial invocation (fix path step 3; no `coder_feedback.md`). Baseline 040ab8c, checkpoint 6d09645.
+- **Assumptions made:** the subscription is registered before the Welcome write, in the same locked step that reads the generation (fix note R1). Pushes queue in the channel and the existing loop writes them only after Welcome, so R2 holds without a change to the loop. A small RAII guard ends the subscription (R4). Ctl, refused and no-Hello clients still never reach `subscribe` (R5), because the order of the identity, Hello and kind checks is unchanged.
+- **Deviations from plan:** `Service::subscribe` now returns a `Subscription<'_>` guard (it used to return a `u64` id) and carries the generation read under the lock, so `subscribe` and the generation read are one step. `Service::unsubscribe` is now private and called only from `Drop`. `Service::generation()` is kept for Ctl clients. `service_tests.rs` changed the existing publish test from `unsubscribe(sub)` to `drop(sub)`, and gained two tests: `subscribe_reads_the_current_generation_and_queues_the_next_publish` and `dropping_a_subscription_stops_its_pushes_and_leaves_others_running`. No public interface, protocol, dependency or CI change. The `service` and `server` modules are `cfg(windows)` and private to the crate.
+- **Flagged for Auditor:**
+  - R4 (no leak): the guard is held to the end of `run_connection`, so the failed-Welcome return and every later `break` or `return` drop it. The unit test covers the guard's Drop, not the early return itself; the early return is only checked by reading the code.
+  - The subscription now exists while the Welcome write is in progress. Up to `NOTIFY_QUEUE_CAP` (64) pushes may queue before the first write. This is the existing drop-when-full policy (fix note §8). The first queued push is still at most `g+1`.
+  - Windows tests are not run here. Pending: `windows-2025` CI for `rpy-broker` unit tests and the reproducing test `c47_tip_client_gets_every_publish_after_its_welcome`, plus the guard tests `c48_*` and `c47_ctl_*`. Task item "reproducing tests pass, full acceptance suite pass" is left unchecked until CI runs.
+  - Linux `clippy -D warnings` fails with 17 dead-code errors in `rules.rs` and `log.rs`. Those files are not changed here. Their callers are `cfg(windows)`-only, so Linux cannot see them. No error points into `service.rs`, `server.rs` or `service_tests.rs`. I did not run a baseline comparison, because git writes are not allowed in this session.
+- **Self-check:** `cargo fmt --all --check` pass. Windows cross-target clippy (`x86_64-pc-windows-gnu`, `--all-targets`, `-D warnings`) pass. Linux clippy as above. `cargo test -p rpy-engine -p rpy-dict --all-features -p rpy-core --locked` pass (all suites). Broker unit tests and acceptance suite: pending Windows CI.
+
+**Audit record (Auditor, Fix path step 4, 2026-12-28): PASS.** Acceptance lock, boundary and scope clean against `6d09645`; R1 to R5 traced; no blocking findings. **Regression:** CI run 52254766253 on `13ad50c` (windows-2025), all six jobs passed, 0 failed tests; the three `broker_c47_load` tests passed in debug and release.

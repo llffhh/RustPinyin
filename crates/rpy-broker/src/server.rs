@@ -789,20 +789,27 @@ fn run_connection(service: &Arc<Service>, handle: HANDLE, io_event: HANDLE, stop
             return;
         }
     };
+    // C-47 (fix 0004 R1): a Tip client subscribes in the same locked step that reads the Welcome generation, so no
+    // publish can fall between them. Pushes queue in `rx` and are written only after Welcome (R2). The guard lives
+    // to the end of this function, so every return ends the subscription, including a failed Welcome (R4).
+    let (tx, rx) = sync_channel::<Response>(NOTIFY_QUEUE_CAP);
+    let subscription = (kind == ClientKind::Tip).then(|| service.subscribe(tx));
+    let generation = match &subscription {
+        Some(sub) => sub.generation,
+        None => service.generation(),
+    };
     if !send(
         handle,
         io_event,
         stop_event,
         &Response::Welcome {
             protocol: PROTOCOL_VERSION,
-            generation: service.generation(),
+            generation,
         },
     ) {
         return;
     }
 
-    let (tx, rx) = sync_channel::<Response>(NOTIFY_QUEUE_CAP);
-    let subscription = (kind == ClientKind::Tip).then(|| service.subscribe(tx));
     let mut ctx = ClientCtx {
         kind,
         limiter: LearnRateLimiter::new(),
@@ -871,8 +878,5 @@ fn run_connection(service: &Arc<Service>, handle: HANDLE, io_event: HANDLE, stop
                 }
             },
         }
-    }
-    if let Some(id) = subscription {
-        service.unsubscribe(id);
     }
 }
