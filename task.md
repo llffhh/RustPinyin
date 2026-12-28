@@ -189,6 +189,16 @@
   - Trace: §4.1 reload → `register_class` per load with `CLASS_OK` retry (no `Once`) → `c71_c68_candidate_window_after_dll_reload`; §4.2 nothing survives unload → `dll_main` → `unregister_class` → class-gone and no-window assertions in both seam tests; §4.3 `DllCanUnloadNow` → `register::in_use` (objects + locks + windows) → `c68_dllcanunloadnow_false_while_a_window_exists`, `c68_dllcanunloadnow_counts_factory_and_locks`; UIA release on WM_DESTROY → manual §6 test 6 (staging, Phase 4, still open); §4.4 retry → `CLASS_OK` false after a failure, retried at the next `create`; §11 NUL-terminated name → `CLASS_NAME` static + unit test `the_compile_time_class_name_matches_the_runtime_encoding`; A.6 four exports → export read above + `a6_release_dll_has_no_test_seam`. Backward: the new private `dll_main`, the non-exported `DllMain` symbol and the WM_DESTROY branch add no public interface, error path or side effect outside §4.
   - Open, not blocking: smoke `c71_j02_candidate_window_after_input_method_round_trip` and the manual UIA check (§6 tests 5, 6) run on staging in Phase 4. Iteration 11's "17:05" start time predates the checkpoint (17:10:03); file times (17:13–17:16) show the edits came after it — clerical only. The §3.3 foreign-thread `DestroyWindow` case remains as recorded. Nothing outside the worktree can be checked from inside it.
 
+## Fix: major upgrade from v0.1.0
+<!-- Fix path (standard_sdlc.md, Fix Path). AWAITING USER APPROVAL. Source: fix_note.md (2026-12-28). The earlier note is now fix_notes/0002-c71-window-after-reload.md. -->
+<!-- Violated clauses: C-87 (and, as consequences, R-11, C-86). -->
+- [ ] **Installer upgrade detection (`installer/RustPinyin.wxs`, `MajorUpgrade`)**: a package from this repository finds an installed RustPinyin with the same UpgradeCode in any language, in both the upgrade and the downgrade row. `Package/@Language` stays 1028; `Schedule`, version ranges and the custom actions are unchanged (fix note §3)
+- [ ] The reproducing tests locked by the Reviewer (fix note §6 tests 1–2) pass, and so do the full acceptance suite (excluding `smoke/`) and every unit test (Fix path regression check)
+- [ ] The diff stays within `installer/RustPinyin.wxs`, plus the CI step in the `installer` job that runs the built-MSI Upgrade-table test (Fix path scope check)
+- **Outside this fix (release work):** bump the workspace version to 0.1.1 before the upgrade check; release notes for v0.1.1 cover the v0.1.0 broker limitation (fix note §4) and say not to run the v0.1.0 MSI after upgrading (§5).
+- **Deferred to the next `design.md` revision:** the new product's `ShutdownBroker` cannot work on an upgrade under `afterInstallInitialize` (fix note §4).
+- **Manual check (user's PC, Phase 4):** fix note §6 item 3.
+
 ---
 
 ## Coder Notes
