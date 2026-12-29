@@ -50,9 +50,11 @@
 
     <MediaTemplate EmbedCab="yes" />
 
-    <!-- C-87: a newer version replaces this one; the DLL folder is versioned, so running hosts keep the old DLL. -->
+    <!-- C-87: a newer version replaces this one; the DLL folder is versioned, so running hosts keep the old DLL.
+         IgnoreLanguage="yes" makes the Upgrade rows match any language: v0.1.0 shipped as language 2052 and this
+         package is 1028, so without it the old product is not found (fix_note.md, 2026-12-28). -->
     <MajorUpgrade DowngradeErrorMessage="A newer version of RustPinyin is already installed."
-                  Schedule="afterInstallInitialize" />
+                  Schedule="afterInstallInitialize" IgnoreLanguage="yes" />
 
     <Property Id="ENABLE_FOR_USER" Value="1" Secure="yes" />
 

@@ -47,6 +47,9 @@ const WINDOW_CLASS: &str = "RustPinyin.CandidateWindow";
 /// The seam exports (fix_note.md §6).
 const SEAM_SHOW: &str = "RpyTestShowCandidateWindow";
 const SEAM_DESTROY: &str = "RpyTestDestroyCandidateWindow";
+/// The user-layer read seam (fix note 0005 §6 test 2), pinned in `broker_c47_read.rs`. Listed here only so the A.6
+/// check below covers it.
+const SEAM_READ_USER_LAYER: &str = "RpyTestReadUserLayer";
 
 const S_OK: i32 = 0;
 const S_FALSE: i32 = 1;
@@ -598,13 +601,13 @@ fn pe_export_names(path: &Path) -> Vec<String> {
         .collect()
 }
 
-/// A.6 (fix_note.md §4, §6 test 4). The shipped `rpy_tip.dll` does not export the test seam: it exists only in
-/// a DLL built with the `test-seam` feature.
+/// A.6 (fix_note.md §4, §6 test 4; fix note 0005 §6 test 2). The shipped `rpy_tip.dll` does not export the test
+/// seam: it exists only in a DLL built with the `test-seam` feature.
 #[test]
 fn a6_release_dll_has_no_test_seam() {
     let path = bin_path("rpy_tip.dll");
     let names = pe_export_names(&path);
-    for seam in [SEAM_SHOW, SEAM_DESTROY] {
+    for seam in [SEAM_SHOW, SEAM_DESTROY, SEAM_READ_USER_LAYER] {
         assert!(
             !names.iter().any(|n| n == seam),
             "A.6: the release rpy_tip.dll ({}) does not export {seam}; the seam is built only with the \

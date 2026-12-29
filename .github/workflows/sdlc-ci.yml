@@ -124,6 +124,12 @@ jobs:
           $env:RPY_SEAM_DLL = Join-Path $env:GITHUB_WORKSPACE 'target/seam/release/rpy_tip.dll'
           cargo test -p rpy-acceptance --release --locked --test tip_unload -- --ignored
           if ($LASTEXITCODE -ne 0) { throw 'C-71/C-68: the candidate window does not survive a DLL reload, or DllCanUnloadNow is wrong.' }
+          # C-47 (fix_notes/0005 §6 test 2, D-2 B): the TIP's own user-layer read through the seam DLL; test wiring only.
+          cargo test -p rpy-acceptance --release --locked --test broker_c47_read -- --ignored --test-threads=1
+          if ($LASTEXITCODE -ne 0) { throw 'C-47: the TIP cannot read the published user-layer section through its own open and owner check (see the step and is_elevated() in the message).' }
+          # C-59/C-60/C-61/INV-16/E-26 (fix_notes/0006 §6, D-3 i): in-process TSF host driving a temp copy of the release DLL; test wiring only.
+          cargo test -p rpy-acceptance --release --locked --test tip_tsf_host -- --ignored --test-threads=1 --nocapture
+          if ($LASTEXITCODE -ne 0) { throw 'C-59/C-60/C-61/INV-16/E-26: keys are not handled as the contract says in the in-process TSF host, or the host is INCONCLUSIVE (see the log).' }
       - name: Smoke tests compile (not run; they run on staging in Phase 4)
         run: cargo test -p rpy-smoke --no-run --locked
 
@@ -166,6 +172,17 @@ jobs:
           $env:RPY_SMOKE_MSI = $msis[0].FullName
           cargo test -p rpy-acceptance --locked --test install_acl -- --ignored
           if ($LASTEXITCODE -ne 0) { throw 'C-85: the built MSI does not grant BUILTIN\Users read and execute on the install folder.' }
+      # C-87 (fix_note.md §6, test 2): the locked CI-only test reads the Upgrade and Property tables of the MSI
+      # built above and checks that the upgrade and downgrade rows find an installed RustPinyin of any language. The
+      # portable test of the same rule runs in the acceptance step.
+      - name: Check the built MSI's major upgrade rows (C-87, CI only)
+        shell: pwsh
+        run: |
+          $msis = @(Get-ChildItem -Path target/installer -Filter 'RustPinyin-*.msi')
+          if ($msis.Count -ne 1) { throw "Expected one RustPinyin-*.msi in target/installer, found $($msis.Count)." }
+          $env:RPY_SMOKE_MSI = $msis[0].FullName
+          cargo test -p rpy-acceptance --locked --test major_upgrade -- --ignored
+          if ($LASTEXITCODE -ne 0) { throw 'C-87: the built MSI does not detect an installed RustPinyin of every language as a major upgrade.' }
       # Unsigned unless the signing secret is configured (C-88); the release step attaches the same files.
       - name: Upload the MSI
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

@@ -51,8 +51,8 @@ fn main() {
     println!("cargo:rustc-cdylib-link-arg=/DEF:{}", def.display());
 }
 
-/// The exports of `rpy_tip.dll` (A.6). Nothing else is exported. The two test-seam exports (fix_note.md §6) are listed
-/// only when the `test-seam` feature is on, so the release DLL never has them.
+/// The exports of `rpy_tip.dll` (A.6). Nothing else is exported. The three test-seam exports (fix_note.md §6, and fix
+/// note 0005 §6 test 2) are listed only when the `test-seam` feature is on, so the release DLL never has them.
 fn def_file() -> String {
     let mut def = String::from(
         "LIBRARY rpy_tip
@@ -64,7 +64,9 @@ EXPORTS
 ",
     );
     if env::var_os("CARGO_FEATURE_TEST_SEAM").is_some() {
-        def.push_str("    RpyTestShowCandidateWindow\n    RpyTestDestroyCandidateWindow\n");
+        def.push_str(
+            "    RpyTestShowCandidateWindow\n    RpyTestDestroyCandidateWindow\n    RpyTestReadUserLayer\n",
+        );
     }
     def
 }

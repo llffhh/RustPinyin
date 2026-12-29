@@ -265,9 +265,19 @@ fn is_valid_section_name(name: &str) -> bool {
         && !rest.contains('\0')
 }
 
+/// READ_CONTROL (winnt.h): the right to read the section's security descriptor. The owner check needs it (fix note
+/// 0005 R5). It is the only right the TIP asks for besides map-read.
+const READ_CONTROL: u32 = 0x0002_0000;
+
 /// Maps the shared section read-only and copies its bytes without constructing `&[u8]` over shared memory
 /// (C-47, SEC-03). The name, owner SID, and size are validated before mapping.
-fn read_section(name: &str, size: u64) -> Result<Vec<u8>, &'static str> {
+///
+/// The section is opened with map-read and READ_CONTROL and nothing else (fix note 0005 R5). Without READ_CONTROL the
+/// owner check cannot read the owner and fails, so READ_CONTROL is the minimum the open needs. The owner check stays
+/// fail-closed: any error or a different owner gives E-03 and no bytes.
+///
+/// `pub(crate)` only so the test seam (`seam.rs`, feature `test-seam`) can call this same function.
+pub(crate) fn read_section(name: &str, size: u64) -> Result<Vec<u8>, &'static str> {
     if !is_valid_section_name(name) {
         return Err("E-03");
     }
@@ -277,7 +287,9 @@ fn read_section(name: &str, size: u64) -> Result<Vec<u8>, &'static str> {
     let len = size as usize;
     let wide = HSTRING::from(name);
     // SAFETY: the name is a valid wide string for the call; the handle is closed below.
-    let handle = unsafe { OpenFileMappingW(FILE_MAP_READ.0, false, &wide) }.map_err(|_| "E-03")?;
+    let handle = unsafe { OpenFileMappingW(FILE_MAP_READ.0 | READ_CONTROL, false, &wide) }
+        .map_err(|_| "E-03")?;
+    // Fail closed (SEC-03, fix note 0005 R2): an error reading the owner is not a match.
     let owner_ok = rpy_core::win::section_owner_matches_self(handle).unwrap_or(false);
     if !owner_ok {
         // SAFETY: `handle` came from `OpenFileMappingW` above.
@@ -413,5 +425,15 @@ mod tests {
             Err("E-05")
         );
         assert_eq!(read_section(r"Local\rpy-valid", 0), Err("E-05"));
+    }
+
+    #[test]
+    fn read_section_fails_closed_when_the_section_cannot_be_opened() {
+        // Fix note 0005 R2, R5: the open (map-read plus READ_CONTROL) is refused for a name that does not exist, so
+        // no owner check runs and no bytes are read. The E-03 is the same as for any other refused open.
+        assert_eq!(
+            read_section(r"Local\rpy-unit-no-such-section-fix-0005", 16),
+            Err("E-03")
+        );
     }
 }

@@ -2,14 +2,14 @@
 
 An open-source full-pinyin input method for Windows 11, written in Rust, using the Text Services Framework (TSF).
 
-> **Status: pre-release (v0.1.0).** The MSI is unsigned and the automated smoke suite has not yet run on a clean VM. See [CHANGELOG.md](CHANGELOG.md).
+> **Status: pre-release (v0.1.1).** The MSI is unsigned and the automated smoke suite has not yet run on a clean VM. See [CHANGELOG.md](CHANGELOG.md).
 
 <!-- TODO: add a screenshot of the candidate window. -->
 
 ## Features
 
 - Full-pinyin input for Windows 11 (build 22000 or later, x64), in Win32, WinUI/UWP and AppContainer apps.
-- Pinyin segmentation with `'`, initials-only abbreviation (`bj` gives 北京), optional fuzzy pairs, sentence candidates, ranking and paging.
+- Pinyin segmentation with `'`, optional initials-only abbreviation (`bj` gives 北京; off by default), optional fuzzy pairs, sentence candidates, ranking and paging.
 - A horizontal, minimal candidate window (light and dark themes, per-monitor DPI, UI Automation).
 - A learned user dictionary (import, export, clear, backups, recovery).
 - Shift switches Chinese/English; Ctrl+Shift+F switches Simplified/Traditional.

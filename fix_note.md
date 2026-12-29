@@ -1,203 +1,101 @@
-# fix_note.md — Candidate window never appears after the TIP DLL is reloaded in a running process
+# fix_note.md — Installing the next version over v0.1.0 is not a major upgrade
 
 > **Tier / path:** Standard SDLC — Fix Path, step 1 (Architect)
-> **Feature branch / worktree:** `feature/m1-pinyin-ime` — `E:\Project\RustPinyin\.claude\worktrees\m1-pinyin-ime`
-> **Design:** `design.md` revision 4 (approved). This fix does not edit it.
-> **Found in:** the MSI built at `38b3423`, installed by the user on Windows 11 build 26300 (several uninstall/install cycles on 2026-12-08; last reinstall 18:16)
-> **Date:** 2026-12-08
-> **Status:** APPROVED as a Fix path change by the user on 2026-12-08 ("Approve fix note"), including the feature-gated test seam and the COM-object counting in §4 item 3 (§9 decisions)
-> **Earlier fix notes:** `fix_notes/0001-c85-install-acl.md` (C-85 install-folder ACL; approved and done)
+> **Branch:** `claude/project-thread-bgb9co` (from main `227bdfc`)
+> **Design:** `design.md` (approved). This fix does not edit it.
+> **Found in:** `installer/RustPinyin.wxs` after commit `989a276`, compared with the released v0.1.0 MSI
+> **Date:** 2026-12-28
+> **Status:** APPROVED by the user on 2026-12-28, with §4 as a documented limitation; the 0.1.1 version bump is release work, done separately
+> **Earlier fix notes:** `fix_notes/0001-c85-install-acl.md`; `fix_notes/0002-c71-window-after-reload.md`
 
 ---
 
 ## 1. The defect
 
-Inline composition works, but **the candidate window never appears**, in any app the orchestrator tried (Notepad, Edge, File Explorer). The user cannot see the list, so in practice can only take candidate 1 (Space).
+Installing a build from the current `main` on a PC that has v0.1.0 does not replace v0.1.0. Windows Installer does not see v0.1.0 as an older version of the same product.
 
-What works:
-- Typing `nihao` in Notepad shows the underlined inline text, and Space commits `你好` (C-61).
+Evidence, from the MSI tables:
+- Commit `989a276` changed `Package/@Language` from 2052 to 1028. Nothing else about upgrade detection changed. `MajorUpgrade` is the same as in v0.1.0 (`Schedule="afterInstallInitialize"`, no `IgnoreLanguage`).
+- The released v0.1.0 MSI (read with `msiinfo` by the orchestrator): `ProductLanguage` = 2052. Its Upgrade table has two rows: {UpgradeCode `88C338F3-…`, VersionMax 0.1.0, Language 2052, Attributes 1, `WIX_UPGRADE_DETECTED`} and {VersionMin 0.1.0, Language 2052, Attributes 2, `WIX_DOWNGRADE_DETECTED`}.
+- WiX writes the package language into the Language column of both rows. So a new MSI has Language 1028 in both rows, and FindRelatedProducts skips the installed product, whose language is 2052.
+- **Version.** The workspace version (`Cargo.toml`, read by `installer/build-msi.ps1`) is still 0.1.0. The upgrade row's maximum is exclusive (Attributes 1 has no VersionMaxInclusive bit), so a 0.1.0 package would not find an installed 0.1.0 even if languages matched. The bump to 0.1.1 is release work and is not part of this fix, but the upgrade needs it.
 
-What fails, and the evidence (collected live by the orchestrator):
-- During composition in Notepad (pid 24428), `EnumWindows` found **no** window of class `RustPinyin.CandidateWindow` owned by Notepad.
-- `%LOCALAPPDATA%\RustPinyin\data\logs\broker.log` records `diag code=E-25 count=1` for every keystroke while composing.
-- The same log has earlier E-27 entries. E-27 is only queued when `CandidateWindow::show` *succeeds* with a non-host caret source (`service.rs` lines 905–910). So the window has been created and drawn at least once on this machine, earlier.
-- Every affected process was started on 2026-12-07, before the reinstall cycles of 2026-12-08. In those processes `rpy_tip.dll` was loaded, unloaded and loaded again.
-- Other processes (msedgewebview2, LINE, chrome) each own one window of the class, hidden, with an old rectangle (see §3.3: these are not proven to be stale).
+**Not reproduced.** This is worked out from the tables only. It has not been run on a machine, and the new CI MSI could not be downloaded here. The likely result today is a second "RustPinyin" entry in Settings → Apps, installed next to v0.1.0, with shared component GUIDs and file paths.
 
-### How to reproduce
-
-1. Install the MSI from `38b3423`. Select RustPinyin in Notepad and type `shi`: the candidate window appears. Commit or Escape.
-2. In the same Notepad process, make the TIP DLL unload and load again. Either:
-   - switch to another input method, wait until `rpy_tip.dll` is no longer in Notepad's module list (TSF frees unused DLLs after a delay; a Process Explorer DLL view shows it), then switch back; or
-   - uninstall and reinstall the MSI while Notepad stays open.
-3. Type `shi` again: inline text appears, but no candidate window. `broker.log` gains `diag code=E-25` per keystroke.
-4. Start a **new** Notepad and type `shi`: the window appears (expected; see the workaround, still unverified).
+### How to reproduce (expected)
+1. Install the v0.1.0 MSI. 2. Build the MSI from `main` with the version set to 0.1.1, and install it. 3. Settings → Apps lists two RustPinyin entries; `HKLM\…\Uninstall` has two product codes with the same UpgradeCode.
 
 ## 2. Clauses the defect violates
 
-| ID | What it requires | How it is violated |
+| ID | Requirement | Violation |
 |---|---|---|
-| **C-71** (Visibility) | The window is shown exactly when the engine is composing, the list is not empty, and C-67 did not hand the list to the host | All three hold (Notepad does not take the list; the log shows the TIP tried to draw), yet no window is shown for the rest of the process's life |
-| **C-68** (Never crash the host; no process-wide state) | The DLL "never changes … any other process-wide state" and must not crash the host | The DLL leaves a window class registered in the host process after it unloads, with its window procedure pointing into the unloaded image. That leftover is what breaks C-71 on the next load, and any window of the class that is still alive at unload time is a crash in the host waiting to happen (§3.3). `DllCanUnloadNow` can also return S_OK while COM objects of the DLL are still referenced (§3.4) |
-| **C-75** (Mouse), **C-76** (UIA), **C-77** (WinEvents) | Clicking, wheel paging, the UIA list and the IME WinEvents | Unreachable: there is no window |
-| **J-02** (journey) | Type `shi`: `IME_Candidate_Window` appears; `=` then `3` commits item 3 of page 2 | Fails in any process where the DLL was reloaded |
+| **C-87** Upgrade | "A major upgrade installs into a new `bin\<version>\` … The old broker is sent `Shutdown`" | No major upgrade happens: the old product is not removed and its broker is not stopped |
+| **R-11** | Install, uninstall, registration (traced to C-84–C-88) | Two products share one install folder; uninstalling one leaves the other in a broken half state |
+| **C-86** (consequence) | Uninstall removes the Run value and the install folder | With two products sharing components, that holds only after both are uninstalled |
 
-Not violated, recorded for the trace:
-- **C-78 / E-25.** E-25 is the right code when the window "could not be created or drawn" (the comment on `show`, `window.rs` lines 542–545). The defect is that the failure is self-inflicted and permanent, not that it is reported.
-- **C-58 Deactivate** ("destroys the window"). Deactivation does destroy it (`service.rs` line 474 replaces the window; `CandidateWindow::drop`, `window.rs` lines 676–685, calls `DestroyWindow`).
-- **C-69** (only the candidate window). No other window or class is created.
-- **INV-15.** Its list (DPI awareness, error mode, exception filter) is unchanged. C-68's broader "any other process-wide state" is the clause that covers the class.
+## 3. Intended correction (WHAT)
 
-## 3. Root cause
+1. A package built from this repository finds an installed RustPinyin with the same UpgradeCode **whatever its language** (2052, 1028 or any other), in both the upgrade row and the downgrade row. Any lower version is removed as a major upgrade; a higher version is refused with the existing `DowngradeErrorMessage`.
+2. The package language stays **1028** (the user's choice in `989a276`). It is not reverted.
+3. Everything else in the upgrade is unchanged: `Schedule`, version ranges, `MigrateFeatures`, the custom actions and their conditions.
 
-### 3.1 The window class is never unregistered (confirmed in the code)
+**Proposed form:** `IgnoreLanguage="yes"` on `MajorUpgrade`. The Coder may author it some other way if the outcome in item 1 holds.
+- **Verified:** in the MSI Upgrade table, "If Language is null or an empty string (""), FindRelatedProducts … detects all languages" (Microsoft Learn, *Upgrade table*).
+- **Verified in the WiX v7.0.1 source** (`src/wix/WixToolset.Core/Compiler.cs`, tag `v7.0.1`): `IgnoreLanguage="yes"` sets the language to null for the rows `MajorUpgrade` writes; without it they get `Package/@Language`. CI test 2 (§6) checks the built MSI.
 
-- `crates/rpy-tip/src/window.rs` lines 448–468: `register_class()` calls `RegisterClassExW` once per DLL load, guarded by a `static Once` (`REGISTER`) and a `static AtomicBool` (`CLASS_OK`). The class is application-local (no `CS_GLOBALCLASS`), with `hInstance` = this DLL's module handle and `lpfnWndProc` = `wnd_proc` in this DLL.
-- Nothing calls `UnregisterClassW` anywhere in `rpy-tip`, and the DLL has no `DllMain` or other process-detach handling (`lib.rs`; the four exports in `build.rs` lines 54–61).
-- `DllCanUnloadNow` (`lib.rs` lines 148–150) returns S_OK as soon as `register::live_objects() == 0`, so COM/TSF may free the DLL once the last text service instance is gone (switching input method, deactivation, uninstall).
-- Windows does not unregister a DLL's window classes when the DLL unloads; the DLL must do it. So the class stays registered in the host process, keyed by (name, module handle), with a window procedure address inside an image that is no longer mapped.
+## 4. Second-order issue: the v0.1.0 broker during the upgrade
 
-### 3.2 Why the next load cannot create the window (confirmed, with one condition)
+Analysis:
+- With `afterInstallInitialize`, RemoveExistingProducts removes v0.1.0 completely before the new product's own actions run. v0.1.0's `rpy-ctl` has no `shutdown` command, so v0.1.0's uninstall cannot stop its broker.
+- The new product's `ShutdownBroker` runs `[INSTALLFOLDER]rpy-ctl.exe shutdown` before RemoveFiles, which comes **before** InstallFiles. On an upgrade, `rpy-ctl.exe` has already been removed with the old product, and the new one is not in place yet. The action fails, and `Return="ignore"` hides the failure. This is true for any old version. For upgrades from 0.1.1 onward, the old package's own `ShutdownBroker` runs inside its removal while its `rpy-ctl` is still present, so C-87 holds there. This is reasoned from the sequence and not tested.
+- So, upgrading from v0.1.0: the v0.1.0 broker keeps running. Windows Installer may report its exe as in use (a files-in-use prompt, or a restart flag, 3010). The new `StartBroker` finds the pipe already served (E-21) and exits 0 (C-51). The old broker serves until sign-out. At the next logon the Run key starts the new broker. The IPC `PROTOCOL_VERSION` is 1 in both v0.1.0 and `main` (checked with git), so the versions can talk to each other. New TIP instances also check the broker's image path (SEC-02); if Windows Installer moved the running exe aside, they may refuse the old broker until sign-out, and learning is then unavailable until then (not tested).
 
-- On the next load the statics are fresh, so `register_class()` runs again and calls `RegisterClassExW` with the same name and the new module handle.
-- **Condition:** registration fails with `ERROR_CLASS_ALREADY_EXISTS` only when the reloaded DLL is mapped at the **same base address** (the same module handle) as before. That is the normal case when the same file is loaded again while Windows still caches its image. If the reload lands at a different base, registration succeeds and the window works. This explains why the defect hits processes that reload the same DLL, and it means the fix must not depend on the base address changing.
-- After the failure, `CLASS_OK` is false for the life of the load and the `Once` never retries: `create()` (line 489) returns None, `show()` (line 556) returns None, and `show_window` (`service.rs` lines 911–914) queues E-25 on every keystroke.
-- The evidence fits this path and not a drawing failure: had `CreateWindowExW` succeeded and only drawing failed, a hidden window of the class would exist in Notepad (`show` keeps the HWND). None does.
+**Decision (recommended): a documented limitation, not in scope.** Reasons:
+- v0.1.0 is already released and cannot be changed. Stopping its broker from the new package would need new install machinery: `rpy-ctl` carried in the Binary table and run before RemoveExistingProducts, or a different `Schedule`. Both change install sequencing, which this fix should not touch.
+- The effect is limited (typing still works; learning may pause) and ends at sign-out, and signing out and in is already a documented install step (README, walkthrough step 4).
+- v0.1.0 is a pre-release with very few installs.
 
-### 3.3 Windows that outlive an unload (latent; not observed)
+The v0.1.1 release notes say: "Upgrading from v0.1.0: sign out and in after installing. Windows may ask to close RustPinyin or to restart." **If you want this in scope instead**, say so, and I will add the Binary-table option to this note.
 
-- A window of the class that is still alive when the DLL unloads has a dangling window procedure. The next message sent to it (a broadcast, a theme or DPI change, a UIA query) executes unmapped memory inside the host: an access violation that crashes the host (C-68).
-- In normal operation this does not happen: each text service instance owns its window through `Session.window`, deactivation destroys it, and dropping the instance destroys it (`CandidateWindow::drop`). The click handler holds only a `Weak` to the core, and the sinks hold `Weak` too, so there is no `Rc` cycle that would keep a window alive.
-- It **can** happen when the last reference to a text service instance is released on a thread other than the one that created its window: `DestroyWindow` then fails (a window can only be destroyed by its own thread), the result is ignored (`let _ =`, line 681), `live_objects()` drops to 0, and the DLL may be unloaded under a live window. Apartment threading makes this unlikely but nothing enforces it.
-- **The hidden windows seen in Edge, LINE and Chrome are not proven stale.** The window is created once per instance and only hidden between compositions (`hide()`, line 629), so a hidden window with an old rectangle is normal while the DLL is still loaded in that process. They are dangling only if `rpy_tip.dll` is no longer loaded there. The orchestrator's analysis treats them as dangling; that is not established.
-
-### 3.4 Other per-process state that can outlive an unload (checked)
-
-- **No** other window class, no `SetWindowsHookEx`, no WinEvent hook (only `NotifyWinEvent`, which leaves nothing behind), no timers, no threads started by the TIP.
-- **COM objects not counted by `DllCanUnloadNow`.** Only `TextService` increments `live_objects()` (`service.rs` lines 172 and 190). These are not counted, and each has its vtable and `Release` inside the DLL:
-  - the class factory (`factory.rs`), and `LockServer` is a no-op (lines 43–45), against the COM rule that a locked server must not report it can unload;
-  - the UIA providers (`uia.rs`): handed to UI Automation through `UiaReturnRawElementProvider` (line 379) and `UiaRaiseAutomationEvent`. UIA can hold them for clients in other processes. The window never tells UIA to drop them when it is destroyed;
-  - the `ITfCandidateListUIElement` handed to the UI-element manager (`ui_element.rs`), the display-attribute objects (`display.rs`), the sinks and edit sessions (`service.rs`, `edit.rs`).
-- If any of these is released after the DLL was freed, the host crashes in `Release`. This is the same defect class as §3.3 (C-68): it is included in the fix's required outcome (§4, item 3) because the fix touches the same unload path. See §9 if you prefer to split it out.
-
-## 4. Intended correction (WHAT, not HOW)
-
-After the fix, in any host process:
-
-1. **Reload works.** After `rpy_tip.dll` is unloaded and loaded again in the same process, at the same base address or a different one, the candidate window is created and shown whenever C-71 says so. A window created by the TIP always runs the window procedure of the image that is loaded now.
-2. **Nothing of the DLL survives an unload.** When the DLL is unloaded, no window class it registered remains registered in the process, and no window of its class exists.
-3. **`DllCanUnloadNow` tells the truth.** It returns S_OK only when no window of the DLL exists, no COM object of the DLL is referenced by anyone (the class factory, the text service, sinks, UI elements, display-attribute objects, UIA providers), and the server is not locked through `LockServer`. Otherwise it returns S_FALSE. A destroyed candidate window leaves no UIA provider held on its behalf.
-4. **A creation failure is not permanent.** If the window cannot be created at one composition update (E-25), a later update tries again. E-25 stays the reported code, and inline composition continues (C-78).
-
-Not part of the correction: the window's look, placement, DPI, events and UIA tree (C-70, C-72–C-77) are unchanged. No new export ships in the release DLL (A.6 stays at exactly four exports).
+The ineffective new-product `ShutdownBroker` on upgrades is recorded for the next `design.md` revision. It is not fixed here.
 
 ## 5. Blast radius
 
-- **Who is affected today:** every process in which the TIP DLL is unloaded and loaded again:
-  - switching to another input method and back, once TSF has freed the unused DLL;
-  - uninstall then install, reinstall or repair, while apps stay open (as on the user's PC);
-  - a future major upgrade (a new `bin\<version>\` path usually maps at a new base, so it is less likely to hit §3.2, but §3.3 and §3.4 still apply to the old image).
+- **Code the fix may touch:** `installer/RustPinyin.wxs` (`MajorUpgrade` only). Test wiring only: one step in the `installer` job of `.github/workflows/sdlc-ci.yml` (§6). This follows the precedent of fix 0001.
+- **Callers / consumers:** Windows Installer FindRelatedProducts and RemoveExistingProducts; the conditions that read `WIX_UPGRADE_DETECTED` (`ShutdownBroker`) and `UPGRADINGPRODUCTCODE` (`UnregisterTip`, in the old package); `build-msi.ps1` (passes `Version`); the CI `installer` job; the release pipeline; the locked smoke test `c87_major_upgrade` (`smoke.rs`).
+- **Behaviour change:** the new package also finds RustPinyin products of other languages. Only one UpgradeCode exists, so there is nothing else for it to find.
+- **Not fixable from this side:** the v0.1.0 MSI cannot see a 1028 product. Running the v0.1.0 MSI after the upgrade installs it next to the new version and is not refused. Release-notes item.
+- **Not touched:** all crates, the IPC protocol, data formats, `design.md`, the package language, the version number.
 
-  Long-running hosts are hit hardest: Explorer, browsers and their WebView2 hosts, chat apps. The effect lasts until that process exits.
-- **Crash risk (C-68):** a host can crash when a window (§3.3) or a COM object (§3.4) of an unloaded image receives a message or a `Release`. No crash has been observed or reported. It is a latent risk.
-- **Code the fix may touch** (all in `crates/rpy-tip`):
-  - `src/window.rs`: class registration and unregistration, creation retry, window teardown, `CandidateWindow::drop`;
-  - `src/lib.rs`: `DllCanUnloadNow`, and process attach/detach handling if the Coder adds it;
-  - `src/register.rs`: the live-object count;
-  - `src/factory.rs`: `LockServer` and class-factory lifetime;
-  - `src/uia.rs`, `src/ui_element.rs`, `src/display.rs`, `src/edit.rs`, `src/service.rs`: only to count their COM objects, and for `uia.rs` to release providers when the window is destroyed;
-  - `build.rs`: only to add the test seam exports when the `test-seam` feature is on (§6);
-  - `Cargo.toml` of `rpy-tip`: the `test-seam` feature (no new dependency).
-- **Test wiring** (no product change): one CI step that builds the seam DLL and sets `RPY_SEAM_DLL` (§6). This is the same kind of test wiring the Auditor accepted in fix 0001.
-- **Callers:** TSF/COM (`DllGetClassObject`, `DllCanUnloadNow`), the text service (`service.rs` `show_window`, `deactivate`, `poison`), UI Automation clients (`WM_GETOBJECT`). Behaviour seen by callers: the window appears again after a reload; `DllCanUnloadNow` returns S_FALSE in more cases, so the DLL may stay loaded a little longer.
-- **Not touched:** the engine, dictionary, core, broker, ctl, installer, data formats, IPC, and `design.md`.
+## 6. Reproducing tests (Reviewer, step 2)
 
-## 6. Reproducing tests the Reviewer should lock (step 2)
+1. **Portable, default suite: `c87_major_upgrade_ignores_language`** (new file, for example `tests/acceptance/tests/major_upgrade.rs`, written like `install_acl.rs`). It reads `installer/RustPinyin.wxs`. There is exactly one `MajorUpgrade`; it has `IgnoreLanguage="yes"`, or the form the Reviewer pins from §3; it has no `AllowDowngrades`. `Package/@Language` is still 1028, so the fix cannot revert the LCID. Fails today.
+2. **Windows, CI only, `#[ignore]`: `c87_built_msi_upgrade_rows_detect_any_language`.** It reads the MSI named by `RPY_SMOKE_MSI` with `rpy_acceptance::win::msi_query`:
+   - `SELECT UpgradeCode, VersionMin, VersionMax, Language, Attributes, ActionProperty FROM Upgrade`.
+   - There is a `WIX_UPGRADE_DETECTED` row: UpgradeCode `{88C338F3-1FAF-4733-BD88-34636F91EAF2}`, Language null or empty, no OnlyDetect (2) and no LanguagesExclusive (1024) bits, VersionMin null, VersionMax = `ProductVersion` from the Property table.
+   - There is a `WIX_DOWNGRADE_DETECTED` row: Language null or empty, OnlyDetect set.
+   - Together these mean that every lower version, in any language, is upgraded. A null-versus-empty check must accept both; the Reviewer should confirm what `msi_query` returns for a null cell. Fails today (Language 1028).
+   - **CI wiring:** in the `installer` job, after "Build the MSI", next to the C-85 step: set `RPY_SMOKE_MSI` the same way and run `cargo test -p rpy-acceptance --locked --test major_upgrade -- --ignored`, throwing on a non-zero exit. The Reviewer may instead widen the existing C-85 step.
+3. **Manual, on the user's PC (after the version bump to 0.1.1):** with v0.1.0 installed, install the new MSI. Then check:
+   - Settings → Apps lists **one** RustPinyin, version 0.1.1;
+   - `InprocServer32` points at `bin\0.1.1\rpy_tip.dll`;
+   - `bin\0.1.0\` is gone, or goes at the next restart;
+   - sign out and in: one `rpy-broker.exe` is running, and typing `shi` in Notepad shows the list;
+   - running the 0.1.1 MSI again offers Repair/Remove, not a second install.
 
-Each names its clause IDs. Tests 1–3 fail at `38b3423`.
+   Known and accepted under §4: before sign-out the old broker may still be running.
+- The locked smoke test `c87_major_upgrade` (staging) is unchanged. Its "old broker is shut down" assertion is expected to fail with v0.1.0 as the base (§4). It applies to two builds of the fixed code (0.1.1 → a later build).
 
-### The seam (pinned here so the Reviewer can write the tests first)
+## 7. Why this qualifies for the Fix path
 
-No existing export can create a candidate window: the window is only created during a composition in a real TSF context. The Coder adds two exports, compiled **only** with the `rpy-tip` cargo feature `test-seam`. The release build, the MSI and the CI release artifact do not enable it.
-
-- `RpyTestShowCandidateWindow() -> isize` (`extern "system"`). On the calling thread, with no owner window, it shows a candidate window for a fixed non-empty model (two candidates, highlight 0) through the same code path a composition uses (`CandidateWindow::show`). It returns the window handle, or 0 when the window could not be created or drawn (the E-25 path). The window stays alive until destroyed through the second export.
-- `RpyTestDestroyCandidateWindow(hwnd: isize) -> i32` (`extern "system"`). It destroys a window returned by the first export through the same path as deactivation, and returns 0 (S_OK), or a failing HRESULT for an unknown handle.
-
-The seam DLL is built with `cargo build -p rpy-tip --release --features test-seam --target-dir target/seam`. The tests find it through `RPY_SEAM_DLL`. When the variable is not set, they fail with a clear message, like the C-24 and `RPY_SMOKE_MSI` tests. A copy of the DLL in a temporary directory is fine, as long as both loads in a test use the same file.
-
-If the Reviewer finds a way to drive the real COM path in-process (a thread manager, a context and a key) without a seam, it may use that instead and drop the seam from the Coder's items.
-
-### Tests
-
-1. **Acceptance, Windows, CI (windows-2025, non-elevated): `c71_c68_candidate_window_after_dll_reload`.**
-   - `LoadLibraryW(RPY_SEAM_DLL)`; record the module base.
-   - `RpyTestShowCandidateWindow()` returns a non-zero handle; destroy it; `DllCanUnloadNow()` returns S_OK.
-   - `FreeLibrary`; assert the module is no longer loaded (precondition).
-   - Assert `GetClassInfoExW(old base, "RustPinyin.CandidateWindow")` fails: the class is gone (§4 item 2). Fails today.
-   - `LoadLibraryW` the same file again. Precondition: the base is the same as before. If it is not, repeat the unload/load cycle a few times; if the base never repeats, fail as "inconclusive: the reload never mapped at the same base", because only the same-base case reproduces §3.2.
-   - `RpyTestShowCandidateWindow()` returns a non-zero handle (§4 item 1). Fails today (returns 0).
-   - Destroy, `FreeLibrary`.
-2. **Acceptance, Windows, CI: `c68_dllcanunloadnow_false_while_a_window_exists`.**
-   - Load the seam DLL; show a window; assert `DllCanUnloadNow()` returns S_FALSE (1) while it exists. Fails today (S_OK, because no `TextService` exists).
-   - Destroy it; assert S_OK.
-   - `FreeLibrary`; assert no window of class `RustPinyin.CandidateWindow` exists on the test thread (`EnumThreadWindows`) or in the test process.
-   - The test never frees the DLL while a window exists: that would make the test process run unmapped code.
-3. **Acceptance, Windows, CI, on the release DLL (`RPY_BIN_DIR`, as `tip.rs` does): `c68_dllcanunloadnow_counts_factory_and_locks`.**
-   - `DllGetClassObject(CLSID_TEXT_SERVICE, IID_IClassFactory)`; while the factory is held, `DllCanUnloadNow()` returns S_FALSE. Fails today.
-   - Release the factory: S_OK.
-   - Get the factory, `LockServer(TRUE)`, release the factory: S_FALSE. Fails today. `LockServer(FALSE)` (on a fresh factory reference, released afterwards): S_OK.
-   - `CreateInstance` a text service, hold it: S_FALSE (passes today; kept as a guard). Release: S_OK.
-4. **Acceptance, Windows, CI, guard: `a6_release_dll_has_no_test_seam`.** The release `rpy_tip.dll` from `RPY_BIN_DIR` does not export `RpyTestShowCandidateWindow` or `RpyTestDestroyCandidateWindow`. Passes today; it keeps the seam out of the shipped DLL.
-5. **Smoke, staging VM, after install (manual or scripted, not CI): `c71_j02_candidate_window_after_input_method_round_trip`.**
-   - Start Notepad, select RustPinyin, type `shi`: `IME_Candidate_Window` is visible (as J-02).
-   - Switch the input method to another keyboard. Wait until `rpy_tip.dll` is no longer in Notepad's module list (poll for up to a few minutes; TSF frees unused DLLs on its own schedule). If it never unloads, record the test as inconclusive, not passed.
-   - Switch back, type `shi`: `IME_Candidate_Window` is visible again. Then run J-02's paging and selection.
-   - Repeat with an uninstall and reinstall of the MSI while the same Notepad stays open.
-6. **Manual (Auditor review plus a Phase 4 check), no automated test: the UIA part of §4 item 3.** Inspect the candidate window with Accessibility Insights (or run Narrator) during a composition, close the composition, switch the input method away until the DLL unloads, then back. Notepad and the inspecting tool do not crash, and the list appears again. Reason it is manual: UIA's provider lifetime cannot be observed reliably from a test.
-
-Why the reproducing tests run in CI and not only on staging: tests 1–4 need no install, no elevation and no TSF host. They need only a window station, which the windows-2025 runner provides (the existing renderer unit tests already draw there).
-
-## 7. Manual check for the user (after the fix ships)
-
-1. Install the fixed MSI. **Do not restart your apps.**
-2. In an app that was already running before the install (for example Edge or a Notepad window you left open), type `shi`: the candidate list appears.
-3. Switch the input method to another one (Win+Space), use it for a minute or two, then switch back to RustPinyin and type `shi`: the list still appears.
-4. Click candidate 2 in the list: it is committed.
-
-## 8. Workaround until the fix ships
-
-**UNVERIFIED** (the orchestrator could not test a fresh process because the user was away): close and restart the affected app, or sign out and in. A fresh process has no stale class, so the list should appear. Do not uninstall or reinstall again while apps are open; that is what triggers the defect. This workaround is also the decisive check of the root cause: if the list does **not** appear in a newly started Notepad, the cause is something else, and this note must be revisited before the Reviewer locks tests.
-
-## 9. Why this qualifies for the Fix path
-
-| Rule (standard_sdlc.md, Fix Path) | Holds? | Reason |
+| Rule | Holds? | Reason |
 |---|---|---|
-| An existing clause describes the correct behaviour | **Yes** | C-71 already requires the window whenever the engine composes a non-empty list that the host did not take. C-68 already forbids crashing the host and leaving process-wide state. Neither says "only in a fresh process" |
-| Section A does not change | **Yes** | No clause, error entry or invariant changes. E-25 keeps its meaning. A.6 keeps exactly four exports in the shipped DLL |
-| No schema or data migration | **Yes** | — |
-| No new dependency | **Yes** | The `test-seam` feature only gates code in `rpy-tip`; it adds no crate |
-| No trust-boundary change | **Yes** | The TIP stays in-process in the host. No new IPC, file, registry or network access |
+| An existing clause describes the correct behaviour | Yes | C-87 already requires a major upgrade, and it does not depend on the package language |
+| Section A does not change | Yes | No clause, error or invariant changes. §4 is a limitation for one source version, recorded in the release notes, not a contract change |
+| No schema or data migration | Yes | The MSI Upgrade table is installer metadata; no user data changes |
+| No new dependency | Yes | WiX 7.0.1 is already pinned |
+| No trust-boundary change | Yes | TB-6 is unchanged: the same writes and the same custom actions |
 
-**Conclusion:** it qualifies.
+**Conclusion:** it qualifies, if you accept §4 as a documented limitation. If you want C-87's "old broker is sent `Shutdown`" enforced for v0.1.0 too, this becomes a larger installer change, and I recommend the full workflow for it.
 
-**Points for the user's decision:**
-1. **The test seam.** Two test-only exports exist only in a DLL built with the `test-seam` feature, never in the shipped DLL (test 4 guards this). I treat this as test wiring, not a public-interface change. If you consider any extra export a change to A.6, the alternative is to drop tests 1 and 2 and rely on smoke test 5 alone, which runs only on staging and is slower and less reliable (it depends on when TSF frees the DLL).
-2. **Scope of §4 item 3.** The uncounted COM objects (§3.4) are the same defect class (unload safety, C-68), touch the same unload path, and are cheaper to fix now than to rediscover after a host crash. I recommend keeping them in this fix. If you prefer a narrower fix, item 3 can be cut down to "`DllCanUnloadNow` returns S_FALSE while a candidate window exists", test 3 dropped, and the rest recorded as a separate fix.
-
-## 10. Other observations (not part of this fix)
-
-1. **Earlier E-27 entries.** They mean the caret rectangle came from a fallback, not the host (C-72, C-90), in at least one host. That is allowed behaviour and is reported as designed; it is unrelated to this defect. If the list appears in the wrong place after the fix, that is where to look.
-2. **The analysis this note started from** was correct on §3.1 and §3.2, with two corrections: the reload fails only when the DLL maps at the same base address (§3.2), and the hidden windows in Edge, LINE and Chrome are not shown to be dangling (§3.3). It also missed the uncounted COM objects (§3.4).
-
-## 11. Amendment (Reviewer, Fix path step 2, 2026-12-09): test wiring, locked tests, and one finding
-
-**Test wiring (no product change).** One step is added to the `lint-test` job of `.github/workflows/sdlc-ci.yml`, after the release acceptance step: it builds the seam DLL with `cargo build -p rpy-tip --release --features test-seam --target-dir target/seam`, sets `RPY_SEAM_DLL` to `target/seam/release/rpy_tip.dll`, and runs `cargo test -p rpy-acceptance --release --test tip_unload -- --ignored`. The seam is built in its own target directory, so the release DLL that tests 3–4 check and the installer job ships never contains it. The step installs and registers nothing. This is the same kind of test wiring as the C-85 step (fix_notes/0001 §4 amendment). On the GitHub-hosted runner the account is an administrator with UAC off, so "non-elevated" cannot be enforced there; the tests do nothing that depends on elevation.
-
-**Where the tests are** (locked in the fix baseline):
-- `tests/acceptance/tests/tip_unload.rs`: `c71_c68_candidate_window_after_dll_reload` (§6 test 1) and `c68_dllcanunloadnow_false_while_a_window_exists` (§6 test 2) are `#[ignore]` by default, like the CI-only C-85 MSI test, and run only in the CI step above (or locally with `RPY_SEAM_DLL` set and `--ignored`). When run, an unset `RPY_SEAM_DLL`, a missing file, or a DLL without the two seam exports fails them with a clear message. `c68_dllcanunloadnow_counts_factory_and_locks` (§6 test 3) and `a6_release_dll_has_no_test_seam` (§6 test 4) use the release DLL from `RPY_BIN_DIR` and run in the default acceptance suite.
-- `tests/acceptance/smoke/tests/smoke.rs`: `c71_j02_candidate_window_after_input_method_round_trip` (§6 test 5), staging VM only, needs `RPY_SMOKE_MSI`. It reports INCONCLUSIVE (a failure, not a pass) when TSF never frees the DLL within 11 minutes.
-- The seam signatures are pinned in the header of `tip_unload.rs`, word for word from §6. The tests identify the window by its class name `RustPinyin.CandidateWindow` (§1); the fix must keep that name.
-
-**Phase 4 manual check (§6 test 6; this is the B.7a-style manual list entry for this fix; design.md is not edited).** With the fixed MSI on the staging VM: open Notepad, type `shi`, inspect the candidate window with Accessibility Insights (or run Narrator) while the list is shown; end the composition; switch Notepad to another input method until `rpy_tip.dll` leaves its module list; switch back and type `shi`. Pass: neither Notepad nor the inspecting tool crashes, and the list appears again. Record the result in the Phase 4 report.
-
-**Finding while checking the tests (for the Coder and the Auditor; §3 is not edited).** To confirm that tests 1 and 2 fail for the defect and not for a test fault, the Reviewer built a throwaway seam DLL outside the repository (HEAD plus only the two seam exports). In the test process, `CreateWindowExW` failed with `ERROR_CANNOT_FIND_WND_CLASS` on the **first** load, before any reload. Cause: `window.rs` `wide()` (line 111) returns UTF-16 with **no terminating NUL**, and both `register_class` (line 455) and `create` (line 492) pass it as a `PCWSTR`. The class name Windows reads therefore depends on whatever memory follows the buffer, so registration and creation can use different names. With a NUL added, the first load worked and the tests failed exactly on the defect: test 1 on the leftover class and the failed same-base reload, test 2 on `DllCanUnloadNow` returning S_OK under a live window. A minimal unregister-and-count change then made both pass, three runs in a row. This is a second cause of E-25 under C-71, independent of reloads. It is inside this fix's required outcome (§4 item 1) and blast radius (`window.rs`). It also means the §8 workaround (restart the app) may not always work.
+**For your decision:** (1) approve §4 as a documented limitation, or bring it into scope; (2) confirm the 0.1.1 version bump is done at release time and not in this fix.

@@ -551,6 +551,13 @@ fn c48_c47_welcome_is_first_frame_under_publish_load() {
 /// subscribed Ctl client would receive many pushes.
 const CTL_CLIENTS: usize = 4;
 const CTL_LISTEN: Duration = Duration::from_millis(1500);
+/// How long a Ctl client waits for its Status reply under the 32-publisher load. No design.md clause bounds the
+/// Status reply time (C-53), so this is a harness wait, not an oracle. 2 s (`STATUS_WAIT`) was too short on a
+/// runner that was about 3.5 times slower than usual (CI job 161685985307: two of four Ctl clients, no push, no
+/// publisher error). A lost reply still fails after 10 s; pushes that arrive during the wait are still counted, so
+/// a longer wait can only see more C-47 violations, never fewer. The test stays bounded: the Ctl threads run in
+/// parallel, each at most CONNECT_WAIT + CTL_LISTEN + CTL_STATUS_WAIT (about 22 s).
+const CTL_STATUS_WAIT: Duration = Duration::from_secs(10);
 
 /// What a non-Tip connection received while the load ran.
 struct Listened {
@@ -597,7 +604,7 @@ fn listen_ctl(pipe: &str, i: usize) -> Listened {
         out.other.push("disconnected before Status".into());
         return out;
     }
-    let end = Instant::now() + STATUS_WAIT;
+    let end = Instant::now() + CTL_STATUS_WAIT;
     loop {
         match raw.recv(end.saturating_duration_since(Instant::now())) {
             Some(Ok(Response::UserLayerChanged { .. })) => out.pushes += 1,
