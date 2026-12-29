@@ -863,7 +863,7 @@ Coder checkpoint: the commit that adds this line, 2026-12-28, trigger: first Cod
 - [x] **(D-3) Section owner (`rpy-broker`, `section.rs` `create`)**: the section's owner is the broker's user SID whatever the token's default owner is; the section unit tests are adapted (fix note §3 R6, §5)
 - [x] **TIP section read (`rpy-tip`, `broker_link.rs` `read_section`)**: opens with map-read plus READ_CONTROL only, keeps the owner check fail-closed (every failure gives E-03, no layer), maps read-only; `BrokerLink::user_layer` returns the published layer (fix note §3 R1, R2, R5)
 - [x] **(D-2 B) Test seam (`rpy-tip`, `seam.rs`, `build.rs`, feature `test-seam` only)**: one export that reads a section by name and size through the same function `BrokerLink::user_layer` uses, as pinned by the Reviewer in step 2; absent from the release DLL (fix note §6 test 2)
-- [ ] The reproducing tests and guards locked by the Reviewer (fix note §6) pass, and so do the full acceptance suite (excluding `smoke/`) and every unit test (Fix path regression check)
+- [x] The reproducing tests and guards locked by the Reviewer (fix note §6) pass, and so do the full acceptance suite (excluding `smoke/`) and every unit test (Fix path regression check)
 - [x] The diff stays within `crates/rpy-broker/src/section.rs`, `crates/rpy-tip/src/broker_link.rs` and, only if needed and still fail-closed, `crates/rpy-core/src/win.rs` `section_owner_matches_self`; plus, with D-2 B, `crates/rpy-tip/src/seam.rs` and `crates/rpy-tip/build.rs` (Fix path scope check)
 - **Manual check (user's PC, Phase 4):** fix note §1 / §6. A word learned in one Notepad is candidate 1 in a new Notepad; `broker.log` shows no new `diag code=E-03`.
 
@@ -937,7 +937,7 @@ Coder checkpoint (fix 0005): the commit that adds this line, 2026-12-28, trigger
 - [x] **Key decisions (`rpy-tip`, `service.rs` `key_down`, `toggle_script`, `feed_shift`, `test_key`)**: a stale policy is re-read before the eat decision at OnKeyDown, OnPreservedKey and a Shift tap, idle or composing; idle keys still always re-read (fix note §3 R3, R6)
 - [x] **Policy off or refused read during a composition (`rpy-tip`, `service.rs`)**: the key is not eaten; the engine resets without learning, the window hides, the UI element ends, inline text stays (fix note §3 R4, R5; D-4)
 - [x] **(D-3 i) CI wiring (`.github/workflows/sdlc-ci.yml`, seam step only)**: runs the Reviewer's `tip_tsf_host` tests with `--ignored`; test wiring only (fix note §6, §9). Done by the Reviewer in the baseline commit (one `cargo test … --test tip_tsf_host -- --ignored --test-threads=1 --nocapture` line, its `$LASTEXITCODE` check and a comment). The Coder does not edit the workflow
-- [ ] The reproducing tests and guards locked by the Reviewer (fix note §6) pass, and so do the full acceptance suite (excluding `smoke/`) and every unit test (Fix path regression check)
+- [x] The reproducing tests and guards locked by the Reviewer (fix note §6) pass, and so do the full acceptance suite (excluding `smoke/`) and every unit test (Fix path regression check)
 - [x] The diff stays within `crates/rpy-tip/src/service.rs`, and only if needed `crates/rpy-tip/src/edit.rs` without behaviour change for its callers (Fix path scope check). The seam-step lines in `.github/workflows/sdlc-ci.yml` and the `windows` features added to `tests/acceptance/Cargo.toml` are part of the Reviewer's baseline, not of the Coder's diff
 - **Manual check (user's PC, Phase 4):** fix note §6. In the app that failed and in Notepad: `nihao`+Space gives `你好`; J-03; Ctrl+Shift+F after a commit toggles (J-05); a password field receives raw keys.
 
@@ -1007,7 +1007,7 @@ Coder checkpoint (fix 0006): the commit that adds this line, 2026-12-28, trigger
 - [x] **Reviewer, re-baseline:** add locked tests 6b, 7b, 8 and 9 to `tip_tsf_host.rs` (TestKeyDown-only password and refused-read routes; refused-at-test, granted-at-KeyDown; fresh-policy TestKeyDown guard); confirm red on windows-2025; record the new baseline SHA here
 - [x] **TestKeyDown re-read during a composition (`rpy-tip`, `service.rs` `test_key`)**: a re-read that disallows composition or is refused returns FALSE and ends the composition as R4/R5 (reset without learning, window hidden, UI element ended, inline text kept); a fresh or allowed policy has no composition effect (fix note §10)
 - [x] **One keystroke, one answer (`rpy-tip`, `service.rs` `key_down`)**: the OnKeyDown for the same keystroke after an OnTestKeyDown that ended a composition under R4/R5 is not eaten and starts no composition; the next keystroke follows the idle rule (fix note §10 R7)
-- [ ] The new and existing `tip_tsf_host` tests, the full acceptance suite (excluding `smoke/`) and every unit test pass; the diff stays within `crates/rpy-tip/src/service.rs`
+- [x] The new and existing `tip_tsf_host` tests, the full acceptance suite (excluding `smoke/`) and every unit test pass; the diff stays within `crates/rpy-tip/src/service.rs`
 
 **Re-baseline (Reviewer, 2026-12-28):** `tip_tsf_host.rs` gains `inv16_c62_password_while_composing_ends_it_at_testkeydown` (6b), `e26_c61_refused_reread_at_testkeydown_resets_the_engine` (7b), `c59_r7_refused_at_test_granted_at_keydown_is_not_eaten` (8) and `c59_fresh_testkeydown_has_no_composition_effect` (9, guard). 6b and 7b use a TestKeyDown-only route. The C-60 test fix: the isolated `data\` folder now gets a synthetic lexicon (发展/你/你好/好, Simplified text) and converter (发展→發展, 发→發) built with `rpy-dict`, instead of `target/rpy-data`. The real lexicon stores Traditional text (发展 is absent), so the script check could not tell the scripts apart. The check is now strict: a first commit without 发展/發展 fails. That the shipped lexicon may break C-19 is a separate issue, raised with the user. The assertions of the other 8 tests are unchanged.
 
@@ -1058,4 +1058,9 @@ Coder checkpoint (fix 0006, round 2): the commit that adds this line, 2026-12-28
 - `c62_c59_focus_change_while_composing_then_compose_in_the_new_document`: green expected now; red before the fix on the KeyDown-only words (the C-62 part was green).
 - `c58_c59_tip_activated_in_a_focused_document_composes_before_and_after_a_switch`, the user's sequence: green expected now. Before the fix it was green before the switch (`activate` advises no edit sink) and red after it on the KeyDown-only route.
 - `c59_c61_late_layout_and_selection_notifications_keep_composing`: green expected now; red before the fix on both routes, provided TSF reports the late `OnSelectionChange` as an edit.
-- New baseline SHA: to be recorded when this is committed and CI runs.
+- New baseline SHA: `751d73e9d1edad3dcc7589afc7af5d19dd7ccf4b`; green on windows-2025 (CI run 52284836124).
+
+### Regression and manual check closed: fixes 0005 and 0006 (orchestrator, 2026-12-29)
+- **Windows CI:** run 52284836124 on `751d73e` is green in every job, including the unit tests, the acceptance suite (debug and release) and the seam step with `broker_c47_read` and `tip_tsf_host`. This closes the "pending CI" entries above for `29790d1`, `ac2b902` and `4334ab4`; `crates/` has not changed since `4334ab4`.
+- **Manual check (user's PC):** all required items of `release_checklist.md` pass, reported by the user on 2026-12-29. Optional items C3 and D1-D3: not run.
+- **Not done:** the smoke suite on a staging VM, and publishing v0.1.1.
