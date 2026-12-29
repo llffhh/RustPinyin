@@ -4,7 +4,7 @@ All notable changes to RustPinyin are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
-## [0.1.1] - Unreleased
+## [0.1.1] - 2026-12-29
 
 Security and bug-fix release. **Pre-release:** see "Known limitations". Every v0.1.0 user should upgrade.
 Sign out and in after installing.
