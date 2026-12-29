@@ -54,6 +54,7 @@ Run on your own PC. Use the `RustPinyin-msi` artifact from the CI run of the com
 
 - **2026-12-28, A0: pass**, reported by the user: v0.1.0 was installed and not removed first; after installing, Installed apps shows one RustPinyin, version 0.1.1. Tested with the MSI from CI run 52251961829 (`e670b1c`). The later MSI from run 52259927244 (`0bd88d9`) has the same installer sources, so the result carries over.
 - **2026-12-29, all required items (A1-A3, B1-B15, C1, C2, E1): pass**, reported by the user ("all green", then confirmed that every required check passed), on their own PC. The installed product code `{ED440F5C-8383-43F5-8317-0A5EF033E8BF}` is that of the MSI from CI run 52284836124 (`751d73e`).
+- **2026-12-29, typing after a window switch (fix note 0006; not a separate item above): pass**, reported by the user after signing in again with the `751d73e` build loaded: switch to another window and back, type `nihao` without re-selecting RustPinyin, then Space gives `你好`.
 - B5, last step: the known limitation in CHANGELOG (Simplified mode gives `發展`); it does not block the release.
 - C3 and D1-D3 (optional): not reported, recorded as "not run".
 - The automated smoke suite was not run on a staging VM. The v0.1.0 results are in this file at tag `v0.1.0`.
