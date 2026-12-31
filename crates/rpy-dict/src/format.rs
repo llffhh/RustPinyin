@@ -4,7 +4,7 @@
 //! xxh3-64 checksum of the body (u64). The body starts with the metadata, then the payload.
 //! Every read goes through [`Reader`], which checks bounds, so a damaged file gives E-05.
 
-use rpy_engine::{LexEntry, Syllable};
+use rpy_engine::LexEntry;
 use xxhash_rust::xxh3::xxh3_64;
 
 use crate::{DataKind, DictError, DictErrorKind, LexiconMeta};
@@ -13,14 +13,6 @@ pub const LEX_MAGIC: &[u8; 6] = b"RPYLEX";
 pub const CNV_MAGIC: &[u8; 6] = b"RPYCNV";
 pub const VERSION: u16 = 1;
 pub const HEADER_LEN: usize = 16;
-
-/// One entry record of a lexicon, decoded.
-pub struct Record {
-    pub text: String,
-    pub syllables: Vec<Syllable>,
-    pub weight: u32,
-    pub last_used: Option<u64>,
-}
 
 fn corrupt(detail: &str) -> DictError {
     DictError::new(DictErrorKind::DataCorrupt, detail)
@@ -146,6 +138,11 @@ impl<'a> Reader<'a> {
         Ok(u64::from_le_bytes(a))
     }
 
+    /// `n` raw bytes, bounds-checked.
+    pub fn bytes(&mut self, n: usize) -> Result<&'a [u8], DictError> {
+        self.take(n)
+    }
+
     pub fn str16(&mut self) -> Result<&'a str, DictError> {
         let n = usize::from(self.u16()?);
         let b = self.take(n)?;
@@ -191,37 +188,6 @@ pub fn write_record(w: &mut Writer, e: &LexEntry) -> Result<(), DictError> {
     w.u8(u8::from(e.last_used.is_some()));
     w.u64(e.last_used.unwrap_or(0));
     Ok(())
-}
-
-pub fn read_record(r: &mut Reader<'_>) -> Result<Record, DictError> {
-    let text = r.str16()?;
-    if text.is_empty() {
-        return Err(corrupt("empty entry text"));
-    }
-    let count = usize::from(r.u16()?);
-    if count == 0 {
-        return Err(corrupt("entry without syllables"));
-    }
-    let mut syllables = Vec::with_capacity(count);
-    for _ in 0..count {
-        let idx = r.u16()?;
-        syllables
-            .push(Syllable::from_index(idx).ok_or_else(|| corrupt("syllable index out of range"))?);
-    }
-    let weight = r.u32()?;
-    let flag = r.u8()?;
-    let last = r.u64()?;
-    let last_used = match flag {
-        0 => None,
-        1 => Some(last),
-        _ => return Err(corrupt("bad last_used flag")),
-    };
-    Ok(Record {
-        text: text.to_string(),
-        syllables,
-        weight,
-        last_used,
-    })
 }
 
 fn check_header(data: &[u8], magic: &[u8; 6]) -> Result<(), DictError> {

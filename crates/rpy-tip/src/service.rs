@@ -16,7 +16,7 @@ use rpy_core::{
 };
 use rpy_engine::{
     CompositionView, Engine, InputMode, Key, KeyEvent, LexiconSet, LexiconSource, Script,
-    ScriptConverter, Syllable,
+    ScriptConverter, SimplifiedConverter, Syllable,
 };
 use windows::Win32::Foundation::{E_FAIL, E_INVALIDARG, LPARAM, WPARAM};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
@@ -110,6 +110,7 @@ pub struct Session {
     secure: bool,
     system: Option<Arc<dyn LexiconSource>>,
     converter: Option<Arc<dyn ScriptConverter>>,
+    simplifier: Option<Arc<dyn SimplifiedConverter>>,
     user_layer: Option<Arc<dyn LexiconSource>>,
     broker: BrokerLink,
     shift: ShiftTapDetector,
@@ -158,6 +159,7 @@ impl Session {
             secure: false,
             system: None,
             converter: None,
+            simplifier: None,
             user_layer: None,
             broker: BrokerLink::new(),
             shift: ShiftTapDetector::new(),
@@ -342,7 +344,7 @@ fn activate(core: &Rc<Core>, ptim: &ITfThreadMgr, tid: u32) -> Result<()> {
             system: system.lexicon.clone(),
             user: None,
             converter: system.converter.clone(),
-            simplifier: None,
+            simplifier: system.simplifier.clone(),
         },
     )
     .ok();
@@ -433,6 +435,7 @@ fn activate(core: &Rc<Core>, ptim: &ITfThreadMgr, tid: u32) -> Result<()> {
     s.secure = secure;
     s.system = system.lexicon;
     s.converter = system.converter;
+    s.simplifier = system.simplifier;
     s.broker_exe = dir.as_deref().map(broker_exe_for);
     s.pending_diag = system
         .failures
@@ -566,6 +569,10 @@ fn deactivate(core: &Rc<Core>) -> Result<()> {
         s.ime_open = true;
         s.engine = None;
         s.user_layer = None;
+        // C-102: this instance's hold on the shared system data ends here.
+        s.system = None;
+        s.converter = None;
+        s.simplifier = None;
         s.cached_style = None;
         s.ended_at_test = None;
     }
@@ -850,7 +857,7 @@ fn prepare_broker(core: &Core, budget: IpcBudget) {
                     system: s.system.clone(),
                     user: s.user_layer.clone(),
                     converter: s.converter.clone(),
-                    simplifier: None,
+                    simplifier: s.simplifier.clone(),
                 });
             }
         }

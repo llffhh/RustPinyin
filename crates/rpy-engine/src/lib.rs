@@ -249,10 +249,11 @@ impl MemoryConverter {
     }
 }
 
-impl ScriptConverter for MemoryConverter {
-    fn to_traditional(&self, simplified: &str) -> String {
-        let chars: Vec<char> = simplified.chars().collect();
-        let mut out = String::with_capacity(simplified.len());
+impl MemoryConverter {
+    /// C-25: at each position the longest phrase key that matches, then the character table, else the character.
+    fn convert(&self, text: &str) -> String {
+        let chars: Vec<char> = text.chars().collect();
+        let mut out = String::with_capacity(text.len());
         let mut i = 0;
         while i < chars.len() {
             let mut matched = false;
@@ -276,10 +277,15 @@ impl ScriptConverter for MemoryConverter {
     }
 }
 
+impl ScriptConverter for MemoryConverter {
+    fn to_traditional(&self, simplified: &str) -> String {
+        self.convert(simplified)
+    }
+}
+
 impl SimplifiedConverter for MemoryConverter {
-    /// Phase 1.5 baseline stub (compile only): returns the input unchanged. The Coder implements C-25 here.
     fn to_simplified(&self, traditional: &str) -> String {
-        traditional.to_string()
+        self.convert(traditional)
     }
 }
 

@@ -117,6 +117,10 @@
       <Component Id="S2TConverter" Directory="DataFolder" Guid="F0E2646F-EEC7-4284-AEE1-D3E718C98C8D">
         <File Id="S2TConverterFile" Source="$(var.DataDir)\s2t.rpyconv" KeyPath="yes" />
       </Component>
+      <!-- C-84 (revision 5): the Traditional-to-Simplified converter, its own component with its own fixed GUID. -->
+      <Component Id="T2SConverter" Directory="DataFolder" Guid="BCDEA9DD-412E-495A-8072-9499EE288AE8">
+        <File Id="T2SConverterFile" Source="$(var.DataDir)\t2s.rpyconv" KeyPath="yes" />
+      </Component>
     </ComponentGroup>
 
     <!-- C-84, B.1a: the project licences, NOTICE, the Rime LGPL-3.0 text and sources, the OpenCC Apache-2.0 text. -->

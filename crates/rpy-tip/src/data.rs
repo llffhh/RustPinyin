@@ -2,9 +2,10 @@
 //! install's `data\` directory. The per-user settings are read from `%LOCALAPPDATA%\RustPinyin\shared\`. The
 //! TIP never writes a file (INV-12).
 
+use std::collections::HashMap;
 use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 
 /// Maximum size of `state.toml` read by the TIP (SEC-14).
 const MAX_STATE_BYTES: u64 = 4096;
@@ -16,6 +17,8 @@ use rpy_engine::{LexiconSource, Script, ScriptConverter, SimplifiedConverter};
 /// The file names under `data\` (C-27, C-66).
 pub const SYSTEM_LEXICON: &str = "system.rpylex";
 pub const CONVERTER: &str = "s2t.rpyconv";
+/// The Traditional-to-Simplified converter (design.md revision 5, C-66).
+pub const SIMPLIFIER: &str = "t2s.rpyconv";
 
 /// Candidate `data\` directories for a DLL in `dll_dir`: the installed layout (`<root>\bin\<version>\` with
 /// `<root>\data\`), then the development layout (`target\release\` beside `target\data\`).
@@ -82,18 +85,64 @@ fn read_state_bounded(path: &Path) -> Result<String, ErrorKind> {
 pub struct SystemData {
     pub lexicon: Option<Arc<dyn LexiconSource>>,
     pub converter: Option<Arc<dyn ScriptConverter>>,
-    /// The `t2s` converter (design.md revision 5/6, A.6). Compile-only stub added by the Phase 1.5 Reviewer: it is
-    /// never loaded yet (C-66, C-102 are the Coder's work).
+    /// The `t2s` converter (design.md revision 5/6, A.6).
     pub simplifier: Option<Arc<dyn SimplifiedConverter>>,
     pub failures: Vec<&'static str>,
 }
 
+/// The data loaded by this process (C-102). Each entry is held weakly: the data lives as long as some `SystemData`
+/// holds it. Keyed by the full path of the file.
+#[derive(Default)]
+struct SharedData {
+    lexicons: HashMap<PathBuf, Weak<dyn LexiconSource>>,
+    s2t: HashMap<PathBuf, Weak<dyn ScriptConverter>>,
+    t2s: HashMap<PathBuf, Weak<dyn SimplifiedConverter>>,
+}
+
+fn shared() -> MutexGuard<'static, SharedData> {
+    static SHARED: OnceLock<Mutex<SharedData>> = OnceLock::new();
+    // A panic during an earlier load does not stop later loads (C-102, C-68): a poisoned lock is still used.
+    SHARED
+        .get_or_init(|| Mutex::new(SharedData::default()))
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Returns the data already held for `key`, or loads it with `load` and remembers it weakly. A failed load is not
+/// remembered (C-102).
+fn share<T: ?Sized>(
+    held: &mut HashMap<PathBuf, Weak<T>>,
+    key: &Path,
+    load: impl FnOnce() -> Result<Arc<T>, &'static str>,
+) -> Result<Arc<T>, &'static str> {
+    if let Some(alive) = held.get(key).and_then(Weak::upgrade) {
+        return Ok(alive);
+    }
+    let fresh = load()?;
+    held.retain(|_, w| w.strong_count() > 0);
+    held.insert(key.to_path_buf(), Arc::downgrade(&fresh));
+    Ok(fresh)
+}
+
+/// Reads a whole file and closes it. Any read failure is E-03 (C-66).
 fn read_fully(path: &Path) -> Result<Vec<u8>, &'static str> {
     std::fs::read(path).map_err(|_| "E-03")
 }
 
-/// Loads the system lexicon and converter. A missing or unreadable file is E-03; a bad header is E-04; a
-/// failed check is E-05 (C-66). Either failure leaves the other part working.
+/// Reads a converter and checks its id: the TIP expects `s2t` or `t2s` (C-66). A converter for the wrong direction
+/// is E-04.
+fn load_converter(path: &Path, expected: &str) -> Result<CompiledConverter, &'static str> {
+    let conv = read_fully(path)
+        .and_then(|bytes| CompiledConverter::from_bytes(bytes).map_err(|e| e.code()))?;
+    if conv.meta().id != expected {
+        return Err("E-04");
+    }
+    Ok(conv)
+}
+
+/// Loads the system lexicon and both converters, sharing what this process already holds (C-102). A missing or
+/// unreadable file is E-03; a bad header or a converter for the wrong direction is E-04; a failed check is E-05
+/// (C-66). Each failing part leaves the others working. Every call reports its own failures.
 pub fn load_system(data_dir: Option<&Path>) -> SystemData {
     let mut out = SystemData {
         lexicon: None,
@@ -102,20 +151,34 @@ pub fn load_system(data_dir: Option<&Path>) -> SystemData {
         failures: Vec::new(),
     };
     let Some(dir) = data_dir else {
-        out.failures.push("E-03");
-        out.failures.push("E-03");
+        out.failures.extend(["E-03", "E-03", "E-03"]);
         return out;
     };
-    match read_fully(&dir.join(SYSTEM_LEXICON))
-        .and_then(|bytes| CompiledLexicon::from_bytes(bytes).map_err(|e| e.code()))
-    {
-        Ok(lex) => out.lexicon = Some(Arc::new(lex)),
+    let mut held = shared();
+    let lex_path = dir.join(SYSTEM_LEXICON);
+    let lexicon = share(&mut held.lexicons, &lex_path, || {
+        let bytes = read_fully(&lex_path)?;
+        let lex = CompiledLexicon::from_bytes(bytes).map_err(|e| e.code())?;
+        Ok(Arc::new(lex) as Arc<dyn LexiconSource>)
+    });
+    match lexicon {
+        Ok(lex) => out.lexicon = Some(lex),
         Err(code) => out.failures.push(code),
     }
-    match read_fully(&dir.join(CONVERTER))
-        .and_then(|bytes| CompiledConverter::from_bytes(bytes).map_err(|e| e.code()))
-    {
-        Ok(conv) => out.converter = Some(Arc::new(conv)),
+    let s2t_path = dir.join(CONVERTER);
+    let s2t = share(&mut held.s2t, &s2t_path, || {
+        load_converter(&s2t_path, "s2t").map(|c| Arc::new(c) as Arc<dyn ScriptConverter>)
+    });
+    match s2t {
+        Ok(conv) => out.converter = Some(conv),
+        Err(code) => out.failures.push(code),
+    }
+    let t2s_path = dir.join(SIMPLIFIER);
+    let t2s = share(&mut held.t2s, &t2s_path, || {
+        load_converter(&t2s_path, "t2s").map(|c| Arc::new(c) as Arc<dyn SimplifiedConverter>)
+    });
+    match t2s {
+        Ok(conv) => out.simplifier = Some(conv),
         Err(code) => out.failures.push(code),
     }
     out
@@ -199,11 +262,12 @@ mod tests {
     }
 
     #[test]
-    fn missing_data_dir_reports_e03_twice() {
+    fn missing_data_dir_reports_e03_three_times() {
         let d = load_system(None);
         assert!(d.lexicon.is_none());
         assert!(d.converter.is_none());
-        assert_eq!(d.failures, vec!["E-03", "E-03"]);
+        assert!(d.simplifier.is_none());
+        assert_eq!(d.failures, vec!["E-03", "E-03", "E-03"]);
     }
 
     #[test]
@@ -211,7 +275,7 @@ mod tests {
         let dir = std::env::temp_dir().join("rpy-tip-no-such-data-dir-for-unit-test");
         let d = load_system(Some(&dir));
         assert!(d.lexicon.is_none());
-        assert_eq!(d.failures, vec!["E-03", "E-03"]);
+        assert_eq!(d.failures, vec!["E-03", "E-03", "E-03"]);
     }
 
     #[test]
@@ -224,11 +288,12 @@ mod tests {
         )
         .unwrap();
         std::fs::write(dir.join(CONVERTER), b"junk").unwrap();
+        std::fs::write(dir.join(SIMPLIFIER), b"junk").unwrap();
         let d = load_system(Some(&dir));
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(d.lexicon.is_none());
         assert!(d.converter.is_none());
-        assert_eq!(d.failures.len(), 2);
+        assert_eq!(d.failures.len(), 3);
         assert!(
             d.failures.iter().all(|c| *c == "E-04" || *c == "E-05"),
             "{:?}",
@@ -276,5 +341,86 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(s.failures, vec!["E-15"]);
         assert_eq!(s.script, Script::Simplified);
+    }
+
+    /// Writes a converter with the given id into a fresh file under the temp dir, for one test.
+    fn converter_file(name: &str, id: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("rpy-tip-unit-{}-{}", name, std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let meta = rpy_dict::LexiconMeta {
+            kind: rpy_dict::DataKind::Converter,
+            id: id.into(),
+            license: "Apache-2.0".into(),
+            source: "unit test".into(),
+        };
+        let bytes = rpy_dict::compile_converter(
+            &meta,
+            &[("后面".into(), vec!["後面".into()])],
+            &[('后', vec!['後'])],
+        )
+        .unwrap();
+        let path = dir.join("converter.rpyconv");
+        std::fs::write(&path, bytes).unwrap();
+        path
+    }
+
+    #[test]
+    fn a_converter_for_the_wrong_direction_is_e04() {
+        let s2t = converter_file("s2t-direction", "s2t");
+        assert!(load_converter(&s2t, "s2t").is_ok());
+        assert_eq!(load_converter(&s2t, "t2s").err(), Some("E-04"));
+        let t2s = converter_file("t2s-direction", "t2s");
+        assert!(load_converter(&t2s, "t2s").is_ok());
+        assert_eq!(load_converter(&t2s, "s2t").err(), Some("E-04"));
+        std::fs::remove_dir_all(s2t.parent().unwrap()).unwrap();
+        std::fs::remove_dir_all(t2s.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_missing_converter_is_e03() {
+        let missing = std::env::temp_dir().join("rpy-tip-no-such-converter-for-unit-test.rpyconv");
+        assert_eq!(load_converter(&missing, "s2t").err(), Some("E-03"));
+    }
+
+    #[test]
+    fn shared_data_is_reused_while_held_and_loaded_again_after_release() {
+        let mut held: HashMap<PathBuf, Weak<String>> = HashMap::new();
+        let key = Path::new("/no/such/shared-data-key.rpylex");
+        let mut loads = 0;
+        let a = share(&mut held, key, || {
+            loads += 1;
+            Ok(Arc::new("first".to_string()))
+        })
+        .unwrap();
+        let b = share(&mut held, key, || {
+            loads += 1;
+            Ok(Arc::new("second".to_string()))
+        })
+        .unwrap();
+        assert!(Arc::ptr_eq(&a, &b), "one copy per process while it is held");
+        assert_eq!(loads, 1);
+        drop(a);
+        drop(b);
+        let c = share(&mut held, key, || {
+            loads += 1;
+            Ok(Arc::new("third".to_string()))
+        })
+        .unwrap();
+        assert_eq!(loads, 2, "released data is loaded again");
+        assert_eq!(c.as_str(), "third");
+    }
+
+    #[test]
+    fn a_failed_load_is_not_remembered() {
+        let mut held: HashMap<PathBuf, Weak<String>> = HashMap::new();
+        let key = Path::new("/no/such/failed-load-key.rpyconv");
+        assert_eq!(share(&mut held, key, || Err("E-03")).err(), Some("E-03"));
+        assert!(
+            !held.contains_key(key),
+            "a failed load leaves nothing behind (C-102)"
+        );
+        let ok = share(&mut held, key, || Ok(Arc::new("loaded".to_string()))).unwrap();
+        assert_eq!(ok.as_str(), "loaded");
     }
 }
