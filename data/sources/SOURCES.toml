@@ -28,10 +28,12 @@ name = "opencc"
 repo = "https://github.com/BYVoid/OpenCC"
 commit = "f850085cf06f08a0a952336b60eccd9d182ab082"
 license = "Apache-2.0"
-use = "Simplified-to-Traditional converter (OpenCC standard s2t)"
+use = "Simplified-to-Traditional (s2t) and Traditional-to-Simplified (t2s) converters (OpenCC standard)"
 notice = "Upstream has no NOTICE file at this commit; attribution is kept in licenses/ and the README."
 files = [
   { path = "opencc/STPhrases.txt", upstream = "data/dictionary/STPhrases.txt", sha256 = "0a429c3c4cdba6d7a6fb773f20dca4d53c167c7d019bea05e14b5d24a22dea61" },
   { path = "opencc/STCharacters.txt", upstream = "data/dictionary/STCharacters.txt", sha256 = "a0ca1601c70648cf48b33c3c6210ccbecc5c7eead4b4c3daf76587ba2c03582b" },
+  { path = "opencc/TSPhrases.txt", upstream = "data/dictionary/TSPhrases.txt", sha256 = "1b1e60a3d50492bc088bcd4372152570b5f0ccbe2ded0b66c90b6b8eeb5f849f" },
+  { path = "opencc/TSCharacters.txt", upstream = "data/dictionary/TSCharacters.txt", sha256 = "9ff46a7d30e5765375eb13d33f2b03a34d298913caf2b120380679f33ae1642d" },
   { path = "opencc/LICENSE", upstream = "LICENSE", sha256 = "b534e465949558eec2597b04f5092b5e161236a68dfbfd04d547592ac3964308" },
 ]

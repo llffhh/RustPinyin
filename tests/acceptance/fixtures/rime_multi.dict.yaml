@@ -1,0 +1,63 @@
+# Rime dictionary excerpt for the revision 5 rpy-dictc acceptance tests (design.md C-96, C-97).
+# Not the real luna_pinyin data. Shares are percentages as in the pinned dict; a line with no weight has share 100%.
+---
+name: luna_pinyin
+version: "0.0.0-test"
+sort: by_weight
+use_preset_vocabulary: true
+...
+
+都	dou	94.64%
+都	du	5.36%
+是	shi
+行	hang	8.22%
+行	xing	91.78%
+人	ren
+和	he	99.97%
+和	huo	0.02%
+平	ping
+覺	jiao	21.83%
+覺	jue	78.17%
+乾	gan	21.58%
+乾	qian	78.42%
+着	zhao	4.25%
+着	zhe	93.74%
+着	zhuo	2.02%
+著	zhao	4.25%
+著	zhe	93.74%
+著	zhu	90.38%
+著	zhuo	2.02%
+看	kan
+作	zuo
+名	ming
+了	le	98.90%
+了	liao	1.10%
+解	jie
+了解	liao jie
+啊	a	1%
+啊	e	2%
+重	chong	3%
+重	zhong	3%
+要	yao
+于	xu	0%
+于	yu	100%
+於	wu	0%
+於	yu	100%
+老	lao
+板	ban
+闆	ban
+制	zhi
+製	zhi
+考	kao
+覈	he
+糉	zong
+脣	chun
+癡	chi
+皁	zao
+竈	zao
+爲	wei
+繰	qiao	30
+繰	sao	60%
+繰	zao	0
+叒	ruo	0%
+叒	zhuo	0

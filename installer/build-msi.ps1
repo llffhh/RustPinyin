@@ -23,6 +23,7 @@ $required = @(
     (Join-Path $binDir 'rpy-ctl.exe'),
     (Join-Path $dataDir 'system.rpylex'),
     (Join-Path $dataDir 's2t.rpyconv'),
+    (Join-Path $dataDir 't2s.rpyconv'),
     (Join-Path $root 'licenses\LICENSE-MIT'),
     (Join-Path $root 'licenses\LICENSE-APACHE'),
     (Join-Path $root 'licenses\NOTICE'),
@@ -71,5 +72,6 @@ if ($env:RPY_SIGN_CERT_THUMBPRINT) {
 
 # GitHub release checksum (B.8).
 $hash = (Get-FileHash -Algorithm SHA256 $msi).Hash.ToLowerInvariant()
-"$hash  $(Split-Path $msi -Leaf)" | Set-Content -Encoding ascii "$msi.sha256"
+# C-99: one LF-terminated ASCII line (Set-Content would write CRLF on Windows PowerShell).
+[System.IO.File]::WriteAllText("$msi.sha256", "$hash  $(Split-Path $msi -Leaf)`n", [System.Text.Encoding]::ASCII)
 Write-Host "Built $msi"

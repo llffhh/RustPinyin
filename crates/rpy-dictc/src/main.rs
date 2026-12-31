@@ -3,12 +3,12 @@
 //! Exit codes: 0 success; 1 a data or I/O error (E-30 for a malformed line, with its 1-based number,
 //! or E-03 for a missing input file); 2 a usage error. No output file is left behind on failure.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use rpy_dict::{DataKind, LexiconMeta, compile_converter, compile_lexicon};
-use rpy_engine::{LexEntry, Syllable};
+use rpy_engine::{LexEntry, MemoryConverter, SimplifiedConverter, Syllable};
 
 const RIME_DEFAULT_SOURCE: &str = "rime-luna-pinyin + rime-essay (unpinned)";
 const OPENCC_DEFAULT_SOURCE: &str = "OpenCC (unpinned)";
@@ -97,10 +97,10 @@ fn main() -> ExitCode {
         Err(Failure::Usage(msg)) => {
             eprintln!("usage error: {msg}");
             eprintln!(
-                "usage: rpy-dictc rime --dict <file> --essay <file> --out <file> [--source <text>]"
+                "usage: rpy-dictc rime --dict <file> --essay <file> --out <file> [--source <text>] [--t2s-phrases <file> --t2s-chars <file>]"
             );
             eprintln!(
-                "       rpy-dictc opencc --phrases <file> --chars <file> --out <file> [--source <text>]"
+                "       rpy-dictc opencc --phrases <file> --chars <file> --out <file> [--direction s2t|t2s] [--source <text>]"
             );
             ExitCode::from(2)
         }
@@ -114,24 +114,55 @@ fn main() -> ExitCode {
 fn run(args: &[String]) -> Result<String, Failure> {
     match args.first().map(String::as_str) {
         Some("rime") => {
-            let flags = parse_flags(&args[1..], &["--dict", "--essay", "--out", "--source"])?;
+            let flags = parse_flags(
+                &args[1..],
+                &[
+                    "--dict",
+                    "--essay",
+                    "--out",
+                    "--source",
+                    "--t2s-phrases",
+                    "--t2s-chars",
+                ],
+            )?;
             let dict = required(&flags, "--dict")?;
             let essay = required(&flags, "--essay")?;
             let out = required(&flags, "--out")?;
             let source = flags
                 .get("--source")
                 .map_or(RIME_DEFAULT_SOURCE, String::as_str);
-            build_rime(dict, essay, Path::new(out), source)
+            let t2s = match (flags.get("--t2s-phrases"), flags.get("--t2s-chars")) {
+                (None, None) => None,
+                (Some(p), Some(c)) => Some((p.as_str(), c.as_str())),
+                _ => {
+                    return Err(usage(
+                        "--t2s-phrases and --t2s-chars must be given together",
+                    ));
+                }
+            };
+            build_rime(dict, essay, t2s, Path::new(out), source)
         }
         Some("opencc") => {
-            let flags = parse_flags(&args[1..], &["--phrases", "--chars", "--out", "--source"])?;
+            let flags = parse_flags(
+                &args[1..],
+                &["--phrases", "--chars", "--out", "--source", "--direction"],
+            )?;
             let phrases = required(&flags, "--phrases")?;
             let chars = required(&flags, "--chars")?;
             let out = required(&flags, "--out")?;
             let source = flags
                 .get("--source")
                 .map_or(OPENCC_DEFAULT_SOURCE, String::as_str);
-            build_opencc(phrases, chars, Path::new(out), source)
+            let direction = match flags.get("--direction").map(String::as_str) {
+                None | Some("s2t") => Direction::S2t,
+                Some("t2s") => Direction::T2s,
+                Some(other) => {
+                    return Err(usage(format!(
+                        "--direction must be s2t or t2s, not {other:?}"
+                    )));
+                }
+            };
+            build_opencc(phrases, chars, direction, Path::new(out), source)
         }
         Some(other) => Err(usage(format!("unknown subcommand {other:?}"))),
         None => Err(usage("no subcommand")),
@@ -143,6 +174,8 @@ struct DictPair {
     text: String,
     syllables: Vec<Syllable>,
     weight: u32,
+    /// The reading's share in hundredths of a percent (C-96). A line without a weight is 100%.
+    share: u32,
 }
 
 /// Parses the Rime dictionary body: the header ends at the first `...` line (C-28).
@@ -192,8 +225,8 @@ fn parse_rime_dict(file: &str, text: &str) -> Result<(Vec<DictPair>, usize), Fai
             skipped += 1;
             continue;
         }
-        let weight = match cols.get(2).map(|w| w.trim()) {
-            None | Some("") => 1,
+        let (share, weight) = match cols.get(2).map(|w| w.trim()) {
+            None | Some("") => (10_000, 1),
             Some(w) => {
                 let number_part = w.strip_suffix('%').unwrap_or(w);
                 let value: f64 = number_part
@@ -202,13 +235,15 @@ fn parse_rime_dict(file: &str, text: &str) -> Result<(Vec<DictPair>, usize), Fai
                 if !value.is_finite() || value < 0.0 {
                     return Err(bad_line(file, number, "weight out of range"));
                 }
-                ((value * 100.0).round() as u32).max(1)
+                let share = (value * 100.0).round() as u32;
+                (share, share.max(1))
             }
         };
         pairs.push(DictPair {
             text: text.to_string(),
             syllables,
             weight,
+            share,
         });
     }
     Ok((pairs, skipped))
@@ -293,6 +328,12 @@ fn tw_variant(c: char) -> char {
         '温' => '溫',
         '强' => '強',
         '猪' => '豬',
+        '覈' => '核',
+        '糉' => '粽',
+        '脣' => '唇',
+        '癡' => '痴',
+        '皁' => '皂',
+        '竈' => '灶',
         '猫' => '貓',
         '脚' => '腳',
         other => other,
@@ -306,25 +347,145 @@ fn normalize_tw(s: &str) -> String {
 /// Builds the system lexicon (C-28). Weights come from the essay, or from the dict when the essay has no
 /// entry. Essay-only words get their readings from the dict's single-syllable character readings; a word
 /// whose reading cannot be settled (unknown or ambiguous character) is dropped and counted.
-/// C-28: the system lexicon entries from the dict pairs and the essay counts, and the number of essay-only words
-/// whose reading could not be settled (dropped). Readings of essay-only words come from the dict's single-character
-/// entries; a character with more than one reading leaves the word unsettled.
-fn rime_entries(pairs: &[DictPair], essay: &HashMap<String, u32>) -> (Vec<LexEntry>, usize) {
-    // Readings of single characters, from the dict.
-    let mut char_readings: HashMap<char, BTreeSet<Syllable>> = HashMap::new();
+/// C-96 step 1: the common readings of one character, from its single-character dict lines as (syllable, share).
+/// A reading is common at 5% (500) or more. When none reaches it, the readings with the highest share are common.
+fn common_readings(list: &[(Syllable, u32)]) -> Vec<(Syllable, u32)> {
+    let mut kept: Vec<(Syllable, u32)> =
+        list.iter().copied().filter(|(_, sh)| *sh >= 500).collect();
+    if kept.is_empty()
+        && let Some(best) = list.iter().map(|(_, sh)| *sh).max()
+    {
+        kept = list.iter().copied().filter(|(_, sh)| *sh == best).collect();
+    }
+    kept.sort();
+    kept.dedup();
+    kept
+}
+
+/// C-96 steps 1 and 2: the readings kept for one char. 著 has the single reading zhu; 着 has its common readings other
+/// than zhu (the essay spelling, applied before C-97 merges the two).
+fn kept_readings(c: char, table: &BTreeMap<char, Vec<(Syllable, u32)>>) -> Vec<(Syllable, u32)> {
+    match c {
+        '著' => Syllable::parse("zhu")
+            .map(|s| vec![(s, 10_000)])
+            .unwrap_or_default(),
+        '着' => common_readings(table.get(&c).map_or(&[][..], Vec::as_slice))
+            .into_iter()
+            .filter(|(s, _)| s.as_str() != "zhu")
+            .collect(),
+        _ => common_readings(table.get(&c).map_or(&[][..], Vec::as_slice)),
+    }
+}
+
+/// C-96 steps 3 to 6 for an essay-only word of at least two chars: up to 8 (reading, weight) combinations, or `None`
+/// when a char has no kept reading (the word is dropped).
+fn derive_readings(
+    word: &str,
+    weight: u32,
+    table: &BTreeMap<char, Vec<(Syllable, u32)>>,
+) -> Option<Vec<(Vec<Syllable>, u32)>> {
+    let chars: Vec<char> = word.chars().collect();
+    if chars.len() < 2 {
+        return None;
+    }
+    let mut beam: Vec<(Vec<Syllable>, u64)> = vec![(Vec::new(), u64::from(weight))];
+    for c in chars {
+        let kept = kept_readings(c, table);
+        if kept.is_empty() {
+            return None;
+        }
+        let best = kept.iter().map(|(_, sh)| *sh).max().unwrap_or(0);
+        let mut next: Vec<(Vec<Syllable>, u64)> = Vec::new();
+        for (syls, w) in &beam {
+            for (s, sh) in &kept {
+                // Step 4: multiply by the share, divide by the highest share kept for this char, round down.
+                let w2 = if best == 0 {
+                    *w
+                } else {
+                    w * u64::from(*sh) / u64::from(best)
+                };
+                let mut v = syls.clone();
+                v.push(*s);
+                next.push((v, w2));
+            }
+        }
+        // Step 5: the 8 best by weight, then syllable order.
+        next.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        next.truncate(8);
+        beam = next;
+    }
+    Some(
+        beam.into_iter()
+            .map(|(syls, w)| {
+                let w = if weight == 0 { 0 } else { w.max(1) };
+                (syls, u32::try_from(w).unwrap_or(u32::MAX))
+            })
+            .collect(),
+    )
+}
+
+/// C-97 tie rule (only with the t2s tables): an essay-only word W with S(W) = W raises the essay weight of every other
+/// essay word V with S(V) = W and the same essay weight by one (saturating).
+fn tie_adjusted_essay(
+    essay: &HashMap<String, u32>,
+    essay_only: &[&String],
+    conv: &MemoryConverter,
+) -> HashMap<String, u32> {
+    let mut by_simplified: HashMap<String, Vec<&String>> = HashMap::new();
+    for v in essay.keys() {
+        by_simplified
+            .entry(conv.to_simplified(v))
+            .or_default()
+            .push(v);
+    }
+    let mut eff = essay.clone();
+    for w in essay_only {
+        if conv.to_simplified(w) != **w {
+            continue;
+        }
+        let Some(vs) = by_simplified.get(w.as_str()) else {
+            continue;
+        };
+        for v in vs {
+            if *v != *w && essay.get(*v) == essay.get(*w) {
+                let slot = eff.entry((*v).clone()).or_insert(0);
+                *slot = slot.saturating_add(1);
+            }
+        }
+    }
+    eff
+}
+
+/// C-28 and C-96/C-97: the system lexicon entries from the dict pairs and the essay counts, and the number of essay-only
+/// words that were dropped. Dict words keep their dict readings, weighted by the essay. Essay-only words get their
+/// readings from the dict's single-character readings (C-96). `tie` is the t2s converter of the C-97 tie rule.
+fn rime_entries_with(
+    pairs: &[DictPair],
+    essay: &HashMap<String, u32>,
+    tie: Option<&MemoryConverter>,
+) -> (Vec<LexEntry>, usize) {
+    let mut table: BTreeMap<char, Vec<(Syllable, u32)>> = BTreeMap::new();
     for p in pairs {
         let mut chars = p.text.chars();
         if let (Some(c), None, [s]) = (chars.next(), chars.next(), p.syllables.as_slice()) {
-            char_readings.entry(c).or_default().insert(*s);
+            table.entry(c).or_default().push((*s, p.share));
         }
     }
+    let dict_texts: HashSet<&str> = pairs.iter().map(|p| p.text.as_str()).collect();
+    let mut essay_only: Vec<&String> = essay
+        .keys()
+        .filter(|w| !dict_texts.contains(w.as_str()))
+        .collect();
+    essay_only.sort();
+    let eff = match tie {
+        Some(conv) => tie_adjusted_essay(essay, &essay_only, conv),
+        None => essay.clone(),
+    };
 
     // Dict pairs, deduplicated by (text, syllables), keeping the larger weight.
     let mut merged: BTreeMap<(String, Vec<Syllable>), u32> = BTreeMap::new();
-    let mut dict_texts: HashSet<String> = HashSet::new();
     for p in pairs {
-        dict_texts.insert(p.text.clone());
-        let weight = essay.get(&p.text).copied().unwrap_or(p.weight);
+        let weight = eff.get(&p.text).copied().unwrap_or(p.weight);
         let slot = merged
             .entry((normalize_tw(&p.text), p.syllables.clone()))
             .or_insert(0);
@@ -333,30 +494,16 @@ fn rime_entries(pairs: &[DictPair], essay: &HashMap<String, u32>) -> (Vec<LexEnt
 
     // Essay-only words.
     let mut dropped = 0usize;
-    let mut essay_only: Vec<(&String, &u32)> = essay
-        .iter()
-        .filter(|(w, _)| !dict_texts.contains(*w))
-        .collect();
-    essay_only.sort();
-    for (word, count) in essay_only {
-        let mut syllables = Vec::new();
-        let mut settled = true;
-        for c in word.chars() {
-            match char_readings.get(&c) {
-                Some(set) if set.len() == 1 => {
-                    syllables.push(*set.iter().next().unwrap_or(&Syllable::all()[0]))
-                }
-                _ => {
-                    settled = false;
-                    break;
+    for word in essay_only {
+        let weight = eff.get(word).copied().unwrap_or(0);
+        match derive_readings(word, weight, &table) {
+            None => dropped += 1,
+            Some(list) => {
+                for (syllables, w) in list {
+                    let slot = merged.entry((normalize_tw(word), syllables)).or_insert(0);
+                    *slot = (*slot).max(w);
                 }
             }
-        }
-        if settled && !syllables.is_empty() {
-            let slot = merged.entry((normalize_tw(word), syllables)).or_insert(0);
-            *slot = (*slot).max(*count);
-        } else {
-            dropped += 1;
         }
     }
 
@@ -372,9 +519,29 @@ fn rime_entries(pairs: &[DictPair], essay: &HashMap<String, u32>) -> (Vec<LexEnt
     (entries, dropped)
 }
 
+#[cfg(test)]
+fn rime_entries(pairs: &[DictPair], essay: &HashMap<String, u32>) -> (Vec<LexEntry>, usize) {
+    rime_entries_with(pairs, essay, None)
+}
+
+/// C-28, C-97: the t2s tables for the tie rule, as the first value of each row (the same rule as `t2s` itself).
+fn t2s_tie_converter(phrases_path: &str, chars_path: &str) -> Result<MemoryConverter, Failure> {
+    let (phrases, chars) = t2s_tables(phrases_path, chars_path)?;
+    let phrases = phrases
+        .into_iter()
+        .map(|(k, v)| (k, v.into_iter().next().unwrap_or_default()))
+        .collect();
+    let chars = chars
+        .into_iter()
+        .filter_map(|(k, v)| v.first().copied().map(|first| (k, first)))
+        .collect();
+    Ok(MemoryConverter::new(phrases, chars))
+}
+
 fn build_rime(
     dict_path: &str,
     essay_path: &str,
+    t2s: Option<(&str, &str)>,
     out: &Path,
     source: &str,
 ) -> Result<String, Failure> {
@@ -382,8 +549,12 @@ fn build_rime(
     let essay_text = read_input(essay_path)?;
     let (pairs, skipped_lines) = parse_rime_dict(dict_path, &dict_text)?;
     let essay = parse_essay(essay_path, &essay_text)?;
+    let tie = match t2s {
+        Some((phrases, chars)) => Some(t2s_tie_converter(phrases, chars)?),
+        None => None,
+    };
 
-    let (entries, dropped) = rime_entries(&pairs, &essay);
+    let (entries, dropped) = rime_entries_with(&pairs, &essay, tie.as_ref());
     let meta = LexiconMeta {
         kind: DataKind::SystemLexicon,
         id: "system".into(),
@@ -442,35 +613,101 @@ fn parse_opencc(
     Ok(out)
 }
 
-/// Builds the Simplified-to-Traditional converter from OpenCC tables (C-28).
-fn build_opencc(
-    phrases_path: &str,
-    chars_path: &str,
-    out: &Path,
-    source: &str,
-) -> Result<String, Failure> {
+/// Phrase rows: a key and its values.
+type PhraseRows = Vec<(String, Vec<String>)>;
+/// Character rows: a character and its values.
+type CharRows = Vec<(char, Vec<char>)>;
+
+/// The rows of one OpenCC direction (C-28, C-97). For `s2t` the values are normalised. For `t2s` the keys are
+/// also accepted in their normalised form, unless the table already has a row for that form; the values are not.
+fn t2s_tables(phrases_path: &str, chars_path: &str) -> Result<(PhraseRows, CharRows), Failure> {
     let phrases_text = read_input(phrases_path)?;
     let chars_text = read_input(chars_path)?;
-    let phrases: Vec<(String, Vec<String>)> = parse_opencc(phrases_path, &phrases_text, false)?
-        .into_iter()
-        .map(|(k, v)| (k, v.into_iter().map(|s| normalize_tw(&s)).collect()))
-        .collect();
-    let chars_rows = parse_opencc(chars_path, &chars_text, true)?;
-    let chars: Vec<(char, Vec<char>)> = chars_rows
+    let phrases = parse_opencc(phrases_path, &phrases_text, false)?;
+    let chars = parse_opencc(chars_path, &chars_text, true)?
         .into_iter()
         .map(|(k, v)| {
             (
                 k.chars().next().unwrap_or('\0'),
-                v.iter()
-                    .filter_map(|s| s.chars().next())
-                    .map(tw_variant)
-                    .collect(),
+                v.iter().filter_map(|s| s.chars().next()).collect(),
             )
         })
         .collect();
+    Ok((
+        with_normalised_keys(phrases, |k| normalize_tw(k)),
+        with_normalised_keys(chars, |c| tw_variant(*c)),
+    ))
+}
+
+/// Adds a row for each normalised key that the table does not already have (C-97).
+fn with_normalised_keys<K, V>(rows: Vec<(K, V)>, normalise: impl Fn(&K) -> K) -> Vec<(K, V)>
+where
+    K: Clone + Eq + std::hash::Hash,
+    V: Clone,
+{
+    let existing: HashSet<K> = rows.iter().map(|(k, _)| k.clone()).collect();
+    let mut added: HashSet<K> = HashSet::new();
+    let mut extra = Vec::new();
+    for (k, v) in &rows {
+        let nk = normalise(k);
+        if nk != *k && !existing.contains(&nk) && added.insert(nk.clone()) {
+            extra.push((nk, v.clone()));
+        }
+    }
+    let mut out = rows;
+    out.extend(extra);
+    out
+}
+
+/// Builds a converter from OpenCC tables (C-28). `s2t` is the default; `t2s` builds the Traditional-to-Simplified one.
+/// C-97 霉: in the `s2t` character table, the row of 霉 lists 霉 as its last value, unless it already does. The
+/// first value (黴) stays first, so the converter still writes 黴 for 霉, and C-95 no longer flags 霉 as
+/// Simplified-only.
+fn with_mei_last(chars: &mut [(char, Vec<char>)]) {
+    for (key, values) in chars.iter_mut() {
+        if *key == '霉' && !values.contains(&'霉') {
+            values.push('霉');
+        }
+    }
+}
+
+fn build_opencc(
+    phrases_path: &str,
+    chars_path: &str,
+    direction: Direction,
+    out: &Path,
+    source: &str,
+) -> Result<String, Failure> {
+    let (phrases, chars) = match direction {
+        Direction::S2t => {
+            let phrases_text = read_input(phrases_path)?;
+            let chars_text = read_input(chars_path)?;
+            let phrases: Vec<(String, Vec<String>)> =
+                parse_opencc(phrases_path, &phrases_text, false)?
+                    .into_iter()
+                    .map(|(k, v)| (k, v.into_iter().map(|s| normalize_tw(&s)).collect()))
+                    .collect();
+            let chars: Vec<(char, Vec<char>)> = parse_opencc(chars_path, &chars_text, true)?
+                .into_iter()
+                .map(|(k, v)| {
+                    (
+                        k.chars().next().unwrap_or('\0'),
+                        v.iter()
+                            .filter_map(|s| s.chars().next())
+                            .map(tw_variant)
+                            .collect(),
+                    )
+                })
+                .collect();
+            let mut chars = chars;
+            with_mei_last(&mut chars);
+            (phrases, chars)
+        }
+        Direction::T2s => t2s_tables(phrases_path, chars_path)?,
+    };
     let meta = LexiconMeta {
         kind: DataKind::Converter,
-        id: "s2t".into(),
+        id: direction.id().into(),
         license: "Apache-2.0".into(),
         source: source.into(),
     };
@@ -483,6 +720,22 @@ fn build_opencc(
         chars.len(),
         out.display()
     ))
+}
+
+/// The OpenCC table direction (C-28, revision 5).
+#[derive(Clone, Copy)]
+enum Direction {
+    S2t,
+    T2s,
+}
+
+impl Direction {
+    fn id(self) -> &'static str {
+        match self {
+            Direction::S2t => "s2t",
+            Direction::T2s => "t2s",
+        }
+    }
 }
 
 #[cfg(test)]
@@ -568,6 +821,28 @@ mod tests {
     }
 
     #[test]
+    fn mei_row_gets_mei_as_its_last_value_once() {
+        // C-97 霉: appended last, the first value kept, no duplicate when the row already lists 霉.
+        let mut chars = vec![('霉', vec!['黴']), ('发', vec!['發'])];
+        with_mei_last(&mut chars);
+        assert_eq!(chars[0].1, vec!['黴', '霉']);
+        assert_eq!(chars[1].1, vec!['發'], "other rows are unchanged");
+        with_mei_last(&mut chars);
+        assert_eq!(
+            chars[0].1,
+            vec!['黴', '霉'],
+            "applying the rule again adds nothing"
+        );
+        let mut listed = vec![('霉', vec!['黴', '霉'])];
+        with_mei_last(&mut listed);
+        assert_eq!(
+            listed[0].1,
+            vec!['黴', '霉'],
+            "upstream already lists 霉: no duplicate"
+        );
+    }
+
+    #[test]
     fn opencc_single_character_tables_reject_longer_entries() {
         assert!(parse_opencc("STCharacters.txt", "发\t發\n", true).is_ok());
         assert!(parse_opencc("STCharacters.txt", "头发\t頭\n", true).is_err());
@@ -593,16 +868,19 @@ mod tests {
                 text: "吃".into(),
                 syllables: vec![syl("chi")],
                 weight: 10,
+                share: 10_000,
             },
             DictPair {
                 text: "喫".into(),
                 syllables: vec![syl("chi")],
                 weight: 10,
+                share: 10_000,
             },
             DictPair {
                 text: "飯".into(),
                 syllables: vec![syl("fan")],
                 weight: 10,
+                share: 10_000,
             },
         ];
         let mut essay = HashMap::new();

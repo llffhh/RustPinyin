@@ -1064,3 +1064,369 @@ Coder checkpoint (fix 0006, round 2): the commit that adds this line, 2026-12-28
 - **Windows CI:** run 52284836124 on `751d73e` is green in every job, including the unit tests, the acceptance suite (debug and release) and the seam step with `broker_c47_read` and `tip_tsf_host`. This closes the "pending CI" entries above for `29790d1`, `ac2b902` and `4334ab4`; `crates/` has not changed since `4334ab4`.
 - **Manual check (user's PC):** all required items of `release_checklist.md` pass, reported by the user on 2026-12-29. Optional items C3 and D1-D3: not run.
 - **Not done:** the smoke suite on a staging VM, and publishing v0.1.1.
+
+---
+
+# Release 0.1.2
+
+> **Workflow:** Standard SDLC, full workflow for batch 1; Fix path for batch 2 (after batch 1)
+> **Source of truth:** batch 1: `design.md` revision 5. Batch 2: `fix_notes/0007-c58-context-sinks-and-focus.md`
+> **Status:** both approved by the user on 2026-12-31 ("計劃核準"), with Q-14, Q-15 defaults and fix note D-2
+> **Revision 6 of `design.md`** (low memory use, three Reviewer findings) extends batch 1 and was **approved by the user on 2026-12-31** ("approved"). It is the source of truth for batch 1
+> **Branch:** `claude/project-thread-2ldnaq`, based on main `2329338` (v0.1.1)
+
+## 0.1.2 Acceptance Baseline (filled by the Reviewer)
+<!-- Read-only for the Coder. On re-baselining, add a new line; never delete earlier lines. The SHAs at the top of this file belong to earlier releases. -->
+- **Directory:** `tests/acceptance/`
+- **Baseline:** `1878ca14976de422c8c6a68a2dd30e032a6e9b64` (2026-12-31, design.md revision 6, batch 1; red as expected before coding)
+- **Re-baseline:** `033884fdafe091ab75a7850746957479cbef3b52` (2026-12-31, `engine_script.rs` INV-07/INV-18 property: a commit with a Literal segment learns nothing (C-15); defect reported by the Coder)
+- **Baseline (batch 2, fix 0007):** `cf1ed5806c5fd52fcacbd7deb873b086c98ccddf` (2026-12-31, `tip_tsf_host.rs` fix_notes/0007 §6: A1, A2, B1, B2, B3 push/pop and pop elsewhere red before the fix; the C-62 push guard green; Windows CI seam step, `--ignored`)
+- **Phase 1.5 notes (Reviewer, design.md revision 6, 2026-12-31):**
+  - New test binaries: `dict_rev6.rs` (C-27 revision 6, INV-23 portable), `tip_data_share.rs` (C-102 through `rpy_tip::data::load_system`, portable, one data directory per test), `memory_c101.rs` and `memory_c102.rs` (release-only, real data, one test each with the counting allocator in `src/counting.rs`). Changed: `dictc_rev5.rs` and its Rime fixtures (C-96 revision 6), `real_data.rs` (INV-21 closed list of five, INV-23 on `system.rpylex`). `rpy-tip` is now a dev-dependency of `rpy-acceptance` on every target.
+  - Stub: `rpy_tip::data::SystemData.simplifier` (always `None` today).
+  - CI: the Windows `lint-test` step "Acceptance tests (release, real data)" already runs `memory_c101`, `memory_c102` and `tip_data_share` once it builds `t2s.rpyconv` and sets `RPY_T2S_CONVERTER` (Build pipeline item). C-101 on Linux (B.7) is not wired yet: the Coder adds a Linux job step that builds the three data files with `rpy-dictc` and runs `cargo test -p rpy-acceptance --release --locked --test memory_c101` with the three variables (see the Build pipeline item). `memory_c102` and `tip_data_share` also run on Linux.
+  - Today's code, measured by `memory_c101` (Linux, release, data built by today's `rpy-dictc`; `t2s` is a 51,813 B stand-in built from the vendored TS files, because `--direction t2s` does not exist yet): `system.rpylex` 8,208,525 B, kept 18.67 MiB, peak 38.89 MiB; `s2t.rpyconv` 1,192,709 B, kept +4.00 MiB, peak +7.09 MiB over what was loaded before it; `t2s` +0.13 MiB kept, +0.22 MiB peak. All three: kept 22.79 MiB (limit 16), peak 38.89 MiB (limit 40), after drop 750 to 806 B over two runs (limit 64 KiB).
+
+## 0.1.2 Coder Checkpoints (filled by the orchestrator, before each Coder invocation)
+<!-- Read-only for the Coder. Trigger: initial | rejected by <phase> | re-baseline | Phase 1 revision. The fourth "rejected by" needs the user's decision. -->
+- **Checkpoint SHA:** `7488e4456bdfe6a3d4bc53f2c1de8b650b025a7d` — 2026-12-31 — batch 1, invocation 1 — initial. Run on branch `claude/project-thread-2ldnaq` in an isolated cloud container, which stands in for the dedicated worktree
+- **Checkpoint SHA:** `f9434aa8f0e56b534598c2541a2713198f586d63` — 2026-12-31 — batch 1, invocation 2 — re-baseline (033884f) + incomplete handoff from invocation 1: the C-97 霉 row (not a rejection)
+- **CI red run, batch 2 (2026-12-31, eb549d4, run 52971957171):** the six fix 0007 defect tests fail for the expected reasons, none INCONCLUSIVE; the guard and the 18 earlier TSF host tests pass
+- **Checkpoint SHA:** `0d96588e300eb09018f37d14d1314f889696734d` — 2026-12-31 — batch 2 (fix 0007), invocation 1 — initial
+- **Checkpoint SHA:** `13af51c7114d67b9ec93de258b8c58a1cd2cd51e` — 2026-12-31 — batch 2 (fix 0007), invocation 2 — rejection 1: Windows CI on 83bfb0a, 6 TSF host tests failed (coder_feedback.md)
+
+## 0.1.2 Batch 1: Simplified output and multi-reading words (design.md revision 5)
+
+**Prerequisite (orchestrator, before Phase 1.5)**
+- [x] Vendor OpenCC `data/dictionary/TSCharacters.txt` and `TSPhrases.txt` into `data/sources/opencc/`, from the pinned commit `f850085cf06f08a0a952336b60eccd9d182ab082`. Add path, upstream and sha256 to `SOURCES.toml`, and extend its `use` line (B.1a)
+
+**Notes for the Reviewer (Phase 1.5)**
+- `LexiconSet` gains the field `simplifier`, so test code that builds it field by field must be updated (for example `engine_latency.rs`, `rpy_acceptance::set`).
+- `tip_tsf_host.rs` writes its synthetic converter with the id `tip-tsf-host-s2t`. C-66 now needs `s2t`, or the TIP rejects the file (E-04).
+- C-24, C-98 and the real-data parts of C-19, C-94 to C-97, INV-21 and INV-22 need `RPY_T2S_CONVERTER` in CI, besides the two existing variables. Add multi-reading inputs to the C-24 test.
+- Measured limits (C-24, C-98) and the 1,000-word checks (C-96, INV-22) have not been run yet. If one cannot be met, return to Phase 1. Do not loosen the test.
+- Revision 6, change: the INV-21 test allows exactly the five listed texts, each with its listed output. New C-96 cases: a weight without `%`, and a character whose kept readings all have share 0.
+- Revision 6, add: C-101 (own test binary, counting allocator, Linux and Windows), C-102 (Windows, `rpy_tip::data::load_system`), INV-23 (portable property test, plus a release run on real data), and C-27 (a changed body makes `from_bytes` itself return E-05).
+- Revision 6, stub: `SystemData` gains the field `simplifier`. The C-101 test needs the three data variables in every CI job that runs it.
+- Expected result before coding: the C-101 and C-102 memory tests are red. INV-23 can be red for long abbreviations, because today's reader stops at 1,024 partial matches per step; parts of it may already pass.
+
+**Core implementation**
+- [x] Ran the acceptance suite before writing code: the new tests are red
+- [x] **Compact data (`rpy-dict`, revision 6)**: C-27, C-101, INV-23, INV-08. Lexicon and converters, user layer included; no `unsafe`, no new dependency; C-24 and C-98 still hold
+- [x] **Shared data (`rpy-tip`, revision 6)**: C-102, C-66. One copy per process, released on `Deactivate`
+- [x] **Engine (`rpy-engine`)**: C-09 to C-11, C-14, C-15, C-18, C-19, C-25, C-94, INV-07, INV-18, INV-22. Both converter directions, source text for learning, 著 by reading, duplicates removed by displayed text
+- [x] **Dictionary (`rpy-dict`)**: C-25, C-27, C-95, INV-08. `CompiledConverter` in both directions, `meta()`, `is_simplified`; file format version stays 1. No change to the user store (C-29, C-100)
+- [x] **Dict compiler (`rpy-dictc`)**: C-28 (`--direction`, `--t2s-phrases`, `--t2s-chars`), C-96, C-97
+- [x] **TIP (`rpy-tip`)**: C-66. Loads `t2s.rpyconv`, checks each converter's id, reports each failure; the script switch still re-renders at once (C-18)
+- [x] **Build pipeline (`sdlc-ci.yml`, `installer/build-msi.ps1`)**: both CI jobs build `t2s.rpyconv` and pass the new `rime` flags; `t2s.rpyconv` is a required installer input; the checksum file has LF (C-99)
+- [x] **CI, C-101 on Linux (B.7, revision 6)**: a Linux job builds `system.rpylex`, `s2t.rpyconv` and `t2s.rpyconv` with `rpy-dictc` and runs `cargo test -p rpy-acceptance --release --locked --test memory_c101` with `RPY_SYSTEM_LEXICON`, `RPY_S2T_CONVERTER` and `RPY_T2S_CONVERTER` (Reviewer note in the 0.1.2 Acceptance Baseline)
+- [x] **Installer (`installer/RustPinyin.wxs`)**: C-84, a component with its own fixed GUID for `data\t2s.rpyconv`; `s2t.rpyconv` stays
+- [x] All acceptance tests pass (debug and release): debug 339 pass, 19 ignored (CI-only); release 356 pass, 2 ignored (CI-only, need `RPY_SMOKE_MSI` or Windows)
+
+**Unit tests**
+- [x] Engine: display in both scripts, 著 by reading, mixed runs, duplicates, learning and forgetting the survivor
+- [x] Dictionary: `is_simplified`, `to_simplified`, `meta()`
+- [x] Dict compiler: common readings, all readings rare, equal shares, weights, the bound of 8, the tie rule, normalised keys
+- [x] TIP: a missing, corrupt or wrong-direction converter
+- [x] Revision 6: compact reader (empty, unsorted and duplicate entries, long texts, first and last entry); sharing, release and retry after a failure
+- [ ] All unit tests pass (not checked: `rpy-broker` `rules::tests::paths_must_be_absolute_local_files` fails on Linux; pre-existing, Windows-only crate, not modified in this batch; its unit tests run on the Windows CI and were not run on Windows here. All other unit tests pass)
+
+**Checklist before handoff to the Auditor**
+- [ ] All items above checked off; linter clean; full acceptance suite passes
+- [x] Nothing in the acceptance directory created, modified or deleted
+- [x] Component boundaries match `design.md` Section B; no new dependency
+- [x] No store, protocol or file-format version changed (C-100)
+- [x] Recorded here: entry count, file sizes, load time (C-98), C-24 p99 in both scripts, and the memory kept and the peak while loading (C-101), each next to the 0.1.1 value
+- [x] No hardcoded secrets, debug output or typed text in logs; new files listed in the summary
+
+### Audit — 0.1.2 batch 1, Auditor (Standard Phase 3), 2026-12-31 13:05
+- **Verdict:** PASS on `f9434aa` plus the uncommitted round 2 (`rpy-dictc/src/main.rs`, `rpy-engine/src/engine.rs`, `task.md`). No `coder_feedback.md`. **One open decision before the Publisher (A-1 below, routes to Phase 1 if it is made blocking).** Windows-only parts are pending CI (list at the end).
+- **Lock:** `git diff --stat 033884f -- tests/acceptance` and `git status --porcelain -- tests/acceptance` print nothing.
+- **Boundary:** HEAD = `f9434aa` = the latest checkpoint; stash empty; reflog has nothing after the checkpoint commit (12:52:58). `git diff --name-status f9434aa`: `crates/rpy-dictc/src/main.rs`, `crates/rpy-engine/src/engine.rs`, `task.md` (M). No untracked files, no deletion, no `.env*` or credential file. `Cargo.toml`, every crate manifest and `Cargo.lock` are unchanged since `7488e44`, so no new dependency. `crates/rpy-broker` is unchanged since `origin/main`, so its failing Linux unit test (`rules::tests::paths_must_be_absolute_local_files`) is pre-existing. The Auditor cannot see damage outside the worktree.
+- **Lint:** `cargo fmt --all -- --check` passes. `cargo clippy --workspace --exclude rpy-broker --all-targets --locked -D warnings` passes (only the `rpy-ctl` manifest warning, which was already there). Windows-target clippy (`-p rpy-tip -p rpy-dict -p rpy-engine -p rpy-dictc --all-targets -D warnings`) passes.
+- **Tests (Linux, real data in `target/rpy-data`):** acceptance debug 339 passed, 19 ignored; release 356 passed, 2 ignored. Unit tests for `rpy-dict --all-features`, `rpy-engine`, `rpy-dictc`, `rpy-tip` and `rpy-core`: all pass.
+- **SAST:** semgrep could not run (the proxy blocks `semgrep.dev`). AI review of the diff found no critical or high issue. There is no `unsafe` in `rpy-dict`, `rpy-engine` or `rpy-dictc`, and no unchecked index or `unwrap` in the new reader code that hostile input can reach. Varints stop at 64 bits and reads past the end give `None`. Offsets use `u32::try_from`, the record count is bounded by the file size, and the `u16` count and syllable reads are bounds-checked.
+- **C-102 review (B.7a):** activation gets the data only through `load_system`. The lock covers only the file reads and the parsing: no COM, window or TSF call, and no `DllMain` path takes it. A poisoned lock is still used, and the map is updated only after a load succeeds, so a failed or panicked load is not remembered. `Deactivate` clears `engine`, `system`, `converter` and `simplifier`, and no other clone exists (`service.rs` 344-347, 436-438, 857-860, 569-575). An activation that fails after loading drops its local copy. The shared map is a `OnceLock<Mutex<…>>` of `Weak` entries and does not touch `register::Alive`, so `DllCanUnloadNow` is unaffected. When the DLL unloads, only the map's own small allocation leaks. Files are read whole and closed at once.
+- **C-19/C-94/C-95 review:** `render` converts runs of consecutive lexicon pieces and passes literal pieces through unchanged. In Traditional, only words where `is_simplified` is true join a run. 著 becomes 着 per piece, by its own syllables, before `to_simplified`. Duplicates are removed by (source text, syllables) before rendering and by displayed text afterwards. Learning uses the source text, and any literal part (from a segment or from the candidate) blocks learning (C-15). Forgetting keeps the survivor's source.
+- **C-96/C-97 against the design.md text:** steps 1 to 6 match: the 5% threshold, a weight without `%`, a line with no weight counting as 100%, the highest share when all readings are rare, the 著/着 split, rounding down per character, a highest share of 0, a minimum of 1 unless the weight is 0, the beam of 8 ordered by (weight, syllables), and no reading derived for a single character. The six Taiwan rows, normalised `s2t` values, `t2s` keys with their normalised form added, and the tie rule (V must have the same essay weight; the raise saturates and comes before step 4) all match. The CLI usage errors for `--t2s-*` and `--direction` match.
+- **Real-data sample (dump by the Auditor):** see the table in the Auditor report. Simplified and Traditional show 学习/學習, 国家/國家, 没有/沒有, 嘟嘟, 重要, 银行/銀行, 看着/看著, 著作, 使得, and 了解 (with 瞭解 second in Traditional). 於是, 老闆 and 製作 rank first in Traditional and are merged in Simplified. 着急, 著名, 倒霉 (in both scripts), 頭髮, 發展, 證明了 and 傢伙 are as C-19 and C-94 say. The rankings that look odd (時的 ahead of 是的, 鐘腰 third for zhongyao) follow the upstream essay weights (是的 776, 時的 19476, 鐘腰 121). They are not a code defect.
+- **Installer/CI:** the `T2SConverter` component has its own new fixed GUID (unique in the repo) and is in `DataFiles`. `build-msi.ps1` requires `t2s.rpyconv` and writes the checksum with `[IO.File]::WriteAllText(…, "…`n", ASCII)`: an absolute path, LF, no BOM on both Windows PowerShell and pwsh. `sdlc-ci.yml`: both Windows jobs build `t2s.rpyconv` and pass both `--t2s-*` flags, and the release acceptance step gets `RPY_T2S_CONVERTER`. The new `c101-linux` job uses the same SHA-pinned checkout with `persist-credentials: false` and `--locked`. No check is weakened.
+- **Trace:** every revision 5 and 6 clause (C-09, C-14, C-15, C-18, C-19, C-23 to C-25, C-27, C-28, C-66, C-84, C-94 to C-102, INV-07, INV-08, INV-18, INV-21 to INV-23, E-04, E-05) has code and at least one acceptance test that names it. C-84 (the MSI part), C-98 (MSI size) and C-99 are CI-only. Backward: every new public item maps to a clause (`data::SIMPLIFIER` → C-66; `CompiledLexicon::is_empty` is an allowed helper). `with_mei_last` → C-97 霉.
+- **Advisory (not blocking Phase 3):**
+  - **A-1 (Medium, decision needed before the Publisher).** Per-lookup work in `lexicon.rs` `Store::descend` (≈389-440) now grows with the size of the user layer: the 0.1.1 1,024-node frontier guard (SEC-19) is gone. Measured with a crafted user layer of 200,000 entries (the C-30 store maximum, which `Import` can fill), 16 syllables each from the z-initial syllables, with abbreviation on: one keystroke of `zzzz…` takes 5 ms at 4 keys, 50 ms at 7, 180 ms at 10 and 0.9 s at 16. 0.1.1 (`7488e44`) takes at most 16 ms for the same input. The fuzzy and full-pinyin variants stay under 3 ms. No clause is broken: C-24 covers only the system data, and C-23's 10,000 limit is on returned entries. Bounding the work, however, conflicts with INV-23's "exactly the entries" for any accepted entries, so a fix needs Phase 1 (a work bound, or a C-24 variant with a maximum-size user layer), then Phase 1.5.
+  - **A-2 (Low).** `lexicon.rs` `Store::build` checks `count > file.len()`, but its comment says that every record takes at least 9 bytes (it is 20). A crafted header can therefore make `Vec::with_capacity(count)` reserve 4 × file size (up to 128 MiB for a 32 MiB section) before parsing fails. Suggested: `count > (file.len() - body_start) / 20`.
+  - **A-3 (design wording).** design.md line 408 describes the pinned `s2t` 霉 row as if upstream already lists 霉 as a value. Upstream does not. The Coder makes the statement true with a build rule (`with_mei_last`, s2t only). The Architect should reword it as a rule in the next revision.
+  - **A-4 (Publisher item, as listed).** `NOTICE` and `licenses/NOTICE` name only the ST files and `s2t.rpyconv`. `t2s.rpyconv` (from `TSPhrases.txt`/`TSCharacters.txt`) needs its attribution line before any MSI is released. The Apache-2.0 text is already shipped, so this is not needed for Phase 3.
+  - **A-5 (informational).** The 193 dropped words are higher than the design note's "about 100" (162 contain `·`). The note is not contractual.
+- **Only Windows CI can prove:** all `rpy-broker` unit tests; `tip_tsf_host` with the `t2s` converter; `tip_unload`/`DllCanUnloadNow`; `install_acl`; `major_upgrade`; `broker_c47_read`; the MSI build with the new component (C-84); C-98 MSI ≤ 20 MiB; C-99 `.sha256` on the built MSI; C-24 p99 and C-98 load time on the reference runner; the first run of the `c101-linux` job.
+
+**Release (Publisher, after both batches)**
+- [x] Version 0.1.2; `CHANGELOG.md` (remove the two "Planned for 0.1.2" limitations), `README.md` build commands, `walkthrough.md`, licence attribution for the new OpenCC files (Publisher preparation, 2026-12-31; CHANGELOG entry still dated "Unreleased")
+- [ ] Upgrade and downgrade check with words learned under 0.1.1 (B.4)
+- [ ] `sha256sum -c` accepts the released `.sha256` file (C-99)
+- [ ] Smoke or manual check: J-05, J-10, and 看着 / 著作 in Simplified
+- **Release 0.1.2, Publisher preparation (2026-12-31):** version, CHANGELOG, README, walkthrough, NOTICE and `release_checklist.md` (rewritten for v0.1.2) are done as files. Nothing is committed, merged, tagged or deployed. CVE scan: `osv-scanner` runs in CI (`dependencies` job passed on `83bfb0a`); no tool was installed here. The three open items above need the user's PC (`release_checklist.md`) and the CI-built MSI.
+- **User decisions (2026-12-31):**
+  - **A-1 accepted as a known limitation** ("維持現狀,列為已知限制"): with abbreviation on and a user dictionary of about 200,000 unusual entries, a key press can take up to about 0.9 s. No work bound is added; it is listed in the CHANGELOG.
+  - **No clean VM** ("先不建立虛擬機"): the user chose not to set up a Windows 11 VM. The smoke suite is not run on a clean VM, and the manual checklist stands in for it. Listed in the CHANGELOG.
+
+## 0.1.2 Batch 2: Fix 0007, context sinks and focus (Fix path)
+<!-- Violated clauses: C-58, C-72, INV-16, C-61, C-62. Must stay true: C-59, C-60, C-63, C-68, C-93, E-26, INV-15, fix 0006. -->
+- [x] **Reproducing tests (Reviewer):** fix note §6, red on Windows CI, committed as a new baseline
+- [x] **Activation (`rpy-tip`, `service.rs`)**: the focused context's edit and layout sinks are advised from activation on (R1, R2)
+- [x] **Context push and pop (`rpy-tip`, `service.rs`)**: no effect for a document without focus; a context change for the focused one; unknown focus fails closed (R3 to R5; pop subject to D-2)
+- [ ] The new tests, the full acceptance suite (excluding `smoke/`) and every unit test pass (regression check)
+- [x] The diff stays within `crates/rpy-tip/src/service.rs` (scope check)
+- [ ] **Manual check (user's PC):** right after Win+Space in Notepad and in a browser, the candidate window follows scrolling
+
+### Audit — fix 0007, Auditor (Fix path step 4), 2026-12-31
+- **Verdict:** PASS on `83bfb0a` (HEAD, the Coder's work committed unchanged on checkpoint `0d96588`). No `coder_feedback.md`. **Regression: pending CI** (conditions below).
+- **Lock / boundary / scope:**
+  - `git diff --stat cf1ed58 -- tests/acceptance` and `git status --porcelain -- tests/acceptance` print nothing.
+  - The working tree is clean and the stash is empty. The reflog after `0d96588` holds only the commit `83bfb0a`.
+  - `git diff --name-status 0d96588..HEAD`: `crates/rpy-tip/src/service.rs` and `task.md` (M).
+  - Every new item is private, so no public interface, error code or protocol changes. There is no manifest or lockfile change, and no file from fix note §4 is touched.
+- **R1–R6 review:**
+  - **R1:** `advise_focused_sinks` runs as the last step of `activate`, after the engine, the policy (stale) and the state are set and the borrow is dropped. Nothing after it can fail, so a failed activation never leaves sinks behind. A failed advise is ignored. With no focus, or an error, nothing is advised, and `OnSetFocus` advises as before. The policy stays stale, so the first key reads the scope (INV-16).
+  - **R2:** `advise_context_sinks` and `unadvise_context_sinks` are unchanged. Taking the cookies ensures each cookie is unadvised once. Every advise site is the top context of the focused document. `deactivate` unadvises first.
+  - **R3 to R5:**
+    - `change_of` is pure. Documents are compared by IUnknown identity.
+    - `Elsewhere` (focus on another document, or no focus while the owner is known) touches nothing: composition, engine, window, policy, Shift detector, the fix 0006 `ended_at_test` record and the sinks all stay.
+    - `Focused` gives `follow_top`: `focus_lost` (C-62), then the sinks and the policy from the new top.
+    - Any `Failed`, an `Absent` owner, or a null `pic` gives `fail_closed`: reset without learning, sinks removed, `policy_stale = true`, so the next key re-reads the policy before eating (R5, INV-16).
+  - **Null vs error:** checked against windows-core 0.101.0. `from_abi` on null gives `Error::empty()` (code S_OK). The wrapper's `.and_then` passes S_FALSE through. So `answer()` maps S_OK or S_FALSE with null to `Absent` and a failing HRESULT to `Failed`, and the unit test covers both.
+  - **Pop:** `pick_top` skips a popped context that `GetTop` still reports, by identity. It then reads `EnumContexts`, bounded to 64 entries, with any error giving `Failed`. Exactly one remaining context is the top, zero means `Absent` (behaves as losing focus), and more than one fails closed.
+  - **R6:** `test_key`, `key_down` and the 0006 rules R1–R7 are unchanged. `focus_lost` clears the same fields as before.
+- **Borrows / re-entrancy:** `context_changed` clones the thread manager out before any COM call. `GetFocus`, `GetDocumentMgr`, `GetTop`, `EnumContexts`, `AdviseSink` and `UnadviseSink` run with no `RefCell` borrow held. `refresh_policy` keeps its existing borrow pattern. Both sinks still run under `guard`, with the poisoned check first (C-68).
+- **Non-blocking (Low):**
+  - After `fail_closed`, no sinks are on any context until the next focus change. R5 accepts this (the policy is stale, so no key is eaten), but layout changes are missed until then.
+  - Whether `ITfContext::GetDocumentMgr` still names the owner inside `OnPopContext` is TSF behaviour that cannot be read from the code. If it answers null, every pop fails closed, and the two B3 tests stay red. CI decides this.
+- **Lint:** `cargo fmt --all -- --check` passes. Windows-target clippy `-p rpy-tip --all-targets -D warnings` passes, both plain and with `--features test-seam`. Portable suites: the Coder's run stands (`service.rs` is `cfg(windows)`). No SAST tool reachable; AI review found no critical or high issue.
+- **CI conditions (windows-2025, on `83bfb0a`):**
+  - The six fix 0007 tests in `tip_tsf_host.rs` pass with `--ignored`: `c58_c72_fix0007_a1_activated_in_a_focused_document_window_follows_layout`, `c61_c62_fix0007_b1_push_on_a_document_without_focus_keeps_the_composition`, `c58_c72_fix0007_b2_push_on_a_document_without_focus_keeps_the_sinks`, `c58_c72_fix0007_b3_push_and_pop_on_the_focused_document_then_layout`, `c61_c62_fix0007_b3_pop_on_a_document_without_focus_keeps_the_composition` and `c62_fix0007_guard_push_on_the_focused_document_ends_the_composition`.
+  - The other `tip_tsf_host` tests pass, the fix 0006 tests and `c58_c59_tip_activated_in_a_focused_document_composes_before_and_after_a_switch` among them.
+  - The full acceptance suite passes (debug and release, excluding `smoke/`), and so do all unit tests, `rpy-tip` and `rpy-broker` included.
+  - The seam step (`broker_c47_read`, `tip_unload`) passes.
+  - An INCONCLUSIVE result does not count as a pass.
+- **Manual check (user's PC):** still open, as listed above.
+
+### Audit — fix 0007, rejection 1 re-audit, Auditor (Fix path step 4), 2026-12-31
+- **Verdict:** PASS on `2a58c4d` (HEAD, the Coder's work committed unchanged on checkpoint `13af51c`). No `coder_feedback.md`. **Regression: pending CI** (conditions below).
+- **Lock / boundary / scope:**
+  - `git diff --stat cf1ed58 -- tests/acceptance`, the same against `eb549d4`, and `git status --porcelain -- tests/acceptance` print nothing.
+  - The working tree is clean and the stash is empty. The reflog after `13af51c` (13:47:07) holds only the commit `2a58c4d` (13:53:35).
+  - `git diff --name-status 13af51c..2a58c4d`: `crates/rpy-tip/src/service.rs` (M), `task.md` (M), `coder_feedback.md` (D, allowed). Every new item is private; `test_key` now takes `&Rc<Core>` (private). No manifest, lockfile, `design.md` or fix note §4 file is touched. `test_key` and `key_down` are in scope per fix note §9.
+  - `13af51c` (orchestrator): release files only (CHANGELOG, README, NOTICE x2, release_checklist, walkthrough, task.md, fix note §9, coder_feedback.md) plus the version bump. `Cargo.toml` is 0.1.2 and all nine workspace packages in `Cargo.lock` are 0.1.2; no dependency changes. No test file changed.
+- **Review of `service.rs`:**
+  - **Feedback items 1 to 5:** all addressed. `follow_key_context` runs in `test_key` (after the poisoned check and R7 clear, before the fold and the decision; only when `pic` is non-null) and in `key_down` (before `take_ended_at_test`, the Shift detector and the decision).
+  - **Borrows / re-entrancy:** `follow_key_context` clones `sink_ctx` out under a short shared borrow. `QueryInterface`, `IUnknown::eq` (windows-core 0.101.0: pointer compare, then QI for the canonical IUnknown), `UnadviseSink` and `AdviseSink` all run with no borrow held. `advise_context_sinks` records the cookies and `sink_ctx` in one `borrow_mut` after the COM calls. A sink callback during the advise goes through `mark_stale`, which defers with `try_borrow_mut`.
+  - **COM lifetime:** `sink_ctx` holds one IUnknown reference while sinks are advised. It is cleared in the same borrow that takes the cookies, so it goes on every unadvise: `deactivate` (first step), `fail_closed`, `follow_top` Absent, `OnSetFocus`, and every re-advise. Because the reference is held, the object cannot be freed and its address cannot be reused, so there is no false "same context" match.
+  - **Identity:** canonical IUnknown on both sides, compared by identity. An unknown identity on either side counts as a move (fail closed).
+  - **Stale marking in a normal composition:** a move happens only when the record is missing or different. Every normal advise site (activation R1, `OnSetFocus`, `follow_top`) records the context when both advises succeed. So keys in a normal composition are "keep": no stale flag, no re-read, and a fresh OnTestKeyDown still has no effect (C-59, fix 0006 §10). After a move during a composition, a granted re-read keeps the composition and a refused one ends it (E-26, C-61, INV-16 fail closed).
+  - **No key lost:** the move only adds a stale flag, which by design can only lead to "not eaten" (passed to the app). The R7 record is untouched. OnTestKeyDown and OnKeyDown on the same context move at most once.
+  - **R3 retained:** `OnPushContext`, `OnPopContext`, `context_changed` and `change_of` are unchanged. A push or pop elsewhere still touches nothing, and no unconditional advise came back.
+  - **Retry when an advise fails:** a partial or failed advise is not recorded (`advised_context`). The next key unadvises the half-advised cookie and tries again, and the policy is stale, so it is re-read first. Cookies are taken once, so there is no leak or double unadvise. The cost is a re-read on every key while composing, only on hosts that refuse a sink (Coder flag 2). Acceptable.
+- **Coder doubt 1 (key on another context than the composition's):** does not block. It is pre-existing: `deliver` already wrote to the key's context in 0.1.1 and after fix 0006, and fix 0007 does not ask for, change or widen it. The new code makes this case safer: the policy is marked stale and re-read before the key is eaten. Ending the composition here would be new C-62 behaviour on a signal the contract does not name. That is a `design.md` question for a later full change (Phase 1), not a Fix path item. Recommend recording it as a follow-up.
+- **Non-blocking (Low):**
+  - `IUnknown::eq` in windows-core calls `cast().unwrap()` when the pointers differ. It panics only if a COM object refuses QI for IUnknown, which breaks COM rules. The same compare already exists in `Named`/`change_of`.
+  - `OnPreservedKey` and the key-up path do not run the follow step. The feedback did not ask for them, and the next key-down runs the follow step before any composition key is eaten.
+  - TSF behaviour (AdviseSink from inside a key event sink callback, and whether the key's `pic` is the focused context) cannot be checked here. CI decides.
+- **Lint:** `cargo fmt --all -- --check` passes. Windows-target clippy `-p rpy-tip --all-targets --locked -D warnings` passes, both plain and with `--features test-seam` (re-checked after a `touch` so it ran on the new code). The Linux `cargo clippy --workspace` fails only on dead-code warnings in `rpy-broker/src/log.rs` (`cfg(windows)` users, not changed here); CI lints on windows-2025. Unit and acceptance results on Linux: the Coder's run on this same code stands (rpy-tip 31 pass, acceptance 339 pass). No SAST tool reachable; AI review found no critical or high issue.
+- **CI conditions (windows-2025, on `2a58c4d`):**
+  - `tip_tsf_host` with `--ignored`: all 25 tests pass. That includes the six from rejection 1 (`c58_c72_fix0007_b2_push_on_a_document_without_focus_keeps_the_sinks`, `c59_r7_refused_at_test_granted_at_keydown_is_not_eaten`, `e26_c61_refused_reread_at_testkeydown_resets_the_engine`, `e26_c61_refused_reread_while_composing_resets_the_engine`, `inv16_c62_password_while_composing_ends_it_at_testkeydown`, `inv16_c62_switch_to_password_while_composing_ends_the_composition`), plus `c59_fresh_testkeydown_has_no_composition_effect` and `c59_c61_late_layout_and_selection_notifications_keep_composing`.
+  - The full acceptance suite (debug and release, excluding `smoke/`) and all unit tests pass, the three new `fix0007_r2_*` Windows unit tests among them.
+  - The seam step passes. An INCONCLUSIVE result does not count as a pass.
+- **Manual check (user's PC):** still open.
+
+## 0.1.2 Coder Notes
+<!-- Append-only: each invocation adds a new Iteration block. -->
+
+### Iteration 1 — 2026-12-31 12:49
+
+**Triggered by:** initial invocation (no `coder_feedback.md`)
+
+**Red before coding:** the locked suite was run before any code change in debug mode. Failures: dict_converters (4), dict_rev6 (1), dictc_rev5 (15), engine_script (19), release_artifacts (2), tip_data_share (6). Release-only tests were ignored in the debug run.
+
+**What was built:** compact read-only lexicon store (`rpy-dict` `lexicon.rs`), compiled converters in both directions (`converter.rs`), engine rendering per script with C-94 and C-95, `rpy-dictc` C-96 and C-97 derivation with `--direction`, `--t2s-phrases`, `--t2s-chars`, TIP shared data with Weak entries keyed by path (C-102), WiX `t2s` component (new fixed GUID `BCDEA9DD-412E-495A-8072-9499EE288AE8`), `build-msi.ps1` required input and LF checksum, `sdlc-ci.yml` t2s build and flags, a new `c101-linux` job.
+
+**Measured (release, real data; the 0.1.1 values were not measured in this iteration):**
+- Entries in `system.rpylex`: 497,745. Essay-only words dropped: 193 (the design note says about 100; informational). Dict lines skipped: 44.
+- File sizes: `system.rpylex` 15,548,174 B; `s2t.rpyconv` 1,192,709 B; `t2s.rpyconv` 52,267 B.
+- Load time (C-98, median of 5 `CompiledLexicon::open` of `system.rpylex`): 289 to 292 ms over three runs (limit 500 ms). Before the fix made in this iteration it was 795 ms.
+- C-24 p99 of `handle_key` (acceptance workload: 4 configs, 5 rounds, 4,550 samples per script): Simplified 13.5 ms; Traditional 14.5 ms (limit 20 ms). Before the fix it was 42.2 ms combined.
+- C-101 (live heap, counting allocator): kept 13.00 MiB (13,632,081 B; limit 16 MiB); peak 28.02 MiB (29,385,496 B; limit 40 MiB); after drop 774 B (limit 64 KiB). Kept per file: system +11.30 MiB, s2t +1.63 MiB, t2s +0.08 MiB.
+
+**Fixes made in this iteration (performance):**
+- C-98: the sort comparator re-ran the full validating parse on every comparison. It now reads the bytes that `read_file_rec` has already checked, without re-checking them.
+- C-24: lookups decoded varints at every binary-search step. The in-memory record now stores its syllable count as a fixed `u16`, so `count` and `syl` are direct reads (in memory only; the file format is unchanged). `Store` also keeps a first-syllable range table (`firsts`), so depth-0 searches skip the whole-store binary search. The table is built from the sorted data, so it returns the same ranges in the same order. New unit test `the_first_syllable_fast_path_finds_what_a_full_scan_finds`.
+- Clippy: `chunks_exact(2)` replaced with `as_chunks::<2>()`; `rpy-dictc` return type aliases `PhraseRows` and `CharRows`.
+
+**New unit tests this iteration:** 11 in `rpy-dictc` (`derivation_tests.rs`: C-96 threshold, equal shares, zhu/zhe, dropped word, share scaling, bound of 8, zero weight, C-97 tie rule both ways, normalised keys); 5 in `rpy-tip` (`data.rs`: wrong-direction E-04, missing E-03, sharing while held and reload after release, failed load not remembered); 1 in `rpy-engine` (mixed runs in both scripts); 1 in `rpy-dict` (first-syllable fast path).
+
+**Assumptions made:**
+- The 0.1.1 values for load time, C-24 p99 and memory were not in this iteration's inputs, so no before/after comparison beyond the failing measurements above.
+- Linux clippy excludes `rpy-broker`: its dead-code errors appear only without Windows `cfg` (the crate is unmodified in this iteration).
+- Windows type check: `RC_EXE=/bin/true cargo clippy --target x86_64-pc-windows-msvc -D warnings` passes for `rpy-tip`, `rpy-dict`, `rpy-engine`, `rpy-dictc`. `rpy-broker`, `rpy-ctl` and `rpy-core` were not checked for Windows here.
+
+**Deviations from plan:**
+- In-memory compact record layout (`u16` count, fixed syllable position) and the `firsts` table: internal to `rpy-dict`, no interface or on-disk change. Chosen to meet C-24 measured on the real data.
+- The engine's `learn` rule is unchanged from HEAD (`!cand.literal`, C-15).
+- Engine unit tests for duplicates, learning and forgetting were not added. They are covered by the acceptance suite, so the Engine unit-test box stays unchecked.
+- `cargo fmt --all` was run; it changed only the crates' sources and tests in `crates/`. `tests/acceptance` was not changed (`git status` shows no change there).
+
+**Deletions (recorded per the Boundaries rules):** `target/rpy-data/t2s-standin.rpyconv` (an unused stand-in I created in an earlier invocation, inside `target/`). Temporary probe examples under `crates/rpy-dict/examples/` (created and removed in this iteration), and `target/prof`. Scratch files I wrote under `/tmp` for patching and logs have been removed. Nothing that existed before this invocation was deleted.
+
+**Flagged for Auditor:**
+1. **Acceptance defect, C-95 and C-97 (route to Phase 1 for the design note, then Phase 2).** `tests/acceptance/tests/dictc_rev5.rs` line 487 (`c97_s2t_values_are_normalised_and_c95_holds_for_the_built_converter`) and `tests/acceptance/tests/real_data.rs` line 153 (`c95_shipped_s2t_simplified_only_chars`) assert that 倒霉 is not Simplified-only. The pinned OpenCC row is `霉	黴` (`data/sources/opencc/STCharacters.txt`, the locked fixture `opencc_STCharacters_rev5.txt` line 9). 霉 is not one of its own values, so C-95 makes 霉, and therefore 倒霉, Simplified-only. The `design.md` C-97 note (line 408) says the row lists 霉 as its last value, which the pinned data does not. I did not edit the test or the data. The assertions after line 487 in that test (粽, 唇, 核, 干, 后, 里, 于 and 发, 说, 没) did not run.
+2. **Acceptance defect, C-15 versus INV-07/INV-18 (route to Phase 2 re-baseline).** `tests/acceptance/tests/engine_script.rs` 616 to 657, `inv07_inv18_source_text_learned_and_shown_first`, is a random property. It failed in 4 of the 5 full suite runs in this iteration. The minimal case is input `jiahuo` with picks `[1]`: candidate 1 is 急 (covers only `ji`), and the remaining `ahuo` becomes a literal piece (the fixture lexicon has no syllable `a`). The commit `急ahuo` has a literal part, so C-15 forbids learning, and the property asserts that it learns. The `!cand.literal` rule is the same at HEAD. The engine does what C-15 says; the property's assumption is wrong for this fixture.
+3. **C-24 and C-98 are met, with the numbers above.** The fixes are in `lexicon.rs` (store and comparator) and in no test.
+4. **Not run here (CI only or Windows only):** `release_artifacts` `c98_built_msi_at_most_20_mib` and `c99_checksum_file_beside_the_msi` (need `RPY_SMOKE_MSI`; they fail with the variable unset); `c84_built_msi_*` if present; `install_acl`, `major_upgrade`, `tip_tsf_host`, `tip_unload`, `broker_c47_read` (Windows and built MSI); `smoke/` (Phase 4). The debug run had 19 ignored tests, and the release run had 2.
+5. **Pre-existing, not changed by me:** `rpy-broker` unit test `rules::tests::paths_must_be_absolute_local_files` fails on Linux (Windows path rules), and `rpy-broker` clippy on Linux reports dead code (Windows-only crate). Neither was run on Windows here. `rpy-ctl` has a manifest warning (`unused dependency rpy-tip`), which is not an error.
+6. The CI `c101-linux` job and the `sdlc-ci.yml` changes have not run on GitHub. The YAML parses, and the commands match the ones run locally.
+7. The `build-msi.ps1` checksum now uses `[System.IO.File]::WriteAllText` with an LF, not `Set-Content` (which writes CRLF on Windows PowerShell). It has not been run on Windows here.
+
+### Iteration 2 — 2026-12-31 12:56
+
+**Triggered by:** coordinator message for batch 1, invocation 2 (not a rejection). Checkpoint `f9434aa` (round 1 work). Re-baseline `033884f` (INV-07/INV-18 property) is in HEAD.
+
+**C-97 霉 (done):** `rpy-dictc` `with_mei_last` appends 霉 as the last value of the 霉 row in the **s2t** character table only, unless the row already lists 霉. The first value (黴) is kept. The vendored data is unchanged. Unit test `mei_row_gets_mei_as_its_last_value_once` (rpy-dictc). The data was rebuilt with the CI commands: `system.rpylex` 15,548,174 B (497,745 entries); `s2t.rpyconv` 1,192,713 B (was 1,192,709 B; one extra value); `t2s.rpyconv` 52,267 B. Both 霉 tests now pass, including the assertions after the line 487 check: `c97_s2t_values_are_normalised_and_c95_holds_for_the_built_converter` (dictc_rev5) and `c95_shipped_s2t_simplified_only_chars` (real_data).
+
+**Engine unit tests (done):** `duplicate_entries_of_one_word_give_one_candidate` (duplicates removed, C-09), `a_committed_word_is_learned_and_comes_first_next_time` (C-15 learn, overlay shown as user source), `forgetting_a_learned_word_leaves_the_system_entry_as_the_survivor` (Ctrl+Delete forgets the learned word; the system entry remains as the survivor). Engine unit tests: 27 pass.
+
+**The 193 dropped essay-only words (explained, measured by a temporary diagnostic that was removed):** C-96 derives readings only for words of at least two characters, and every character needs a common reading from its single-character dict lines. Of the 193:
+- 162 are foreign names containing the middle dot `·` (for example 喬治·奧威爾, 哈利·波特). The `·` is punctuation with no dict reading, so the word is dropped.
+- 31 contain full-width Latin letters or digits, such as 卡拉ＯＫ and 傻Ｂ. These characters have no Chinese reading in the dict, so the word is dropped.
+- 2 are single-character essay words, 覅 (400) and 黁 (373). C-96 derives only words of two or more characters, so they are dropped.
+Under the design's "about 100" note, the count is higher because of the 162 names. All 193 have essay weight 0 in the printed diagnostic, except the two single characters (400 and 373).
+
+**Unit tests after this iteration:** rpy-dictc 26/26 (with the 霉 test); rpy-tip lib 31/31; rpy-engine 27 lib + 30 integration. Workspace unit tests: 250 pass, 1 fail (the pre-existing `rpy-broker` Windows-path test, see the item above).
+
+**Measured (release, real data, after this iteration):**
+- Load time (C-98, median of 5 `CompiledLexicon::open` of `system.rpylex`): 235 ms this run (228 to 238 ms). Earlier runs in iteration 1 gave 289 to 292 ms; before the fix it was 795 ms. Limit 500 ms.
+- C-24 p99 `handle_key` (acceptance workload, 4,550 samples per script): Simplified 13.9 ms; Traditional 14.0 ms. Limit 20 ms. Before the fix: 42.2 ms combined.
+- C-101 (live heap, counting allocator): all three files kept 13.00 MiB (13,632,081 B; limit 16 MiB); peak 28.02 MiB (29,385,496 B; limit 40 MiB); after drop 774 B (limit 64 KiB). Per file kept: `system.rpylex` +11.30 MiB, `s2t` +1.63 MiB, `t2s` +0.08 MiB.
+- Entries in `system.rpylex`: 497,745 (unchanged).
+
+**0.1.1 comparison values (from the Reviewer's measurements in the Acceptance Baseline notes; those were "today's code" before this batch, with a 51,813 B `t2s` stand-in):**
+- `system.rpylex`: 8,208,525 B on disk; kept 18.67 MiB; peak 38.89 MiB. Now: 15,548,174 B; kept 11.30 MiB (system share only; see all three below); peak 28.02 MiB (whole set).
+- `s2t.rpyconv`: 1,192,709 B; kept +4.00 MiB; peak +7.09 MiB over what was loaded before it. Now: 1,192,713 B; kept +1.63 MiB; peak +5.98 MiB.
+- `t2s`: kept +0.13 MiB; peak +0.22 MiB. Now: 52,267 B; kept +0.08 MiB; peak +0.40 MiB.
+- All three: kept 22.79 MiB; peak 38.89 MiB. Now: kept 13.00 MiB; peak 28.02 MiB.
+- Load time, C-24 p99 and entry count for 0.1.1 are not in the Reviewer's baseline notes. They were not measured in this batch, so they are recorded as not available, not as zero.
+
+**Deviations from plan:** none new in this iteration. The 霉 rule is applied only in `build_opencc` for `Direction::S2t`, through `with_mei_last`.
+
+**Flagged for Auditor:**
+1. The C-97 霉 defect from iteration 1 is resolved by the rule above. `dictc_rev5` and `real_data` 霉 tests pass.
+2. The INV-07/INV-18 property was re-baselined by the Reviewer (`033884f`). It passes in this run (engine_script 23/23 in release and debug).
+3. `rpy-broker` unit test `paths_must_be_absolute_local_files`: pre-existing, Windows-only crate, not modified in this batch. Left as is, per the coordinator. The "All unit tests pass" item is therefore left unchecked.
+4. CI-only tests not run here: `c98_built_msi_at_most_20_mib` and `c99_checksum_file_beside_the_msi` (need `RPY_SMOKE_MSI`), and the Windows and built-MSI tests listed in iteration 1.
+5. The 0.1.1 comparison for load time, C-24 p99 and entry count is not available in the baseline notes (see above).
+
+
+### Iteration 3 — 2026-12-31 13:36 (0.1.2 batch 2, fix 0007)
+
+**Triggered by:** initial invocation for batch 2 (fix note `fix_notes/0007-c58-context-sinks-and-focus.md`, step 3). No `coder_feedback.md` existed. The checkpoint line `0d96588` in the 0.1.2 section is the orchestrator's and was left as it is.
+
+**Red before coding:** the batch 2 tests are Windows-only, so the red run is the CI run recorded above (`eb549d4`, run 52971957171). It was not repeated here.
+
+**What was built (`crates/rpy-tip/src/service.rs` only):**
+- **R1, activation:** `activate` ends with `advise_focused_sinks`. When `ITfThreadMgr::GetFocus` gives a document, the sinks of its `GetTop` context are advised. With no focus, or when the answer is unknown, nothing is advised, as before. `advise_context_sinks` ignores its errors, so a failed advise does not fail activation. It is the last step of `activate`, so no later step can fail after the advise.
+- **R2:** `advise_context_sinks` and `unadvise_context_sinks` are unchanged. Every call site places the sinks on the top context of the focused document. `deactivate` still unadvises them first. `unadvise_context_sinks` takes the cookies out of the state, so each one is unadvised once.
+- **R3 to R5, push and pop:** `OnPushContext` and `OnPopContext` now both call `context_changed`. It decides with `change_of`, which is pure, from:
+  - the focused document (`GetFocus`), and
+  - the context's document (`ITfContext::GetDocumentMgr`).
+
+  Documents are compared by IUnknown identity (`object_identity`), never by the raw interface pointer.
+  - `Elsewhere`: nothing changes. The composition, engine, window, policy, Shift detector and sinks stay as they are.
+  - `Focused`: `follow_top` ends the composition (`focus_lost`, C-62). It takes the new top with `pick_top`, which is pure, and advises its sinks and refreshes the policy from it. With no context left, it does what `OnSetFocus` with no document does.
+  - `Unknown`: `fail_closed`. It ends the composition without learning, unadvises the sinks, and marks the policy stale.
+- **Null versus error:** `answer()` maps `Ok` to `Found`. An `Err` whose code is a success code (S_OK or S_FALSE with null, which `windows-core::from_abi` turns into `Error::empty()`) maps to `Absent`. Any other `Err` maps to `Failed`.
+- **After a pop:** if `GetTop` still reports the popped context, it is skipped by identity. The stack is then read with `EnumContexts`, and exactly one other context is used. Zero others means `Absent`. More than one is ambiguous, so the answer is `Failed` (R5). `MAX_CONTEXTS` is 64.
+
+**Unit tests (`service.rs`, `#[cfg(test)]`):** `fix0007_a_null_with_a_success_code_is_absent_and_an_error_is_failed`, `fix0007_r3_...`, `fix0007_r4_...` (two tests), `fix0007_r5_...`. They cover `answer`, `change_of` and `pick_top`. Because `service` is `cfg(windows)`, they compile and run only on Windows, so they are not part of the Linux run.
+
+**Verification run here:**
+- `cargo fmt --all -- --check`: clean.
+- `RC_EXE=/bin/true cargo clippy -p rpy-tip --target x86_64-pc-windows-msvc --all-targets -- -D warnings`: clean.
+- The same with `--features test-seam`: clean.
+- `cargo test -p rpy-tip` (Linux): 31 passed.
+- `cargo test -p rpy-acceptance` (Linux, debug): exit 0, no failures. `tip_tsf_host` runs 0 tests on Linux (Windows only).
+- The pure functions (`answer`'s logic is covered by its own test only on Windows; `change_of` and `pick_top`) were also compiled and run from a scratch copy in `/tmp/rpy-pure-check`, outside the repository: 5 tests pass. That copy is not part of the deliverable.
+
+**Assumptions made:**
+1. "Unknown" in R5 covers a popped context whose `GetDocumentMgr` fails. I read R5 literally, so such a pop fails closed. This is the one place where B3's second part depends on what TSF reports for a popped context (see below).
+2. "Unknown" also unadvises the sinks. R2 ("on no other context") cannot hold while the TIP does not know which context has focus, and a missing sink only costs the layout and edit notifications until the next focus change. The key path is still gated by the stale policy.
+3. `refresh_policy` now runs after a pop on the focused document (previously only after a push), because R4 says the policy follows the context on top.
+
+**Deviations from plan:**
+- The brief asked for the decision logic in a small function with Linux unit tests. The fix note limits the change to `service.rs`, and `service` is `cfg(windows)`. So the pure functions and their tests can run only on Windows CI. The scratch copy above is the only Linux check of them, and it is not part of the repository.
+
+**Flagged for Auditor:**
+- The B3 second-part and pop tests depend on `ITfContext::GetDocumentMgr` returning the document for a context that has just been popped. If TSF returns nothing for it, the TIP fails closed (R5), the composition ends, and those tests fail. This is a TSF behaviour I could not confirm.
+- The pop skip-by-identity path (`pick_top` with a still-reported popped context) is not exercised by any CI test unless TSF reports the popped context on top. This needs the CI run to say which case happens.
+- No acceptance file was touched. `git status` shows only `crates/rpy-tip/src/service.rs` and `task.md`.
+- Ticked: Activation, Context push and pop, scope check. Left unticked: the "new tests, full suite and every unit test pass" item (the TSF host tests and the Windows unit tests need CI) and the manual check on the user's PC.
+
+**Not determined about TSF (could not be checked on Linux):**
+- Whether `ITfContext::GetDocumentMgr` still returns the document for a popped context, during `OnPopContext`.
+- Whether `ITfDocumentMgr::GetTop` still reports the popped context during `OnPopContext`. The code handles both answers, but neither has been seen.
+- The order that `ITfDocumentMgr::EnumContexts` uses. The code does not depend on it, because it only uses the result when exactly one other context is left.
+- Whether `ITfThreadMgr::GetFocus` returns S_OK with null, or S_FALSE with null, when no document has focus. Both are handled as "no focus".
+- Whether TSF calls `OnEndEdit` for the TIP's own writes once the sinks are advised at activation. Fix 0006 R1 (`InWriteSession`) is relied on for this, as before.
+
+### Iteration 4 — 2026-12-31 13:52 (0.1.2 batch 2, fix 0007, rejection 1)
+
+**Triggered by:** `coder_feedback.md` from the Auditor/Tester (Windows CI on `83bfb0a`, `lint-test`, seam step: `tip_tsf_host` 19 passed, 6 failed). Re-invocation; feedback items 1 to 5 are addressed in `crates/rpy-tip/src/service.rs` only. `coder_feedback.md` is deleted now that all items are resolved. The checkpoint line `13af51c` is kept. No checkbox was changed; the CI and manual items stay open.
+
+**Cause (from the feedback, not proven on Windows):** after the first focus following activation, no sink is on the focused context. The 0.1.1 advise in `OnPushContext` hid this, and R3 removed it. All six failing tests activate with no focus, push a context on the unfocused document, then take the first focus.
+
+**What changed:**
+- **Item 1 (R2 at key entry):** `follow_key_context(core, ctx)` runs in `test_key` (OnTestKeyDown, after the poisoned check and the R7 clear, before the key decision) and in `key_down` (OnKeyDown, after the poisoned check, before the Shift detector and the decision). It compares the key's context with the context the sinks are on, by IUnknown identity. `test_key` now takes `&Rc<Core>` (private function).
+- **Item 2:** when the sinks move, `mark_stale` marks the policy stale, so it is re-read before any key is eaten. When the sinks are already on the context, nothing changes. When the identity cannot be read, the sinks are advised again and the policy is stale (fail closed).
+- **Item 3:** `Session::sink_ctx: Option<IUnknown>`. `advise_context_sinks` records it only when the layout and edit advises both succeeded and the identity is known (`advised_context`, pure). `unadvise_context_sinks` clears it in the same borrow that takes the cookies. A failed advise does not fail the key.
+- **Item 4:** `OnPushContext`, `OnPopContext`, `context_changed`, `follow_top`, `fail_closed`, `advise_focused_sinks` and `OnSetFocus` are unchanged. No unconditional advise was restored.
+- **Item 5:** no borrow is held across a COM call. `follow_key_context` clones the identity out and drops the borrow before any COM call. `advise_context_sinks` makes its COM calls first, then takes one `borrow_mut` to record the result.
+- **Side effect on R5:** `fail_closed` unadvises the sinks, and the next key now re-advises them on its focused context and marks the policy stale. The Auditor's Low item ("no sinks until the next focus change") is narrowed to "until the next key".
+- **Not covered, per the feedback:** `OnPreservedKey` (`toggle_script`) and Shift taps do not run the follow step.
+
+**Unit tests (`service.rs`, `#[cfg(test)]`, Windows only):** `fix0007_r2_sinks_on_the_key_context_stay_and_any_other_state_moves_them`, `fix0007_r2_a_failed_advise_is_never_recorded_as_success` (both pure helpers), and `fix0007_r2_unadvising_clears_the_recorded_context` (needs a real COM object, so Windows only). `service` is `cfg(windows)`, so none of them run on Linux. To check the two pure tests on Linux, I copied their function text from `service.rs` verbatim into a throwaway crate under `target/`, ran `cargo test --offline` (2 passed), and deleted the crate.
+
+**Hand trace of `tip_tsf_host.rs` (not run; Windows CI only).** Assumed: the first focus leaves no usable sink, so the first key on a context moves them (M). K means the sinks are already on the key's context (keep). A fresh policy means no re-read is needed.
+- `c58_c72_fix0007_b2`: the push on doc 1 is Elsewhere (no change). `require_idle_test_true` moves the sinks to ctx0 (M), then the policy is fresh. `n` and `i` compose (K, own writes fresh). The layout reaches the TIP's ContextSink, so the window moves. Expected PASS.
+- `c59_r7_refused_at_test_granted_at_keydown_is_not_eaten`: `n` (M) composes. The foreign change now reaches ctx0's edit sink, so the policy is stale. TestKeyDown(`i`) with reads refused: re-read refused (KeepStale), PassAndEnd, reset, FALSE, record set. KeyDown(`i`) takes the record and returns FALSE with no start. `h` composes after `n` ("nh", 2 starts). Expected PASS.
+- `e26_c61_refused_reread_at_testkeydown_resets_the_engine` (7b): same as above, the reset at TestKeyDown. The next `h` starts a new composition. Expected PASS.
+- `e26_c61_refused_reread_while_composing_resets_the_engine`: KeyDown(`i`) only. Re-read refused, PassAndEnd, FALSE, reset, window hidden. Then `h` composes ("nh"). Expected PASS.
+- `inv16_c62_password_while_composing_ends_it_at_testkeydown` (6b): password and foreign change. TestKeyDown(`i`) re-reads, sees Password, PassAndEnd, FALSE, reset, window hidden. Then `h` composes. Expected PASS.
+- `inv16_c62_switch_to_password_while_composing_ends_the_composition`: KeyDown(`i`) re-reads the stale policy, sees Password, PassAndEnd, FALSE, reset. Then `h` composes. Expected PASS.
+- `c59_fresh_testkeydown_has_no_composition_effect`: with the sinks on ctx0 (K) and the policy fresh, TestKeyDown(`i`) only answers TRUE. No start, update or end, and no window change. Expected PASS.
+- `c58_c59_tip_activated_in_a_focused_document...`: activation advises and records ctx0 (R1). Composing is K. The switches advise and record the new top. Expected PASS.
+- `c59_c61_late_layout_and_selection_notifications_keep_composing`: `n` (M). The late selection change now reaches the TIP and makes the policy stale. The re-read is allowed (Password is not set), so the policy is fresh and `i` and Space are eaten on both routes. Expected PASS. It passed before only because the notification did not reach the TIP.
+- `c58_c72_fix0007_a1` and `a2`: activation records ctx0 (K). a1 moves the window. a2: password and foreign change, TestKeyDown(`i`) returns FALSE, KeyDown takes the record. Expected PASS.
+- `c61_c62_fix0007_b1`: `n` (M). Push on doc 1 is Elsewhere. `i` (K, fresh) and Space commit 你 with one start. Expected PASS.
+- `c58_c72_fix0007_b3` (push and pop on the focused document): push is Focused and follow_top records the new context. Pop is Focused and advises ctx0 (recorded). Keys are K, the window follows, Space commits. Expected PASS. If `GetDocumentMgr` returns null for the popped context, `fail_closed` unadvises, and the next key's M re-advises ctx0, so the test still passes.
+- `c61_c62_fix0007_b3` (pop on doc 1): Elsewhere, no change. `i` (K) and Space commit with one start. Expected PASS.
+- `c62_fix0007_guard`: `n` (M). Push on the focused document is Focused, follow_top ends the composition and records the new context. The text stays "n" in ctx0. Keys on the pushed context are K and commit 你. Expected PASS.
+- `c59_c61_keydown_without_testkeydown_composes_ni` (case a) and `c59_c61_foreign_change_between_testkeydown_and_keydown` (case b): own writes are fresh, and the foreign change is re-read before the eat. Expected PASS.
+- `inv16_password_scope_before_typing_eats_no_key` and `inv16_sec01_idle_switch...`: idle keys re-read anyway. The only change is that the foreign notification reaches the TIP, and Password still eats nothing. Expected PASS.
+- `c60_ctrl_shift_f...`, `c59_c61_control...`, the two-document and focus-change tests, the `c66`/`c18` tests: no foreign change is involved, and own writes stay fresh. Expected PASS, as before.
+
+**Verification run here:**
+- `cargo fmt --all -- --check`: pass.
+- `RC_EXE=/bin/true cargo clippy -p rpy-tip --target x86_64-pc-windows-msvc --all-targets --locked -- -D warnings`: pass. The `rpy-tip` artifacts for this target were cleaned first, so the lint ran on the new code.
+- The same with `--features test-seam`: pass.
+- `cargo test -p rpy-tip --locked` (Linux): 31 passed, 0 failed.
+- `cargo test -p rpy-acceptance --locked --no-fail-fast` (Linux): 339 passed, 0 failed. `tip_tsf_host` runs 0 tests (Windows only, `#[ignore]`).
+
+**Not run:** the Windows unit tests in `service.rs` (no Windows test binary can be linked here); `tip_tsf_host` (Windows CI seam step only); the `smoke/` suite (Phase 4, never run by the Coder); the Linux `cargo test --workspace` (only `rpy-tip` and `rpy-acceptance` were run; no other crate changed); the manual check on the user's PC.
+
+**Assumptions made:**
+1. The key's `pic` is the focused context, as the feedback says. The code does not check the document.
+2. The moved sinks apply to edit sessions from the moment they are advised. The record is per-activation, so it is cleared by `deactivate`.
+
+**Flagged for Auditor:**
+1. **Composition on another context.** If TSF does not report a focus change, a key can arrive for a context other than the one holding the composition. `deliver` writes to the key's context, as before. The sinks now follow the key, but the composition is not ended. The feedback did not ask for this, so I did not change it. It is a pre-existing gap that the Auditor should weigh.
+2. **Advise retries.** If the edit or layout advise keeps failing, the TIP re-advises on every key, and each key then marks the policy stale. This costs two COM calls and one re-read per key, and only on hosts that refuse the sinks.
+3. **Every key pays one identity query.** `follow_key_context` runs `QueryInterface(IUnknown)` on each OnTestKeyDown and OnKeyDown, including keys the engine does not map.
+4. **Foreign changes now reach the TIP for every context it is on,** so the stale flag is set more often. Idle keys re-read anyway, so this only adds reads while composing, and only after a foreign change.
+5. **`service.rs` only.** `git status` shows `service.rs`, `task.md` and the deletion of `coder_feedback.md`. No acceptance file, `design.md`, dependency or other crate is touched.

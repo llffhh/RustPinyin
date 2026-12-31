@@ -1,60 +1,46 @@
-# RustPinyin v0.1.1 — manual release checklist
+# RustPinyin v0.1.2 — manual release checklist
 
-Run on your own PC. Use the `RustPinyin-msi` artifact from the CI run of the commit to be released (pull request or `main`), file `RustPinyin-0.1.1-x64.msi`. The v0.1.0 results do not carry over: v0.1.1 changes the input method, the broker and the installer.
+Run on your own Windows 11 PC. Use the `RustPinyin-msi` artifact from the CI run of the commit to be released (pull request or `main`), file `RustPinyin-0.1.2-x64.msi`. The v0.1.1 results do not carry over: v0.1.2 changes the output, the data files and the candidate window code.
 
-**Switching between two 0.1.1 builds:** they have the same version number, so Windows Installer does not replace one with the other and lists both. Uninstall the old build, sign out and in, then install the new one. The same applies before installing the published v0.1.1.
+Uninstalling is **not** required: item A1 upgrades the installed 0.1.1 in place.
+
+**Switching between two 0.1.2 builds:** they have the same version number, so Windows Installer does not replace one with the other and lists both. Uninstall the old build, sign out and in, then install the new one.
 
 **How to report:** tick each box, or write what happened next to it. Anything marked *(optional)* can be skipped, and is then recorded as "not run".
 
-## A. Install
+## A. Install and upgrade
 
-- [x] **A0 (C-87, upgrade).** With v0.1.0 installed (do not uninstall it), install the v0.1.1 MSI. Settings → Apps lists **one** RustPinyin, version 0.1.1. Note any files-in-use or restart prompt.
-- [x] **A1 (clean install).** Run this after E1: with no RustPinyin installed, install the v0.1.1 MSI. The installer finishes without hanging.
-- [x] **A2.** Sign out and back in. In Task Manager → Details, exactly one `rpy-broker.exe` is running. No RustPinyin window, tray icon or toolbar appears anywhere.
-- [x] **A3.** Switch to RustPinyin with Win+Space. The taskbar shows the Chinese (Simplified) indicator.
+- [ ] **A1 (upgrade, learned words kept).** With v0.1.1 installed and a few learned words (type `shi`, pick candidate 4; note the word), install the v0.1.2 MSI without uninstalling. Settings → Apps lists **one** RustPinyin, version 0.1.2. Note any files-in-use or restart prompt.
+- [ ] **A2.** Sign out and back in. In Task Manager → Details, exactly one `rpy-broker.exe` is running. Switch to RustPinyin with Win+Space. Type `shi`: the word you learned under 0.1.1 is still candidate 1. `rpy-ctl.exe status` counts the entries.
+- [ ] **A3 (checksum).** In PowerShell, `Get-FileHash` of the MSI matches the `.sha256` file from the release (the file has LF line ends).
 
-## B. Typing (in Notepad unless stated)
+## B. Simplified and Traditional output (in Notepad)
 
-- [x] **B1 (J-01).** Type `nihao`, then Space → `你好`. The candidate list disappears after the commit.
-- [x] **B2 (J-02).** Type `shi`. One horizontal row of candidates appears just under the text. Press `/` (next page), then `3` → the third word on page 2 is committed. Also try `.` (previous page) and clicking a candidate with the mouse.
-- [x] **B3 (J-03, learning).** Type `shi` and pick candidate 4 (note the word). Type `shi` again: that word is now candidate 1. Press Space: it is committed. Then close Notepad, open a new one and type `shi`: the word is still candidate 1 (fix note 0005).
-- [x] **B4 (J-04, Shift and punctuation).** Type `ni`, tap Shift → `ni` is committed as letters, and you are in English mode. Type `ok,` → ASCII comma `,`. Tap Shift again, type `,` → Chinese comma `，`.
-- [x] **B5 (J-05, Simplified/Traditional).** Press Ctrl+Shift+F, type `fazhan`, then Space → `發展`. Close Notepad, open it again, type `fazhan`, then Space → still `發展`. Press Ctrl+Shift+F, type `fazhan`, then Space → `发展`. Known limitation in 0.1.1: this last step gives `發展` (see CHANGELOG); record it as such, it does not block the release.
-- [x] **B6 (J-06, config).** Open `%LOCALAPPDATA%\RustPinyin\shared\config.toml` in Notepad and set `page_size = 7` (keep the rest). Save. Type `shi`: the row shows 7 candidates. Then set it back.
-- [x] **B7 (J-07, password box).** In a browser sign-in page, click the password box (don't submit anything) and type `nihao` → no candidate list; the box gets the plain letters. Then, on the same page, type in the user name box, click the password box, and go back: the list appears only in the user name box.
-- [x] **B8 (J-08, sandboxed app).** In the Weather app's search box, type `nihao`, then Space → `你好`.
-- [x] **B9.** Repeat B1 and B2 in Edge (address bar and a web page text box) and in File Explorer (the search box, or renaming a file).
-- [x] **B10 (long syllables).** Type `yue` → `月` is among the first candidates. Type `jia` → `家` is among the first candidates.
-- [x] **B11 (Taiwan forms).** Press Ctrl+Shift+F for Traditional. `chifan` → `吃飯` (not `喫飯`); `weishenme` → `為什麼` (not `爲`). Switch back.
-- [x] **B12 (abbreviation).** With `abbreviation = false` in `config.toml`, `bj` does not give `北京`. With `true`, it does.
-- [x] **B13 (period).** With nothing being composed, `.` gives `。`.
-- [x] **B14 (Shift in other hosts).** In LINE or another Qt or Chromium app, a Shift tap switches Chinese/English once, not twice.
-- [x] **B15 (`rpy-ctl`, normal terminal).** `export` to a file on the desktop, then `import` it: both succeed. `shutdown` stops `rpy-broker.exe`; typing brings it back.
+Start in Simplified mode (the default). Type each pinyin, then Space.
 
-## C. Reload and repair (from the v0.1.0 fix)
+- [ ] **B1.** `fazhan` → `发展`. `xuexi` → `学习`. `kanzhe` → `看着`. `zhuzuo` → `著作`. `zhengmingle` → `证明了`. `ganrao` → `干扰`. `yushi` → `于是`.
+- [ ] **B2.** Press Ctrl+Shift+F for Traditional. `fazhan` → `發展`. `xuexi` → `學習`. `kanzhe` → `看著`. `zhuzuo` → `著作`. `zhengmingle` → `證明了`. `ganrao` → `干擾`. `yushi` → `於是`. Each is Traditional text, and nothing is rewritten wrongly.
+- [ ] **B3 (learning, both scripts).** In Simplified mode type `shi`, pick a word and note it. Type `shi` again: it is candidate 1. Switch to Traditional (Ctrl+Shift+F) and type `shi`: the same word is candidate 1, in Traditional characters. Then learn a word in Traditional mode and check it in Simplified mode.
+- [ ] **B4 (common words).** `guojia` → `国家` (Simplified) and `國家` (Traditional) among the first candidates.
+- [ ] **B5 (earlier behaviour).** `nihao` → `你好`. `/` is next page, `.` is previous page. A Shift tap switches Chinese/English once.
 
-- [x] **C1.** With Notepad open and RustPinyin active, switch to another input method (Win+Space), type a little, switch back to RustPinyin. Type `shi` → the candidate list still appears.
-- [x] **C2.** Leave Notepad open. Repair or reinstall the MSI (run it again → Repair). Without restarting Notepad, type `shi` → the list still appears. (If it doesn't, sign out and in once, then note it here.)
-- [ ] **C3 (optional, screen reader).** Turn on Narrator (Ctrl+Win+Enter). Type `shi` → Narrator reads the highlighted candidate. Turn Narrator off.
+## C. Candidate window and password fields (the fix for 0.1.2)
 
-## D. Optional checks (design B.7a)
+- [ ] **C1 (Notepad).** Open Notepad with a long text, scrolled so you can scroll further. Switch to another input method and then to RustPinyin with Win+Space. Right away (no other click), type `shi`, and scroll the text with the mouse wheel: the candidate window follows the text.
+- [ ] **C2 (browser).** The same in a browser text box on a page that can scroll (for example a long page with a text area): the candidate window follows the scrolling right after the switch.
+- [ ] **C3 (password field).** In a browser sign-in page, select RustPinyin in the user name box. Then press Tab into a field that the page turns into a password field (for example the password step of a two-step sign-in), and type `nihao` there. No candidate list appears and the field gets the plain letters. If your page has no such field, write "not run".
+- [ ] **C4 (composition kept).** Type `nihao` without pressing Space, and leave the text there while a page in the browser updates itself (for example a page that refreshes). The composition is not dropped. *(If you cannot find such a page, write "not run".)*
 
-- [ ] **D1 (C-73, optional).** If you have two monitors at different scaling (e.g. 100% and 150%): drag Notepad between them and type `shi` on each → the list is sharp, right-sized, and next to the text.
-- [ ] **D2 (C-65, optional).** In Resource Monitor → CPU, right-click `rpy-broker.exe` → Suspend Process. Type in Notepad → typing does not freeze. Then Resume Process.
-- [ ] **D3 (C-64, optional).** The system Chinese/English toggle (Ctrl+Space) and a Shift tap both switch the mode, and the typing behaviour follows (as in B4).
+## D. Optional
 
-## E. Uninstall (do this last)
-
-- [x] **E1 (J-09).** Uninstall RustPinyin from Settings → Apps. Sign out and back in. RustPinyin is no longer in the input method list. Open Notepad and type → plain English.
-- [ ] **E2.** Reinstall the MSI if you want to keep using it.
+- [ ] **D1 (memory, optional).** In Task Manager → Details, add the column "Memory (private working set)". With Notepad active and RustPinyin loaded, note the value for `notepad.exe` and for a browser process. Compare with 0.1.1 if you still have a note of it. The Linux measurement is 13.0 MiB kept per process, down from 22.8 MiB.
+- [ ] **D2 (downgrade, optional).** Uninstall 0.1.2, install the 0.1.1 MSI, sign out and in. `rpy-ctl.exe status` still counts every entry, including the words learned under 0.1.2. Then install 0.1.2 again.
+- [ ] **D3 (abbreviation, optional).** With `abbreviation = true` in `config.toml`, `bj` gives `北京`.
 
 ---
 
 **Results** (to be filled in from your report):
 
-- **2026-12-28, A0: pass**, reported by the user: v0.1.0 was installed and not removed first; after installing, Installed apps shows one RustPinyin, version 0.1.1. Tested with the MSI from CI run 52251961829 (`e670b1c`). The later MSI from run 52259927244 (`0bd88d9`) has the same installer sources, so the result carries over.
-- **2026-12-29, all required items (A1-A3, B1-B15, C1, C2, E1): pass**, reported by the user ("all green", then confirmed that every required check passed), on their own PC. The installed product code `{ED440F5C-8383-43F5-8317-0A5EF033E8BF}` is that of the MSI from CI run 52284836124 (`751d73e`).
-- **2026-12-29, typing after a window switch (fix note 0006; not a separate item above): pass**, reported by the user after signing in again with the `751d73e` build loaded: switch to another window and back, type `nihao` without re-selecting RustPinyin, then Space gives `你好`.
-- B5, last step: the known limitation in CHANGELOG (Simplified mode gives `發展`); it does not block the release.
-- C3 and D1-D3 (optional): not reported, recorded as "not run".
-- The automated smoke suite was not run on a staging VM. The v0.1.0 results are in this file at tag `v0.1.0`.
+- Not run yet.
+- The automated smoke suite is not run on a clean VM: the user decided on 2026-12-31 not to set up a VM.
+- The v0.1.1 results (all required items pass, 2026-12-29, MSI from CI run 52284836124, `751d73e`) are in this file at tag `v0.1.1`. The v0.1.0 results are at tag `v0.1.0`.

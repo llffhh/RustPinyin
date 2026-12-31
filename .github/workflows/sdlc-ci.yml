@@ -99,8 +99,9 @@ jobs:
       - name: Build the system lexicon and converter from the vendored sources
         run: |
           mkdir -p target/rpy-data
-          cargo run --release --locked -p rpy-dictc -- rime --dict data/sources/rime-luna-pinyin/luna_pinyin.dict.yaml --essay data/sources/rime-essay/essay.txt --out target/rpy-data/system.rpylex --source "rime-luna-pinyin@84685a7 + rime-essay@d95eeae"
+          cargo run --release --locked -p rpy-dictc -- rime --dict data/sources/rime-luna-pinyin/luna_pinyin.dict.yaml --essay data/sources/rime-essay/essay.txt --out target/rpy-data/system.rpylex --source "rime-luna-pinyin@84685a7 + rime-essay@d95eeae" --t2s-phrases data/sources/opencc/TSPhrases.txt --t2s-chars data/sources/opencc/TSCharacters.txt
           cargo run --release --locked -p rpy-dictc -- opencc --phrases data/sources/opencc/STPhrases.txt --chars data/sources/opencc/STCharacters.txt --out target/rpy-data/s2t.rpyconv --source "OpenCC@f850085"
+          cargo run --release --locked -p rpy-dictc -- opencc --direction t2s --phrases data/sources/opencc/TSPhrases.txt --chars data/sources/opencc/TSCharacters.txt --out target/rpy-data/t2s.rpyconv --source "OpenCC@f850085"
       # The INV-11/INV-17 isolation tests run `cargo tree --target all --offline`, which needs every
       # locked crate for every target in the cache, not just the ones the Windows build downloaded.
       - name: Fetch all locked crates (all targets)
@@ -111,6 +112,7 @@ jobs:
         env:
           RPY_SYSTEM_LEXICON: ${{ github.workspace }}/target/rpy-data/system.rpylex
           RPY_S2T_CONVERTER: ${{ github.workspace }}/target/rpy-data/s2t.rpyconv
+          RPY_T2S_CONVERTER: ${{ github.workspace }}/target/rpy-data/t2s.rpyconv
         run: cargo test -p rpy-acceptance --release --locked
       # C-71, C-68 (fix_note.md §6 tests 1-2): the locked reload tests load a DLL built with the test-only
       # `test-seam` feature. It is built in its own target directory, so the release DLL above (tests 3-4, and the
@@ -156,8 +158,9 @@ jobs:
       - name: Build the system lexicon and converter from the vendored sources
         run: |
           mkdir -p target/rpy-data
-          cargo run --release --locked -p rpy-dictc -- rime --dict data/sources/rime-luna-pinyin/luna_pinyin.dict.yaml --essay data/sources/rime-essay/essay.txt --out target/rpy-data/system.rpylex --source "rime-luna-pinyin@84685a7 + rime-essay@d95eeae"
+          cargo run --release --locked -p rpy-dictc -- rime --dict data/sources/rime-luna-pinyin/luna_pinyin.dict.yaml --essay data/sources/rime-essay/essay.txt --out target/rpy-data/system.rpylex --source "rime-luna-pinyin@84685a7 + rime-essay@d95eeae" --t2s-phrases data/sources/opencc/TSPhrases.txt --t2s-chars data/sources/opencc/TSCharacters.txt
           cargo run --release --locked -p rpy-dictc -- opencc --phrases data/sources/opencc/STPhrases.txt --chars data/sources/opencc/STCharacters.txt --out target/rpy-data/s2t.rpyconv --source "OpenCC@f850085"
+          cargo run --release --locked -p rpy-dictc -- opencc --direction t2s --phrases data/sources/opencc/TSPhrases.txt --chars data/sources/opencc/TSCharacters.txt --out target/rpy-data/t2s.rpyconv --source "OpenCC@f850085"
       - name: Build the MSI (WiX 7.0.1, dotnet tool)
         shell: pwsh
         run: ./installer/build-msi.ps1
@@ -183,6 +186,17 @@ jobs:
           $env:RPY_SMOKE_MSI = $msis[0].FullName
           cargo test -p rpy-acceptance --locked --test major_upgrade -- --ignored
           if ($LASTEXITCODE -ne 0) { throw 'C-87: the built MSI does not detect an installed RustPinyin of every language as a major upgrade.' }
+      # C-84, C-98, C-99 (design.md revision 5, B.7 "CI only, on the built MSI"): the locked CI-only tests check that the
+      # MSI built above installs data\t2s.rpyconv, is at most 20 MiB, and has a LF-only `<msi>.sha256` beside it. The
+      # portable checks of the installer sources run in the acceptance step. Test wiring only.
+      - name: Check the built MSI's files, size and checksum file (C-84, C-98, C-99, CI only)
+        shell: pwsh
+        run: |
+          $msis = @(Get-ChildItem -Path target/installer -Filter 'RustPinyin-*.msi')
+          if ($msis.Count -ne 1) { throw "Expected one RustPinyin-*.msi in target/installer, found $($msis.Count)." }
+          $env:RPY_SMOKE_MSI = $msis[0].FullName
+          cargo test -p rpy-acceptance --locked --test release_artifacts -- --ignored
+          if ($LASTEXITCODE -ne 0) { throw 'C-84/C-98/C-99: the built MSI lacks data\t2s.rpyconv, is over 20 MiB, or its .sha256 file is not one LF-terminated line.' }
       # Unsigned unless the signing secret is configured (C-88); the release step attaches the same files.
       - name: Upload the MSI
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -192,6 +206,28 @@ jobs:
           path: |
             target/installer/*.msi
             target/installer/*.msi.sha256
+
+  # C-101 (design.md revision 6, B.7): the memory test runs on Linux too, on the three compiled files.
+  c101-linux:
+    name: c101-linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build the system lexicon and both converters from the vendored sources
+        run: |
+          mkdir -p target/rpy-data
+          cargo run --release --locked -p rpy-dictc -- rime --dict data/sources/rime-luna-pinyin/luna_pinyin.dict.yaml --essay data/sources/rime-essay/essay.txt --out target/rpy-data/system.rpylex --source "rime-luna-pinyin@84685a7 + rime-essay@d95eeae" --t2s-phrases data/sources/opencc/TSPhrases.txt --t2s-chars data/sources/opencc/TSCharacters.txt
+          cargo run --release --locked -p rpy-dictc -- opencc --phrases data/sources/opencc/STPhrases.txt --chars data/sources/opencc/STCharacters.txt --out target/rpy-data/s2t.rpyconv --source "OpenCC@f850085"
+          cargo run --release --locked -p rpy-dictc -- opencc --direction t2s --phrases data/sources/opencc/TSPhrases.txt --chars data/sources/opencc/TSCharacters.txt --out target/rpy-data/t2s.rpyconv --source "OpenCC@f850085"
+      - name: Memory test (C-101, release, real data)
+        env:
+          RPY_SYSTEM_LEXICON: ${{ github.workspace }}/target/rpy-data/system.rpylex
+          RPY_S2T_CONVERTER: ${{ github.workspace }}/target/rpy-data/s2t.rpyconv
+          RPY_T2S_CONVERTER: ${{ github.workspace }}/target/rpy-data/t2s.rpyconv
+        run: cargo test -p rpy-acceptance --release --locked --test memory_c101
 
   inv17-portability:
     name: inv17-portability

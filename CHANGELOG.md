@@ -4,6 +4,42 @@ All notable changes to RustPinyin are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.1.2] - Unreleased
+
+Feature and bug-fix release. **Pre-release:** see "Known limitations". No data is migrated: your learned
+words are kept, and you can go back to 0.1.1 without losing them. Sign out and in after installing.
+
+### Changed
+
+- Simplified mode now outputs Simplified characters. Traditional text is no longer rewritten when
+  Simplified is off, so words such as 證明了 and 干擾 stay as they are.
+- Common words that contain a character with more than one reading, such as 學習 and 國家, are now in the
+  system lexicon. Both scripts show them (学习, 国家 in Simplified).
+- Lower memory use. On Linux, the three data files take 13.0 MiB instead of 22.8 MiB once loaded, and
+  loading peaks at 28.0 MiB instead of 38.9 MiB. All windows of one app share a single copy.
+- The `.sha256` file next to the MSI now ends its line with LF, so `sha256sum -c` accepts it.
+
+### Fixed
+
+- Right after you switch to RustPinyin, the candidate window already follows the text when the host
+  scrolls or moves it.
+- A field that changes to a password field right after you switch to RustPinyin is now noticed.
+- A document that is not in focus can no longer push a context change that drops your composition.
+
+### Known limitations
+
+- The MSI is **unsigned**. Windows SmartScreen shows a warning, and Smart App Control may block it.
+- The automated smoke suite has not been run on a clean VM. The release checklist is run by hand on one
+  PC instead.
+- With initials-only abbreviation turned on and a very large imported user dictionary (about 200,000
+  unusual entries), a key press can take up to about 0.9 s. The default dictionary and normal use are not
+  affected.
+- A word that is not in the base dictionary and whose correct reading is a rare one is offered only under
+  the common reading. Type it character by character; it is then learned.
+- Upgrading from v0.1.0: the old broker keeps running until you sign out. Windows may ask to close
+  RustPinyin or to restart. Do not run the v0.1.0 MSI after upgrading.
+- Only x64 is supported.
+
 ## [0.1.1] - 2026-12-29
 
 Security and bug-fix release. **Pre-release:** see "Known limitations". Every v0.1.0 user should upgrade.
@@ -63,11 +99,6 @@ Sign out and in after installing.
 - Do not run the v0.1.0 MSI after upgrading. It cannot see the newer version and would install next to it.
 - The automated smoke suite has not yet been run on a clean VM.
 - Only x64 is supported.
-- The system lexicon stores Traditional text, so Simplified mode still outputs Traditional characters, as in
-  v0.1.0. Planned for 0.1.2.
-- Many common words that contain a character with more than one reading, such as 學習 and 國家, are missing
-  from the system lexicon, as in v0.1.0. They can be typed character by character and are then learned.
-  Planned for 0.1.2.
 
 ## [0.1.0] - 2026-12-13
 
@@ -118,5 +149,6 @@ First release. **Pre-release:** see "Known limitations".
 - Only x64 is supported. x86 and ARM64 hosts, Taiwan and Hong Kong Traditional variants, and a Store
   listing are planned for later milestones.
 
+[0.1.2]: https://github.com/llffhh/RustPinyin/releases/tag/v0.1.2
 [0.1.1]: https://github.com/llffhh/RustPinyin/releases/tag/v0.1.1
 [0.1.0]: https://github.com/llffhh/RustPinyin/releases/tag/v0.1.0

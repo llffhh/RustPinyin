@@ -1,8 +1,8 @@
 # design.md — RustPinyin: a Windows 11 Pinyin input method (TSF) in Rust
 
 > **Tier:** Standard SDLC — Phase 1 (Architect), full feature path
-> **Status:** APPROVED, revision 4. Revision 2 was approved by the user on 2026-12-05 ("Approve with defaults"), and the revision 3 amendment on 2026-12-05 ("Approve revision 3", including Q-13 with its default). The revision 4 amendment (the user's decisions on the Coder round 2 questions; see "What changed in revision 4") was approved by the user on 2026-12-05 ("Approve revision 4").
-> **Date:** 2026-12-05
+> **Status:** APPROVED, revision 6. Revision 2 was approved by the user on 2026-12-05 ("Approve with defaults"), and the revision 3 amendment on 2026-12-05 ("Approve revision 3", including Q-13 with its default). The revision 4 amendment (the user's decisions on the Coder round 2 questions; see "What changed in revision 4") was approved by the user on 2026-12-05 ("Approve revision 4"). Revision 5 (release 0.1.2; see "What changed in revision 5") was approved by the user on 2026-12-31 ("計劃核準"), with the defaults for Q-14 and Q-15. Revision 6 (release 0.1.2; see "What changed in revision 6") was approved by the user on 2026-12-31 ("approved").
+> **Date:** 2026-12-05; revisions 5 and 6 drafted 2026-12-31
 > **Original request (verbatim):** "Windows 11 Pinyin input method in Rust (TSF), with features like Google Pinyin 2: full and double pinyin, candidate window, learned user dictionary, optional word lists, skins, and settings app"
 > **Revision 2: the user's changes (verbatim):** "1. I want this to be an open source, first will only put on my github, later might think to put on the microsoft store. 2. full pinyin only 3. no special skin, just japanese style. 4. no special word list, just system dictionary is fine plus learned user dictionary 5. change between simplification and traditional by quick key. 6. no app is display on the screen. 7. user can only use shift to change ENG or CH and SH+CTRL+F to change between simplification and traditional. 8. when typing as chineese, use chineese punctuation and english be english punctuation."
 > **Clarifications the user chose:** Item 6 means no Settings app and no toolbar: only the candidate window appears, and only while typing. Any remaining options live in a config file. Item 3 means one built-in look, horizontal, clean and minimal, similar in feel to the Windows Japanese IME, following light and dark mode. There is no skin format, and no Microsoft branding or assets are copied.
@@ -53,6 +53,43 @@ New IDs: C-90, C-91, C-92. No ID was retired or reused.
 
 New IDs: C-93, INV-20. Changed: C-28 (note only), C-44 (note), C-58. No ID was retired or reused.
 
+### What changed in revision 5 (release 0.1.2; approved by the user on 2026-12-31)
+
+The user asked for two things: Simplified mode must output Simplified, and common words that contain a character with several readings must be available. The user approved both approaches; the details below are the Architect's.
+
+| Topic | Change |
+|---|---|
+| Storage | Revisions 1–4 assumed Simplified storage, but the shipped lexicon holds Traditional text in Taiwan forms. The contract now says so. Text is stored and learned as **source text** (A.1) and converted only for display. Changed: C-10, C-11, C-14, C-15, C-29 (wording) |
+| Simplified output | **New C-94:** Simplified mode converts source text with OpenCC Traditional-to-Simplified data. 著 is resolved by its reading: `zhu` stays 著 (著作), any other reading gives 着 (看着) |
+| Traditional output | **C-19, new C-95:** Traditional mode shows source text as stored. Only a word that holds a Simplified-only character (an imported 发展, for example) still goes through `s2t`. This ends errors such as 證明瞭, 傢夥, 幹擾 and 幹預 |
+| Missing words | **New C-96:** readings under 5% are ignored when deriving readings of essay-only words. If several common readings remain, each combination is included, at most 8 per word, and less likely readings get a lower weight |
+| Spelling pairs in the essay | **New C-97:** the Taiwan table gains six rows (among them 覈→核). When the essay gives 于是 and 於是 the same weight, the Traditional spelling ranks first. No word is dropped: an automatic drop would also delete valid words such as 公布, and 考核 in favour of 考覈 |
+| Files | A second converter, `t2s.rpyconv`, ships beside `s2t.rpyconv`. Changed: A.2 and A.3 signatures, C-18, C-25, C-27, C-28, C-66, C-84, B.1a, B.4 |
+| Limits | C-24 stays at 20 ms p99, now with both converters loaded. **New C-98** limits file sizes, MSI size and lexicon load time |
+| Upgrade and downgrade | **New C-100:** no store, protocol or file-format change, so 0.1.1 and 0.1.2 parts work together and a downgrade keeps every learned word |
+| Release checksum | **New C-99:** the `.sha256` file has LF line endings |
+| Invariants | INV-07 and INV-18 reworded for source text (INV-08 already covers `to_simplified`, as "every later conversion"). **New INV-21, INV-22** |
+
+Unchanged on purpose: the default script, `state.toml`, `config.toml`, the hotkeys, the error taxonomy (no new error; E-04 also covers a converter for the wrong direction), and C-22, C-31, C-35, C-40, C-54 and C-60. No mode, setting or Hong Kong variant is added.
+
+New IDs: C-94 to C-100, INV-21, INV-22, J-10, D-12. No ID was retired or reused.
+
+### What changed in revision 6 (release 0.1.2; approved by the user on 2026-12-31)
+
+After revision 5 was approved, the user asked for low memory use: "因為chrome的記憶體用量也很多，我想讓這個輸入法能夠輕量化". Memory per app must therefore go down compared with 0.1.1, not up. This replaces the Q-15 default. The Reviewer also found three gaps in revision 5.
+
+| Topic | Change |
+|---|---|
+| Memory per app | **New C-101:** the system lexicon and both converters together keep at most 16 MiB, and loading them never needs more than 40 MiB. For comparison, the coordinator measured 31.3 MiB kept and a 43.5 MiB peak for the 0.1.1 lexicon alone, and 64.3 MiB kept if the larger lexicon used the 0.1.1 structure |
+| Several windows in one app | **New C-102:** all TIP instances in a process share one copy, which is freed when the last one deactivates. In 0.1.1 each UI thread loads its own |
+| Same candidates | **New INV-23:** the compact form must return exactly the entries that the pattern rule describes |
+| Files on disk | Unchanged: format version 1 (C-100), read into memory, not mapped (**new D-13**). B.1 and B.2 still named `memmap2`, which 0.1.1 had removed; corrected |
+| `verify_checksum` | C-27 clarified: the checksum is verified while loading, so no copy of the file has to be kept |
+| INV-21 | Reworded. It was false for five words, because the OpenCC data itself outputs such a character for them. Those five are now a closed list |
+| C-96 | Defined: a weight without `%`, and the case where every kept reading has share 0 |
+
+New IDs: R-13, C-101, C-102, INV-23, D-13. Changed: C-27, C-66 (pointer), C-96, INV-21, D-03 (note), B.1, B.2, B.5, B.7, B.7a, Q-15. No ID was retired or reused.
+
 ---
 
 ## 0. Scope
@@ -83,14 +120,15 @@ New IDs: C-93, INV-20. Changed: C-28 (note only), C-44 (note), C-58. No ID was r
 | R-02 | Full pinyin, with segmentation, fuzzy options, ranking, paging and selection keys | C-01–C-15, C-20–C-24 |
 | R-03 | Candidate window: horizontal, Japanese-IME-like minimal style, follows light and dark | C-41–C-43, C-70–C-79, INV-19 |
 | R-04 | Learned user dictionary (frequency and recency, import, export, clear) | C-14, C-15, C-22, C-29–C-36, C-47–C-53, C-80 |
-| R-05 | System dictionary only (no optional word lists) | C-26–C-28, C-66 |
-| R-06 | Simplified/Traditional output, switched with Ctrl+Shift+F | C-18, C-19, C-25, C-40, C-54, C-60, INV-18 |
+| R-05 | System dictionary only (no optional word lists), including common words with multi-reading characters | C-26–C-28, C-66, C-96–C-98 |
+| R-06 | Simplified/Traditional output, switched with Ctrl+Shift+F | C-18, C-19, C-25, C-40, C-54, C-60, C-94, C-95, C-97, INV-18, INV-21, INV-22 |
 | R-07 | The only user controls are a Shift tap (Chinese/English) and Ctrl+Shift+F (Simplified/Traditional) | C-17, C-89, C-59, C-60, C-69 |
 | R-08 | Chinese punctuation in Chinese mode, English punctuation in English mode | C-16 |
 | R-09 | No app or toolbar on screen; options in a config file | C-37–C-39, C-69, C-80–C-83 |
 | R-10 | Privacy: password fields, no learning where it is not allowed, no network, no logging of typed text | C-44, C-63, C-93, INV-10–INV-13, INV-16, INV-20 |
-| R-11 | Install, uninstall, registration; open source on GitHub, Store later | C-55–C-57, C-84–C-88, B.8 |
+| R-11 | Install, uninstall, registration; open source on GitHub, Store later | C-55–C-57, C-84–C-88, C-99, C-100, B.8 |
 | R-12 | Robustness: never crash the host; handle corrupt data | C-23, C-27, C-32, C-45, C-68, INV-04, INV-08, INV-09 |
+| R-13 | Lightweight: low memory use in every app that loads the input method (revision 6) | C-98, C-101, C-102, INV-23 |
 
 ---
 
@@ -123,7 +161,7 @@ New IDs: C-93, INV-20. Changed: C-28 (note only), C-44 (note), C-58. No ID was r
   - Handles and services (`Engine`, `UserStore`, `CompiledLexicon`, `CompiledConverter`, `Client`, `BrokerHandle`, `ShiftTapDetector`, `OutboundQueue`, `RetryGate`) need no derives beyond what their stubs show.
   - Where the Reviewer's stub at the baseline commit shows a more specific derive list, the stub is normative.
 - **Stub rules for the Coder.** Keep every public signature, derive and `code()` method in the baseline stubs under `crates/`. Do not add `#[must_use]` to contracted functions or types. Replace the `todo!()` bodies; private items and extra public helpers are allowed.
-- "Simplified text" means text as stored in the lexicons and the user store. "Displayed text" is what the user sees: Simplified text, or its Traditional conversion when the script is Traditional.
+- **Source text and displayed text (revision 5).** "Source text" is text as stored in the lexicons, the user store and the session overlay. The shipped lexicon holds Traditional text in Taiwan forms. User entries may be in either script. "Displayed text" is what the user sees: source text rendered for the current script by C-94 (Simplified) or C-19 (Traditional).
 
 ## A.2 `rpy-engine` — pure Rust input engine (no Windows dependency)
 
@@ -158,17 +196,23 @@ pub trait LexiconSource: Send + Sync {
 }
 pub trait ScriptConverter: Send + Sync {
     fn to_traditional(&self, simplified: &str) -> String;
+    /// C-95: true when the text holds a Simplified-only character. The provided body is used by MemoryConverter.
+    fn is_simplified(&self, text: &str) -> bool { self.to_traditional(text) != text }
+}
+pub trait SimplifiedConverter: Send + Sync {          // revision 5
+    fn to_simplified(&self, traditional: &str) -> String;
 }
 pub struct MemoryLexicon;
 impl MemoryLexicon { pub fn new(kind: SourceKind, entries: Vec<LexEntry>) -> MemoryLexicon; }
-pub struct MemoryConverter;   // test implementation using the C-25 algorithm
+pub struct MemoryConverter;   // test implementation using the C-25 algorithm; implements both converter traits
 impl MemoryConverter { pub fn new(phrases: Vec<(String, String)>, chars: Vec<(char, char)>) -> MemoryConverter; }
 
 pub enum SourceKind { System, User, Sentence, Literal }
 pub struct LexiconSet {
     pub system: Option<Arc<dyn LexiconSource>>,
     pub user: Option<Arc<dyn LexiconSource>>,
-    pub converter: Option<Arc<dyn ScriptConverter>>,
+    pub converter: Option<Arc<dyn ScriptConverter>>,        // Simplified to Traditional (s2t)
+    pub simplifier: Option<Arc<dyn SimplifiedConverter>>,   // Traditional to Simplified (t2s), revision 5
 }
 
 pub enum Key { Letter(char), Digit(u8), Punct(char), Space, Enter, Escape, Backspace, Delete, Tab,
@@ -177,7 +221,7 @@ pub struct KeyEvent { pub key: Key, pub shift: bool, pub ctrl: bool, pub alt: bo
 pub enum InputMode { Chinese, English }
 pub enum Script { Simplified, Traditional }
 
-pub struct LearnRecord { pub text: String, pub syllables: Vec<Syllable> }   // text is always Simplified
+pub struct LearnRecord { pub text: String, pub syllables: Vec<Syllable> }   // text is source text, never displayed text
 pub struct KeyOutcome { pub handled: bool, pub commit: Option<String>, pub learn: Option<LearnRecord>,
                         pub forget: Option<LearnRecord>, pub changed: bool }
 pub struct CandidateView { pub text: String /* displayed */, pub label: String, pub source: SourceKind, pub covers_all: bool }
@@ -224,17 +268,18 @@ impl Engine {
 - **C-07 Starting a composition.** In Chinese mode, while idle, `Letter(c)` with `c` in `a..=z` and no Ctrl or Alt starts a composition. An uppercase `Letter` while idle is not handled. In English mode no key is handled except `ShiftTap` (C-17).
 - **C-08 Editing.** While composing: a lowercase letter or `'` is appended to the raw input, and an uppercase letter is appended as a literal segment. `Backspace` removes the last raw char; when the raw input is empty but part of the input has been converted (C-14), it undoes the latest partial selection. When nothing is left, the composition ends with no commit. Raw input is capped at 64 chars; extra chars are handled and ignored.
 - **C-09 Candidate list.** The list is: (1) the whole-input candidate (C-10); then (2) every distinct lexicon word matched by a path of edges starting at the first unconverted position, ordered by C-11. Duplicates are removed by **displayed** text, keeping the higher-ranked one. The list holds at least the first 200 candidates when that many exist.
+  - **Note (revision 5).** Several source texts can display the same Simplified text (後 and 后 both show 后). Ranking comes first, then duplicates are removed. The survivor's source text, syllables and `source` are the ones used for selection, learning and forgetting. Entries with the same source text but different syllables are duplicates only if their displayed text is equal (著 can show as 着 or 著, C-94).
 - **C-10 Whole-input (sentence) candidate.** Candidate #1 covers the whole remaining input (`covers_all=true`). It is the best-scoring path of lexicon words, with literal raw text for spans no word matches. Its source is the word's source if the path is one word, `Sentence` if it is several words, and `Literal` if no word matched. Tie-break rules:
   1. Among paths whose words all have equal weight, fewer words win.
   2. If still tied, fewer fuzzy, abbreviation or partial edges win.
-  3. If still tied, the lower Simplified text in code-point order wins.
+  3. If still tied, the lower source text in code-point order wins.
 
   Only these relative orders are contractual (this note also applies to C-11). The scoring function and absolute scores are the Coder's choice.
 - **C-11 Ranking.** The rest of the list is ordered by these rules, in order:
   1. Input chars covered, most first.
   2. For equal coverage: entries learned in this engine session (newest first), then user-layer entries by `last_used` (newest first), then system entries by `weight` (highest first).
   3. A match with no fuzzy, abbreviation or partial edge comes before one with any.
-  4. Simplified text in code-point order.
+  4. Source text in code-point order.
 
   Exception: if a session-learned or user entry covers the whole input, the most recently learned such entry is candidate #1, ahead of the sentence candidate (INV-07).
 - **C-12 Paging and highlight.** A page shows at most `page_size` candidates, labelled `"1"`..`"9"`. The highlight goes back to index 0 of page 0 whenever the list changes.
@@ -251,14 +296,14 @@ impl Engine {
 - **C-14 Partial selection and phrase building.** Selecting a candidate that does not cover the whole remaining input converts that part:
   - Its displayed text becomes the selected prefix, the raw input it covered is consumed, and the candidates are computed again for the rest.
   - When nothing remains, the concatenated **displayed** texts are committed. What is committed is exactly what was shown (INV-18).
-  - The commit learns one `LearnRecord`: the concatenated **Simplified** texts with the syllables of the selected entries, in order (subject to C-15).
+  - The commit learns one `LearnRecord`: the concatenated **source** texts with the syllables of the selected entries, in order (subject to C-15). Example: picking 发展 in Simplified mode commits 发展 and learns the lexicon's 發展.
 - **C-15 Learning records.** A commit made by selecting candidates produces `learn = Some(record)` only if:
   - learning is enabled (`set_learning(true)`; the default is false);
-  - the Simplified text is 1..=32 chars;
+  - the source text is 1..=32 chars;
   - no part of it came from a `Literal` segment;
   - every syllable is in the inventory.
 
-  Commits by `Enter`, by `ShiftTap`, and of punctuation never learn. `Ctrl+Delete` while composing, with a highlighted candidate whose source is `User` or session-learned, removes it from the session overlay and returns `forget = Some(record)` (Simplified text). On any other candidate it is handled and does nothing.
+  Commits by `Enter`, by `ShiftTap`, and of punctuation never learn. `Ctrl+Delete` while composing, with a highlighted candidate whose source is `User` or session-learned, removes it from the session overlay and returns `forget = Some(record)` (source text). On any other candidate it is handled and does nothing. If another learned entry displays the same text (後面 and 后面 in Simplified), it then takes the removed one's place; a second `Ctrl+Delete` removes that one.
 - **C-16 Punctuation follows the mode.**
   - **Chinese mode, idle:** these `Punct` chars are handled and committed straight away as `chinese_punctuation` maps them: `,`→`，` `.`→`。` `?`→`？` `!`→`！` `;`→`；` `:`→`：` `(`→`（` `)`→`）` `<`→`《` `>`→`》` `[`→`【` `]`→`】` `\`→`、` `^`→`……` `_`→`——` `$`→`￥` `~`→`～` `` ` ``→`·`.
   - **Quotes:** `"` alternates `“` and `”`, and `'` alternates `‘` and `’`, each starting with the opening mark. The alternation state is kept per engine.
@@ -267,14 +312,23 @@ impl Engine {
   - **English mode:** no punctuation is handled, so the host receives the ASCII char.
   - **Script:** punctuation is the same in Simplified and Traditional.
 - **C-17 Chinese/English switch.** `ShiftTap` toggles the mode. If a composition is in progress, the toggle first commits `inline_text` as shown, with no learning, and then switches. A new engine starts in Chinese mode. `set_mode` switches without committing and drops any composition.
-- **C-18 Script switch.** `set_script` changes the script and does not end a composition: the candidate texts and the selected prefix in `inline_text` are re-rendered in the new script, and the highlight and page are kept. A new engine starts in `Simplified`. With `Traditional` and `converter = None`, candidates are shown in Simplified (the TIP reports E-03/E-05, see C-66).
-- **C-19 Traditional output.** With `Script::Traditional`, each candidate's displayed text is `converter.to_traditional(simplified)`. Literal segments are not converted. The user store and the session overlay always hold Simplified text, so a word learned in either script is offered in both. Entries already in Traditional characters (for example from an import) pass through the converter unchanged per C-25.
+- **C-18 Script switch.** `set_script` changes the script and does not end a composition: the candidate texts and the selected prefix in `inline_text` are re-rendered in the new script, and the highlight and page are kept. A new engine starts in `Simplified`. If the converter the script needs is missing (`converter = None` in Traditional, `simplifier = None` in Simplified), source text is shown unconverted (the TIP reports the failure, see C-66).
+- **C-19 Traditional output (revision 5).** With `Script::Traditional`, source text is displayed **as stored**, with one exception: words for which `converter.is_simplified` is true (C-95) are displayed as `converter.to_traditional(source)`. Consecutive lexicon words of that kind convert as one run; a word that is not of that kind is never part of a run. Literal segments are not converted.
+  - With the shipped data, 證明了, 傢伙, 干擾, 干預, 考核, 公里 and 皇后 are displayed unchanged, and an imported 发展 is displayed as 發展.
+  - An imported word without a Simplified-only character (C-95), such as 于是 or 看着, stays as it is.
+  - Every learned or imported entry is offered in both scripts, whichever script it was learned in.
 - **C-20 would_handle.** `would_handle(k)` returns exactly the `handled` value that `handle_key(k)` would return in the current state, and changes nothing.
 - **C-21 Configuration changes.** `set_config` validates (E-01). On success it applies the config and drops any composition with no commit; on failure the engine is unchanged. `set_sources` applies from the next composition. `Engine::new` fails only with E-01. An empty `LexiconSet` is valid (every candidate is then literal).
 - **C-22 Session overlay.** Every `LearnRecord` emitted is added to an in-memory overlay straight away and ranks per C-11. `set_sources` keeps the overlay, but drops entries that the new user layer already holds with an equal or newer `last_used` position.
 - **C-23 Robustness.** No `Engine` method panics for any sequence of key events, configs, scripts or sources. At most 10,000 entries are considered per lookup.
-- **C-24 Latency.** In a release build on the CI reference runner, with the full system lexicon and the converter loaded, in either script, `handle_key` returns in ≤ 20 ms at p99 for inputs of up to 32 chars.
-- **C-25 Conversion algorithm.** `to_traditional` scans left to right. At each position it takes the longest key in the phrase table that matches there and emits that key's first value. If no phrase matches, it maps the char through the character table (first value) or, if the char is not in the table, keeps it unchanged. `MemoryConverter` and the compiled converter (C-27) both follow this rule. The output never panics, and every char that is in neither table is preserved, in the same order.
+- **C-24 Latency.** In a release build on the CI reference runner, with the full system lexicon and both converters loaded, in either script, `handle_key` returns in ≤ 20 ms at p99 for inputs of up to 32 chars. (Revision 5: the limit is unchanged. It must be measured again with the C-96 lexicon.)
+- **C-25 Conversion algorithm.** `to_traditional` and `to_simplified` follow the same rule, each with its own tables. The conversion scans left to right. At each position it takes the longest key in the phrase table that matches there and emits that key's first value. If no phrase matches, it maps the char through the character table (first value) or, if the char is not in the table, keeps it unchanged. `MemoryConverter` and the compiled converter (C-27) both follow this rule. The output never panics, and every char that is in neither table is preserved, in the same order.
+- **C-94 Simplified output (revision 5).** With `Script::Simplified` and a `simplifier`, displayed text is made from source text in two steps:
+  1. **著 by reading.** In a word with exactly one syllable per char, each 著 whose own syllable is not `zhu` becomes 着. A 著 read `zhu` stays 著. In a word where the counts differ (possible only for imports), 著 is left alone. The word's stored syllables decide, not the letters typed.
+  2. The result goes through `simplifier.to_simplified` (C-25). Consecutive lexicon words convert as one run. Literal segments are not converted.
+
+  Examples with the shipped data: 看著 `kan zhe` → 看着, 著急 `zhao ji` → 着急, 著作 `zhu zuo` → 著作, 著名 `zhu ming` → 著名, 發展 → 发展, 後 → 后, 乾坤 → 乾坤. Text that is already Simplified stays as it is. With `simplifier = None`, neither step runs (C-18).
+- **C-95 Simplified-only characters (revision 5).** For `CompiledConverter`, `is_simplified(text)` is true exactly when `text` holds a char that has a row in the character table and is not itself one of that row's values. With the `s2t` data, 发, 说 and 没 are such chars; 干, 后, 里, 于, 制, 板, 核 and 了 are not, because they are also valid Traditional characters. `MemoryConverter` uses the provided body in A.2.
 
 ## A.3 `rpy-dict` — data files and the user store
 
@@ -289,10 +343,11 @@ impl CompiledLexicon {
     pub fn len(&self) -> usize;
     pub fn verify_checksum(&self) -> Result<(), DictError>;
 }
-pub struct CompiledConverter; // implements rpy_engine::ScriptConverter
+pub struct CompiledConverter; // implements rpy_engine::ScriptConverter and SimplifiedConverter; the file decides the direction
 impl CompiledConverter {
     pub fn open(path: &Path) -> Result<CompiledConverter, DictError>;
     pub fn from_bytes(bytes: Vec<u8>) -> Result<CompiledConverter, DictError>;
+    pub fn meta(&self) -> &LexiconMeta;                     // revision 5; id is "s2t" or "t2s"
 }
 pub fn compile_lexicon(meta: &LexiconMeta, entries: &[LexEntry]) -> Result<Vec<u8>, DictError>;
 pub fn compile_converter(meta: &LexiconMeta, phrases: &[(String, Vec<String>)], chars: &[(char, Vec<char>)]) -> Result<Vec<u8>, DictError>;
@@ -318,10 +373,12 @@ impl UserStore {
 ```
 
 - **C-26 Data file format.** `.rpylex` (lexicons and the user layer) and `.rpyconv` (converter) are versioned little-endian binaries. The layout is the Coder's choice, but each must carry: a magic (`RPYLEX` or `RPYCNV`), format version 1, the `LexiconMeta`, an entry count, and an xxh3-64 checksum of the body. `compile_*` followed by `from_bytes` round-trips every entry exactly.
-- **C-27 Safe opening.** `open` and `from_bytes` check the magic, the version and every structural offset and length before returning `Ok`. Bounds are checked on every later access, so a file changed on disk cannot cause out-of-bounds reads or panics. A wrong magic or version gives E-04. A failed structural check, or a failed `verify_checksum`, gives E-05. An unreadable or missing file gives E-03.
+- **C-27 Safe opening.** `open` and `from_bytes` check the magic, the version and every structural offset and length before returning `Ok`. Bounds are checked on every later access, so a file changed on disk cannot cause out-of-bounds reads or panics. A wrong magic or version gives E-04. A failed structural check, or a failed `verify_checksum`, gives E-05. (Revision 6: `open` and `from_bytes` also verify the body checksum before returning `Ok`, and give E-05 on a mismatch. On a loaded lexicon, `verify_checksum` reports that result; it does not need the file's bytes to be kept.) An unreadable or missing file gives E-03. A converter whose `meta().id` is not the one the caller needs is treated by the TIP as E-04 (C-66).
 - **C-28 Build tool `rpy-dictc` (build time only).**
-  - `rpy-dictc rime --dict <luna_pinyin.dict.yaml> --essay <essay.txt> --out system.rpylex` builds the system lexicon. It takes the dict's word/reading pairs, weighted by essay frequency (or by the dict weight when the essay has none). Readings for essay-only words are derived from the dict's character readings; words whose reading cannot be settled are dropped and counted.
+  - `rpy-dictc rime --dict <luna_pinyin.dict.yaml> --essay <essay.txt> --out system.rpylex` builds the system lexicon. It takes the dict's word/reading pairs, weighted by essay frequency (or by the dict weight when the essay has none). Readings for essay-only words are derived from the dict's character readings by C-96; a word that holds a character with no reading is dropped and counted. Texts are normalised by C-97.
+    - Optional, revision 5: `--t2s-phrases <TSPhrases.txt> --t2s-chars <TSCharacters.txt>` turn on the C-97 tie rule. Give both or neither; one alone is a usage error. The release build gives both.
   - `rpy-dictc opencc --phrases <STPhrases.txt> --chars <STCharacters.txt> --out s2t.rpyconv` builds the converter from OpenCC's tab-separated format (`key<TAB>value1 value2 …`).
+    - Optional, revision 5: `--direction s2t|t2s`, default `s2t`. With `t2s`, the inputs are `TSPhrases.txt` and `TSCharacters.txt`. Any other value is a usage error.
   - Malformed input lines are reported with their line number and fail the build (E-30).
   - **Metadata:**
 
@@ -329,12 +386,35 @@ impl UserStore {
     |---|---|---|---|---|
     | `rime` | `SystemLexicon` | `"system"` | `"LGPL-3.0"` | the `--source` text, or `"rime-luna-pinyin + rime-essay (unpinned)"` |
     | `opencc` | `Converter` | `"s2t"` | `"Apache-2.0"` | the `--source` text, or `"OpenCC (unpinned)"` |
+    | `opencc --direction t2s` | `Converter` | `"t2s"` | `"Apache-2.0"` | the `--source` text, or `"OpenCC (unpinned)"` |
 
     Both subcommands accept an optional `--source <text>` (non-empty). The release build passes the upstream names and pinned commits from `data/sources/SOURCES.toml`, for example `"rime-luna-pinyin@<sha> + rime-essay@<sha>"`.
   - **Exit codes:** 0 on success. 1 on a data or I/O error: E-30 for a malformed line (the message names the 1-based line), E-03 for a missing or unreadable input file. 2 on a usage error (unknown subcommand, or a missing or unknown flag). It never panics on bad input. On failure no output file is left behind.
   - Output is deterministic: the same inputs and the same `--source` give byte-identical files.
-  - **Note (revision 4):** a dict line that is structurally valid but whose syllables are outside the C-01 inventory (for example `m`, `ng`, `hm`) is skipped and counted, not E-30. E-30 is only for structurally malformed lines. Skipped and dropped counts are printed on success; they are informational, not contractual. With today's pinned data, about 193k essay-only words are dropped and 44 dict lines are skipped.
-- **C-29 User store, single writer.** `UserStore::open(dir)` keeps every file under `dir`. In production only the broker calls it (INV-12). Entries hold Simplified text (C-19).
+  - **Note (revision 4):** a dict line that is structurally valid but whose syllables are outside the C-01 inventory (for example `m`, `ng`, `hm`) is skipped and counted, not E-30. E-30 is only for structurally malformed lines. Skipped and dropped counts are printed on success; they are informational, not contractual. With today's pinned data, about 193k essay-only words are dropped and 44 dict lines are skipped. (Revision 5: with C-96 only words holding a character with no reading are dropped, about 100 with today's data.)
+- **C-96 Readings of essay-only words (revision 5).** An essay-only word is one that is not in the Rime dict. Dict words keep exactly the readings the dict lists, rare ones included, with weights as before.
+  1. **Common readings.** A character's readings and their shares come from its single-character dict lines. A reading is common when its share is at least 5%. A line with no weight has share 100%. A weight written without `%` is read as a percentage all the same (`繰 zao 0` is 0%). If every reading is below 5%, the ones with the highest share are the common ones.
+  2. **著 and 着.** In the essay, 著 has the single reading `zhu`, and 着 has its common readings other than `zhu`. The upstream files spell the two apart in this way; the rule applies before C-97 merges the characters.
+  3. **Combinations.** The word gets one entry for each combination of its characters' common readings.
+  4. **Weight.** Start with the word's essay weight. For each character, left to right, multiply by the share of the reading used, divide by the highest share among the readings kept for that character by steps 1 and 2, and round down. Shares are integers in hundredths of a percent. If the highest share among a character's kept readings is 0, those readings count as equally likely and the character leaves the weight unchanged. The result is at least 1, unless the essay weight is 0, which stays 0. The likeliest combination therefore keeps the full essay weight.
+  5. **Bound.** At most 8 entries per word. Combinations are extended left to right, and after each character only the 8 best are kept, by weight (highest first), then syllable order. Reaching the bound never drops the word.
+  6. A single-character essay entry gets no derived reading: either it is a dict word, or it has no reading and is dropped.
+  7. **Coverage.** With the pinned data, each of the 1,000 multi-character essay words with the highest weights is in the lexicon with at least one reading.
+
+  Known limitation: a word whose correct reading uses a rare reading (under 5%) and that is not in the dict is offered only under the common reading.
+- **C-97 Spelling normalisation in `rpy-dictc` (revision 5).**
+  - **Taiwan table.** The one-to-one character table shipped in 0.1.1 (for example 爲→為, 裏→裡, 着→著), plus 覈→核, 糉→粽, 脣→唇, 癡→痴, 皁→皂 and 竈→灶. These six agree with OpenCC's own Taiwan list.
+  - **Where it applies.** To every lexicon text, and to the *values* of the `s2t` tables. In the `t2s` tables, each phrase and character *key* is also accepted in its normalised form, unless the file already has a row for that form. The `t2s` *values* are never normalised.
+  - **霉.** The `s2t` character row of 霉 also lists 霉 as its last value, so 倒霉 is not a Simplified spelling under C-95.
+  - **Tie rule.** Let S be the `t2s` conversion. For an essay-only word W with S(W) = W, and another word V in the lexicon with S(V) = W and the same essay weight, V's weight is raised by one (saturating) before C-96 step 4. So 於是, 老闆 and 製作 rank ahead of 于是, 老板 and 制作 in Traditional. Both spellings stay in the lexicon. In Simplified they show as one candidate (C-09).
+- **C-98 Data size and load time (revision 5).** With the pinned data: `system.rpylex` is at most 24 MiB, `t2s.rpyconv` at most 1 MiB, and the MSI at most 20 MiB. In a release build on the CI reference runner, the median of 5 runs of `CompiledLexicon::open` on `system.rpylex` is at most 500 ms.
+- **C-101 Memory for the system data (revision 6).** With the pinned data, in a release build, loading `system.rpylex`, `s2t.rpyconv` and `t2s.rpyconv` one after another with `open`, and keeping all three:
+  - **Kept:** at most 16 MiB of live heap once all three are loaded. No copy of a whole file is kept.
+  - **Peak:** live heap never exceeds 40 MiB at any moment during the loading, file buffers included.
+  - **After dropping all three:** at most 64 KiB more live heap than before.
+  - **How it is measured:** live heap is the bytes requested from the Rust global allocator minus the bytes returned, relative to the start of the measurement. A counting allocator in a test binary of its own, with nothing else running, gives the same numbers on every run. Not counted: allocator overhead, the DLL image, Direct2D and other Windows memory, and the user layer, which grows with what the user has learned.
+  - C-24 and C-98 hold at the same time, with the same code.
+- **C-29 User store, single writer.** `UserStore::open(dir)` keeps every file under `dir`. In production only the broker calls it (INV-12). Entries hold source text exactly as it was learned or imported, in either script. The store never converts, rewrites or merges entries because of their script.
 - **C-30 Learn.** Validates the record (E-12). If `(text, syllables)` exists, it increments `count` (saturating) and sets `last_used = max(old, now)`; otherwise it inserts the entry with `count=1` and `last_used=now`. Above 200,000 entries it evicts in ascending `(count, last_used)` order.
 - **C-31 Forget.** Removes the `(text, syllables)` entry and returns whether it existed. An invalid record gives E-12.
 - **C-32 Corruption handling.** On `open`, if the integrity check fails (E-07):
@@ -574,6 +654,13 @@ pub const LANGID_ZH_CN: u16 = 0x0804;
 pub struct RegistrationPlan { pub clsid: GUID, pub profile: GUID, pub langid: u16, pub description: String,
                               pub icon_index: u32, pub threading_model: &'static str, pub categories: Vec<GUID> }
 pub fn registration_plan() -> RegistrationPlan;
+pub mod data {                                          // revision 6: public so that C-102 can be tested
+    pub struct SystemData { pub lexicon: Option<Arc<dyn LexiconSource>>,
+                            pub converter: Option<Arc<dyn ScriptConverter>>,        // s2t
+                            pub simplifier: Option<Arc<dyn SimplifiedConverter>>,   // t2s
+                            pub failures: Vec<&'static str> }                       // one E-code per file that failed
+    pub fn load_system(data_dir: Option<&Path>) -> SystemData;
+}
 // DLL exports: DllGetClassObject, DllCanUnloadNow, DllRegisterServer, DllUnregisterServer
 ```
 
@@ -619,10 +706,17 @@ pub fn registration_plan() -> RegistrationPlan;
   - IPC never blocks the UI thread for more than 50 ms in total per key press.
   - Learn and SetScript messages are queued in an `OutboundQueue` of 256 (C-91; the oldest are dropped first).
   - If the broker is unavailable (E-16) or speaks another protocol (E-17), the TIP runs without the user layer and without learning, and retries at a later composition start, at most once every 30 s, gated by `RetryGate::new(30_000)` (C-92).
-- **C-66 Data loading.** The TIP opens `<install>\data\system.rpylex` and `<install>\data\s2t.rpyconv` read-only (C-27).
+- **C-66 Data loading.** The TIP opens `<install>\data\system.rpylex`, `<install>\data\s2t.rpyconv` and `<install>\data\t2s.rpyconv` read-only (C-27), whichever script is active. Instances in one process share the loaded data (C-102).
   - If the lexicon fails (E-03, E-04 or E-05), composition still works with the user layer and literal fallback.
-  - If the converter fails, Traditional shows Simplified text (C-18).
-  - Either failure is reported to the broker as `Diag` when a connection exists.
+  - If a converter fails, or its `meta().id` is not `"s2t"` or `"t2s"` as expected (E-04), only the script that needs it is affected: it shows source text (C-18). Without `t2s`, Simplified mode shows Traditional words, as 0.1.1 does.
+  - Each failure is reported to the broker as its own `Diag` when a connection exists.
+- **C-102 One copy per process (revision 6).** TIP instances get the system data only through `data::load_system`, which shares it within the process:
+  - **Sharing:** while anyone still holds a file's data, another `load_system` for the same directory returns that same data and does not read the file again. With the pinned data, such a further call adds at most 1 MiB of live heap (measured as in C-101).
+  - **Two threads at once:** if two UI threads load at the same time, each file is loaded once; the second thread waits for the first. No COM or window call is made while loading or waiting.
+  - **Release:** `Deactivate` releases the instance's hold. When the last holder is gone, the data is freed, to within 64 KiB of the live heap before the first load. The next activation reads the files again.
+  - **Failures:** a file that failed is not remembered. The next `load_system` tries it again, and each call reports its own failures (C-66). A panic during one load does not break later loads.
+  - **Unloading the DLL:** shared data does not count as use of the DLL. It never makes `DllCanUnloadNow` return S_FALSE.
+  - **Upgrade:** no data file stays open after loading, so the installer can replace it. A running app keeps the data it loaded until its last instance deactivates, at the latest when the app restarts.
 - **C-67 UI-element protocol.** For each candidate list the TIP calls `ITfUIElementMgr::BeginUIElement` with an `ITfCandidateListUIElement`. If the host answers `pbShow = FALSE`, the TIP draws nothing itself and keeps the element updated instead. `EndUIElement` is called when the list closes.
 - **C-68 Never crash the host.** Every DLL export and COM method body runs inside `ffi_guard`. After a caught panic (E-24), that instance resets, hides its window and passes every key through until it is deactivated. The DLL is built with `panic = "unwind"`. It never changes the process DPI awareness, error mode, unhandled-exception filter, or any other process-wide state.
 - **C-69 No UI except the candidate window.** The TIP adds no language-bar item, no mode button, no floating toolbar, no tray icon, no notification, no dialog and no menu. It does not implement `ITfFnConfigure`, so Windows Settings shows no "options" page for it. The only window it creates is the candidate window, and only while candidates exist (C-71). What Windows itself still shows: the taskbar input indicator shows the language and the profile's branding icon whenever the IME is selected. That is Windows UI, not ours, and the branding icon is required for it. The Chinese/English mode is not shown anywhere (Q-09).
@@ -646,7 +740,7 @@ pub fn registration_plan() -> RegistrationPlan;
 ## A.8 Installer (WiX MSI)
 
 - **C-84 Install.** A per-machine x64 MSI. It refuses Windows builds below 22000 and non-x64 operating systems (E-28).
-  - **Files**, under `%ProgramFiles%\RustPinyin\`: `bin\<version>\rpy_tip.dll`, `rpy-broker.exe`, `rpy-ctl.exe`, `data\system.rpylex`, `data\s2t.rpyconv`, `licenses\…` (the project licences, NOTICE, the Rime LGPL-3.0 text and source files, the OpenCC Apache-2.0 text and NOTICE).
+  - **Files**, under `%ProgramFiles%\RustPinyin\`: `bin\<version>\rpy_tip.dll`, `rpy-broker.exe`, `rpy-ctl.exe`, `data\system.rpylex`, `data\s2t.rpyconv`, `data\t2s.rpyconv` (revision 5), `licenses\…` (the project licences, NOTICE, the Rime LGPL-3.0 text and source files, the OpenCC Apache-2.0 text and NOTICE).
   - **Registration:** `DllRegisterServer` is called from a 64-bit process after the files are in place.
   - **Broker start:** the MSI adds `HKLM\…\Run` `RustPinyinBroker`.
   - **Enable for the installing user:** an option that is on by default does this (the C-82 mechanism, run as that user).
@@ -656,6 +750,12 @@ pub fn registration_plan() -> RegistrationPlan;
 - **C-86 Uninstall.** `DllUnregisterServer` runs before any file is removed. Then the Run value and the install directory are removed. A DLL still loaded in a running process is removed at the next restart. Per-user data under `%LOCALAPPDATA%\RustPinyin\` is kept; this is documented in the README, and `rpy-ctl delete-my-data` removes it. After uninstall, new processes do not load the TIP.
 - **C-87 Upgrade.** A major upgrade installs into a new `bin\<version>\` directory and points the COM registration at it, so running processes keep the old DLL. The old directory is removed once it is unlocked (at the latest after a restart). The old broker is sent `Shutdown` and the new one is started for the installing user.
 - **C-88 Signing (M1).** M1 GitHub releases are **unsigned** or signed with a self-signed certificate for personal use, as the user chose. The release notes say Windows SmartScreen and Smart App Control may warn about or block an unsigned installer, and how to install a self-signed certificate. The release pipeline has an optional signing step (signtool, SHA-256, RFC 3161 timestamp) that is skipped when no certificate is configured. A Store listing needs a trusted certificate (B.8).
+- **C-99 Checksum file (revision 5).** The build writes `<msi name>.sha256` beside the MSI. It is ASCII with no BOM and holds one line: the lowercase SHA-256 of the final MSI (after signing, if any), two spaces, the MSI's file name, and one LF. It holds no CR, so `sha256sum -c` accepts it.
+- **C-100 Mixed versions and downgrade (revision 5).** Release 0.1.2 keeps `PROTOCOL_VERSION = 1`, `.rpylex` and `.rpyconv` format version 1, the store's `user_version = 1`, and the `state.toml` and `config.toml` schemas.
+  - **0.1.2 TIP with a 0.1.1 broker** (until sign-out): learning, forgetting, the user layer and the script switch all work, because records are plain text to the broker.
+  - **0.1.1 TIP still loaded in a running app:** it can read the 0.1.2 `system.rpylex` and `s2t.rpyconv`, and shows text as 0.1.1 did until the app restarts.
+  - **Existing learned words:** nothing is migrated or rewritten. Every entry stays in the store and is offered in both scripts.
+  - **Downgrade to 0.1.1:** uninstall 0.1.2 and install 0.1.1. The store opens with every entry, including those learned under 0.1.2.
 
 ## A.9 Invariants
 
@@ -665,7 +765,7 @@ pub fn registration_plan() -> RegistrationPlan;
 - **INV-04 Total engine.** No random sequence of up to 1,000 key events, script switches and mode switches, under any valid config, panics. The raw input never exceeds 64 chars.
 - **INV-05 Idle after commit or escape.** After `commit = Some`, or after `Escape`, `composing` is false.
 - **INV-06 No learning when disabled.** With `set_learning(false)`, `learn` is always `None`.
-- **INV-07 Just learned goes first.** With learning on, after committing X for input I, typing I again gives X as candidate #1, in either script.
+- **INV-07 Just learned goes first.** With learning on, after a commit for input I that learned the source text T, typing I again gives T, displayed for the current script, as candidate #1, in either script.
 - **INV-08 Data readers are total.** For any bytes, `CompiledLexicon::from_bytes` and `CompiledConverter::from_bytes` return `Ok` or E-04/E-05, and every later lookup or conversion returns without panicking.
 - **INV-09 Parsers are total.** `Config::parse`, `parse_state`, `UserStore::import`, `decode_frame` and `ShiftTapDetector::feed` never panic.
 - **INV-10 Export and import round-trip.** Exporting, then importing into an empty store, gives the same set of `(text, syllables, count, last_used)`.
@@ -676,7 +776,13 @@ pub fn registration_plan() -> RegistrationPlan;
 - **INV-15 No process-wide side effects.** Loading, activating and deactivating the TIP leaves the host's DPI awareness, error mode and unhandled-exception filter unchanged.
 - **INV-16 Password fields.** In a Password or Pin scope: no key is eaten, no composition starts, no window is shown, nothing is learned, and Ctrl+Shift+F reaches the app.
 - **INV-17 Portability and isolation.** `rpy-engine`, `rpy-dict` (all features) and the non-`cfg(windows)` parts of `rpy-core` build and pass their tests on `x86_64-unknown-linux-gnu`. `rpy-engine` does not depend on the `windows` crates. `rpy-tip` does not link SQLite.
-- **INV-18 What you see is what you commit.** Every committed text from selection equals the concatenation of the displayed texts the user selected. Every `LearnRecord.text` is the Simplified source text. Switching the script never changes the user store.
+- **INV-18 What you see is what you commit.** Every committed text from selection equals the concatenation of the displayed texts the user selected. Every `LearnRecord.text` is the source text. Switching the script never changes the user store.
+- **INV-21 Simplified mode outputs Simplified (revision 5, reworded in revision 6).** With the shipped data, for every `system.rpylex` entry displayed in Simplified, the displayed text holds no char that has a row in the `t2s` character table and is not itself one of that row's values. The only exceptions are the five texts for which the `t2s` data itself emits such a char, as the value of the phrase or character row matched at that position (C-25). They are displayed exactly so: 八濛山 → 八濛山, 薴 → 苧, 薴悴 → 苧悴, 薴烯 → 苧烯 and 薺薴 → 荠苧. The list is closed: any other text that breaks the rule is a defect.
+- **INV-22 Traditional mode does not rewrite Traditional text (revision 5).** For any source text for which `is_simplified` is false, the text displayed in Traditional equals the source text. With the shipped data this holds for each of the 1,000 multi-character essay words with the highest weights, after C-97.
+- **INV-23 Compact data gives the same results (revision 6).** For any entries that `compile_lexicon` accepts, in any order and with duplicates (the user layer arrives unsorted), and any pattern:
+  - `CompiledLexicon::lookup` returns exactly the entries whose syllable count equals the pattern's length and whose syllables match it element by element, each as often as it was given, with text, syllables, `weight` and `last_used` unchanged. If more than 10,000 entries match, it returns 10,000 of them (C-23). The order is not contractual, but it is the same on every call.
+  - `has_prefix` is true exactly as A.2 defines it, and `len()` is the number of entries given.
+  - `CompiledConverter` gives the same output as `MemoryConverter` with the same rows (first values), for any text.
 - **INV-20 Unreadable input scope composes but never learns (revision 4).** For every `HostTraits` whose `scopes` equal `scopes_from_query(ScopeQuery::Failed)`, with any integrity, `app_container`, `secure_mode` and `config_learning`, and `read_only = false`: `host_policy` returns `learning == false`. When `app_container`, `secure_mode` and Low/Untrusted/System integrity are all false, it also returns `composition == true`. The TIP therefore emits no `LearnRecord` and sends no `Learn` message for such a field.
 - **INV-19 Style contrast.** For both themes: `contrast_ratio(text, background) >= 7.0` and `contrast_ratio(index, background) >= 4.5`. For every accent colour, including `None`: `contrast_ratio(highlight_text, highlight_background) >= 4.5`, or, when no choice of white or black reaches 4.5, whichever of the two is higher.
 
@@ -699,7 +805,7 @@ Every error type maps to exactly one ID. IPC and log codes are the IDs themselve
 | E-01 | ConfigInvalid | engine | `EngineConfig` out of range | Err; the engine is unchanged |
 | E-02 | InvalidPinyin | engine | `LexEntry::parse` got an unknown syllable, empty text or empty pinyin | Err |
 | E-03 | DataIo | dict | Lexicon or converter file missing or unreadable | Fallback per C-66 |
-| E-04 | DataFormat | dict | Wrong magic or version | Same as E-03 |
+| E-04 | DataFormat | dict, tip | Wrong magic or version, or a converter for the wrong direction (C-66) | Same as E-03 |
 | E-05 | DataCorrupt | dict | Structural check or checksum failed | Same as E-03 |
 | E-06 | UserStoreIo | dict/broker | I/O or SQLite failure, or no backup to restore | Rolled back; logged; shown by `rpy-ctl status` |
 | E-07 | UserStoreCorrupt | dict | Integrity check failed | Recovery per C-32 |
@@ -745,7 +851,7 @@ There are no other errors. Policy outcomes (pass-through in password fields, no 
 | COM macros | `windows-core` | 0.101.0 |
 | Candidate rendering | Direct2D + DirectWrite into a DIB, `UpdateLayeredWindow` | — |
 | User dictionary store | SQLite 3 in WAL mode, **broker only** | `rusqlite` 0.44.0 (`bundled`) |
-| Lexicon and converter storage | Own `.rpylex`/`.rpyconv`, memory-mapped | `memmap2` 0.9.12, `xxhash-rust` 0.8.21 (`xxh3`) |
+| Lexicon and converter storage | Own `.rpylex`/`.rpyconv`, read into compact in-memory structures (C-101, D-13) | `xxhash-rust` 0.8.21 (`xxh3`) |
 | Config and state | TOML | `toml` 1.2.3, `serde` 1.0.230 (`derive`) |
 | IPC | Length-prefixed JSON over a message-mode named pipe | `serde_json` 1.0.157 (was 1.0.154; bumped 2026-12-13 for RUSTSEC-2026-0649, -0650, -0659, user-approved) |
 | Errors | Hand-written `Display` + `std::error::Error` impls (no crate). `Display` text has the form `E-xx: detail`, where `E-xx` is `code()` (revision 4) | — |
@@ -761,7 +867,7 @@ There are no other errors. Policy outcomes (pass-through in password fields, no 
 | Staging | A clean Windows 11 x64 VM or Windows Sandbox with the MSI installed, in an interactive session (Q-07) | — |
 | **Acceptance test directory** | **`tests/acceptance/`** (package `rpy-acceptance`); smoke E2E in **`tests/acceptance/smoke/`** (package `rpy-smoke`) | — |
 
-Removed since revision 1: `slint`, `slint-build`, `png`. Removed in revision 4: `thiserror`, `embed-resource`.
+Removed since revision 1: `slint`, `slint-build`, `png`. Removed in revision 4: `thiserror`, `embed-resource`. Removed in release 0.1.1, recorded here in revision 6: `memmap2`.
 
 **Direct2D feature set (revision 4 clarification).** The `windows` 0.101.0 features for the candidate window renderer include `Win32_Graphics_Direct2D`, `Win32_Graphics_Direct2D_Common`, `Win32_Graphics_DirectWrite`, `Win32_Graphics_Dxgi_Common` and `Win32_Graphics_Gdi` (for the DIB and `UpdateLayeredWindow`). The renderer is Direct2D + DirectWrite as pinned above; GDI drawing is not a substitute.
 
@@ -773,7 +879,8 @@ Removed since revision 1: `slint`, `slint-build`, `png`. Removed in revision 4: 
 |----------|-----|---------|-----|
 | `rime/rime-luna-pinyin` (`luna_pinyin.dict.yaml`) | System lexicon readings | LGPL-3.0 | Commit SHA + SHA-256 per file |
 | `rime/rime-essay` (`essay.txt`) | System lexicon frequencies | LGPL-3.0 | Commit SHA + SHA-256 |
-| `BYVoid/OpenCC` (`data/dictionary/STPhrases.txt`, `STCharacters.txt`) | Simplified→Traditional converter (OpenCC standard `s2t`) | Apache-2.0 | Commit SHA + SHA-256 |
+| `BYVoid/OpenCC` (`data/dictionary/STPhrases.txt`, `STCharacters.txt`) | Simplified→Traditional converter (OpenCC standard `s2t`, C-97 forms), for entries in Simplified spelling (C-19) | Apache-2.0 | Commit SHA + SHA-256 |
+| `BYVoid/OpenCC` (`data/dictionary/TSPhrases.txt`, `TSCharacters.txt`), revision 5 | Traditional→Simplified converter (`t2s`), and the C-97 tie rule at build time | Apache-2.0 | The same commit as the row above + SHA-256 |
 
 **Licence analysis (Q-03, resolved: open source, MIT OR Apache-2.0):**
 - **MIT OR Apache-2.0 code with LGPL-3.0 data.** These are compatible when the data ships as a separate work, which it does: `system.rpylex` is a separate data file, not linked into any binary. The project code stays MIT OR Apache-2.0. The compiled lexicon and its Rime sources are distributed under LGPL-3.0.
@@ -799,7 +906,7 @@ Removed since revision 1: `slint`, `slint-build`, `png`. Removed in revision 4: 
              |  TSF glue: TextInputProcessorEx, KeyEventSink + ShiftTapDetector, preserved key Ctrl+Shift+F,            |
              |            composition + display attribute, compartments, UIElement   (no language-bar items)            |
              |  CandidateWindow: layered one-row popup, D2D/DirectWrite, built-in Style, UIA provider, WinEvents        |
-             |  rpy-engine (pure Rust) + rpy-dict readers (lexicon, s2t converter, user layer; mmap, bounds-checked)    |
+             |  rpy-engine (pure Rust) + rpy-dict readers (lexicon, s2t, t2s: one copy per process; user layer)         |
              |  rpy-core (config, state, policy, placement)   BrokerClient (only when policy.broker != None)            |
              +--------+------------------------------+------------------------------------+-----------------------------+
                       | read-only                    | read-only                          | named pipe + read-only shared-memory user layer
@@ -808,7 +915,7 @@ Removed since revision 1: `slint`, `slint-build`, `png`. Removed in revision 4: 
    readable by AppContainers)                    config.toml (user edits by hand),     | rpy-broker.exe  [no window, Medium IL,|
    bin\<ver>\rpy_tip.dll, rpy-broker.exe,        state.toml (broker writes)            |  one per user session, HKLM Run]      |
    rpy-ctl.exe, data\system.rpylex,              readable by AppContainers             |  UserStore (rusqlite) -> data\        |
-   data\s2t.rpyconv, licenses\                                                         |  user layer, state.toml, backups, logs|
+   data\s2t.rpyconv, data\t2s.rpyconv, licenses\                                       |  user layer, state.toml, backups, logs|
                                                                                        +-------------------^-------------------+
                                                      rpy-ctl.exe (console, user-run) ---- named pipe ------+
    Build time: rpy-dictc (Rime + OpenCC sources -> .rpylex / .rpyconv).   Install: WiX MSI (elevated) -> Program Files, HKLM COM + TSF profile, HKLM Run.
@@ -829,15 +936,24 @@ Removed since revision 1: `slint`, `slint-build`, `png`. Removed in revision 4: 
 
 - **D-01 Engine in-process, user data behind a broker.** Microsoft's IME requirements say an IME loaded into an app container is bound by its rules, that read-only dictionaries belong under Program Files, and that getting around AppContainer rules can get an IME treated as malware. So the engine, the lexicon and the converter run in-process, which works in every host even when the broker is down. The learned dictionary has a single writer at Medium integrity and is shared only with same-user, non-sandboxed processes.
 - **D-02 Sandboxed hosts get no learned words in M1** (Q-02). They get the system lexicon and Traditional conversion, but not the user layer, and they learn nothing. An opt-in read-only copy is planned for M2.
-- **D-03 Shared memory for the user layer**, so the many processes that load the TIP do not each hold a copy.
+- **D-03 Shared memory for the user layer**, so the many processes that load the TIP do not each hold a copy. (Note, revision 6: since 0.1.1 the TIP copies the section and builds its own reader, so each instance does hold a copy of the learned words. It is normally small, and it gets the compact form of C-101 too, because the reader is the same.)
 - **D-04 SQLite in the broker only.** WAL crash safety, an integrity check, transactional import and online backup. It is never linked into host processes.
 - **D-05 No Settings app; config file plus `rpy-ctl`** (user item 6). Options are few and edited by hand, with a commented template the broker creates and `rpy-ctl check-config` for validation. The original request asked for user-dictionary import, export and clear; a console tool provides them without putting any app on screen (Q-10).
-- **D-06 OpenCC standard `s2t` data for Traditional.** It is Apache-2.0, is the de facto standard, and has phrase-level conversion (for example 头发 → 頭髮 and 发展 → 發展). Conversion is applied when text is displayed; storage stays Simplified, so learning carries across scripts (C-19) and switching scripts is instant and lossless. Taiwan and Hong Kong variants are M2.
+- **D-06 OpenCC standard `s2t` data for Traditional.** It is Apache-2.0, is the de facto standard, and has phrase-level conversion (for example 头发 → 頭髮 and 发展 → 發展). Conversion is applied when text is displayed, so learning carries across scripts (C-19) and switching scripts is instant and lossless. Hong Kong variants are M2. **Revision 5:** storage is source text, not Simplified text, and `s2t` is now used only for entries in Simplified spelling (D-12).
 - **D-07 Script persisted per user through the broker.** Users expect the S/T choice to be global and to survive restarts. The TIP cannot write files (it runs in sandboxed hosts), so the broker writes `state.toml` into the AppContainer-readable `shared\` directory, and every TIP, sandboxed ones included, reads it there. Chinese/English mode is per TIP instance and is not persisted; each instance starts in Chinese, which matches Microsoft's guidance to default the IME mode to on.
 - **D-08 Shift-tap rule.** Shift is never eaten, so app shortcuts and selection keep working. The 500 ms limit and the "no other key, no modifier, no mouse button down" rules filter out Shift used as a modifier (C-89).
 - **D-09 Ctrl+Shift+F as a TSF preserved key.** That is the TSF way to claim a global hotkey before the app sees it. It conflicts with some app shortcuts (VS Code "Find in Files", the Word font dialog), so `traditional_hotkey = false` gives the key back (Q-11).
 - **D-10 No language-bar item** (user item 6). TSF does not require one. Indicator compatibility needs only the profile's branding icon and the SYSTRAYSUPPORT and IMMERSIVESUPPORT categories. As a result, the current Chinese/English mode is not visible anywhere (Q-09).
 - **D-11 MSI through WiX, per-machine.** MSIX cannot register an in-process TSF text service. A versioned DLL folder avoids restarts on upgrade. The same MSI serves a later Store listing (B.8).
+- **D-12 The lexicon stays Traditional; Simplified is produced at output (revision 5).** Traditional to Simplified is nearly lossless, while the reverse has to guess (了 or 瞭, 干 or 幹). Keeping Traditional storage also leaves every word learned under 0.1.1 valid without a migration.
+  - **著/着.** Merging 着 into 著 for Taiwan loses a distinction that Simplified needs. The reading brings it back: in the Rime dict's words, 著 is read `zhu` and 着 is read `zhe`, `zhao` or `zhuo`. This was chosen over a generated phrase list, because it also covers single characters, sentences and words the user already learned.
+  - **`s2t` still ships.** Imported Simplified entries need it in Traditional mode, and a 0.1.1 DLL still loaded in a running app opens it.
+- **D-13 Compact memory, not a mapped file (revision 6).** Mapping `system.rpylex` would let all apps share its pages, but:
+  - it needs `unsafe` code, and a read error on a mapped page raises an exception inside the host app, which `ffi_guard` cannot catch (C-68; this is why 0.1.1 dropped it);
+  - an open mapping keeps Windows from replacing the file during an upgrade;
+  - the version 1 file is not searchable in place, so a new format would be needed, and a 0.1.1 DLL still running could not read it (C-100).
+
+  A compact private copy plus sharing within the process (C-102) meets the goal without these risks. The cost: each app still holds its own copy, within C-101.
 
 ## B.3 Trust boundaries
 
@@ -865,6 +981,7 @@ Removed since revision 1: `slint`, `slint-build`, `png`. Removed in revision 4: 
 |------|----------|--------|--------|---------|-----|
 | System lexicon | `%ProgramFiles%\RustPinyin\data\system.rpylex` | `.rpylex` v1 | Installer | TIP | C-85 |
 | S→T converter | `…\data\s2t.rpyconv` | `.rpyconv` v1 | Installer | TIP | C-85 |
+| T→S converter (revision 5) | `…\data\t2s.rpyconv` | `.rpyconv` v1 | Installer | TIP | C-85 |
 | Config | `%LOCALAPPDATA%\RustPinyin\shared\config.toml` | TOML schema 1 | Broker (template, once), then the user by hand | TIP, broker, ctl | B.6 shared |
 | Script state | `…\shared\state.toml` | TOML schema 1 | Broker | TIP | B.6 shared |
 | User dictionary | `…\data\userdict.sqlite3` (+WAL/SHM) | SQLite, `user_version = 1`; one row per `(text, syllables)` with count, last_used, created | Broker | Broker | B.6 data |
@@ -879,9 +996,11 @@ Removed since revision 1: `slint`, `slint-build`, `png`. Removed in revision 4: 
 - `config.toml` and `state.toml` schemas change only together with a reader that accepts both versions.
 - Data files are replaced by the installer, never migrated.
 
+**Release 0.1.2 (revision 5):** no migration. The store schema and its contents are untouched (C-29, C-100). Publisher check on staging, or on the user's PC: with words learned under 0.1.1, install 0.1.2, confirm that they appear in both scripts and learn one more word; then go back to 0.1.1 and confirm that `rpy-ctl status` still counts every entry.
+
 ## B.5 Process model
 
-- The TIP is created per GUI thread by TSF (apartment-threaded). Each instance has one engine, at most one broker connection, and at most one candidate window.
+- The TIP is created per GUI thread by TSF (apartment-threaded). Each instance has one engine, at most one broker connection, and at most one candidate window. The instances in a process share one read-only copy of the system lexicon and the converters (C-102).
 - The broker is started by HKLM Run at logon, by a TIP in a Medium host (C-65), or by `rpy-ctl`. It never starts from elevated, sandboxed or secure-desktop hosts. It has one instance per user session and never shows UI.
 
 ## B.6 File-system ACLs
@@ -902,7 +1021,10 @@ Removed since revision 1: `slint`, `slint-build`, `png`. Removed in revision 4: 
   - The INV-13 canary.
 - **Binary locations:** every test that runs a built binary (`rpy-broker`, `rpy-ctl`, `rpy-dictc`, `rpy_tip.dll`) finds it in `RPY_BIN_DIR`, defaulting to `<workspace root>/target/release`. Build first with `cargo build --release --workspace`.
 - **Seams (revision 3):** C-90, C-91 and C-92 are portable tests of pure `rpy-core` functions.
-- **Release-only test:** C-24 latency, using the real data from `RPY_SYSTEM_LEXICON` and `RPY_S2T_CONVERTER`. A missing variable fails the test.
+- **Release-only tests:** C-24 latency, using the real data from `RPY_SYSTEM_LEXICON`, `RPY_S2T_CONVERTER` and, from revision 5, `RPY_T2S_CONVERTER`. The parts of C-19, C-94 to C-98, INV-21 and INV-22 that speak of the shipped or pinned data use the same variables. A missing variable fails the test.
+- **Memory tests (revision 6), release-only, same variables:** C-101 on Linux and Windows, and the memory limits of C-102 on Windows, through `rpy_tip::data::load_system`. Each runs in a test binary of its own with a counting global allocator.
+- **INV-23** is a portable property test against a plain scan of the entries. (`MemoryLexicon` looks only at its first 10,000 entries, so it is a valid reference only for sets up to that size.) A release-only run repeats it on `system.rpylex` with a fixed set of patterns, abbreviations included.
+- **CI only, on the built MSI (revision 5):** the MSI size (C-98), the `t2s.rpyconv` file (C-84) and the checksum file (C-99).
 - **Commands:** `cargo test -p rpy-acceptance` and `cargo test -p rpy-acceptance --release`. Before Phase 2 the tests fail to compile, which counts as red.
 
 **Smoke E2E** (`tests/acceptance/smoke/`, package `rpy-smoke`, Phase 4 only). All tests are `#[ignore]` and run with `cargo test -p rpy-smoke -- --ignored --test-threads=1` on the staging VM, against the installed MSI found through `RPY_SMOKE_INSTALL_DIR` (default `%ProgramFiles%\RustPinyin`).
@@ -919,6 +1041,7 @@ Removed since revision 1: `slint`, `slint-build`, `png`. Removed in revision 4: 
 - **J-07 Password field.** In the testhost password box, type `nihao`: no candidate window appears and the box receives the raw keys.
 - **J-08 Sandboxed host.** In the testhost running inside an AppContainer, type `nihao`, then Space: the text is `你好`, and the broker's `Status` entry count does not change.
 - **J-09 Uninstall.** Uninstall the MSI. The 0804 profile is no longer listed, and a new Notepad process does not load `rpy_tip.dll`.
+- **J-10 Simplified output and a multi-reading word (revision 5).** In Simplified mode, type `xuexi`, then Space: `学习` is committed. Press Ctrl+Shift+F, type `xuexi`, then Space: `學習` is committed.
 
 ## B.7a Clauses verified outside the acceptance suite (revision 3, G-2)
 
@@ -936,6 +1059,7 @@ The acceptance suite is the gate for everything except the items below. **Decisi
 | C-88 signing step | (b) | Auditor reviews the release pipeline. The Publisher (Phase 4) confirms an unsigned build when no certificate is configured | Pipeline behaviour, not code |
 | C-63 TIP side (no files written, text only in memory) and INV-12 TIP part | (b) | INV-11 (no network) stays an acceptance test. Auditor review: `rpy-tip` has no file-write, registry-write (outside `DllRegisterServer`) or logging calls. Manual check: Process Monitor during J-01 shows no writes by the host from `rpy_tip.dll` | Absence of writes cannot be asserted from outside a live host without tracing |
 | C-64 compartments | (b) | Auditor review. Manual check: toggling the conversion mode with the system shortcut is reflected, and a Shift tap updates the compartment (inspected with a TSF compartment viewer, or by observing J-04 behaviour) | Needs a TSF thread manager in a real host |
+| C-102 inside the DLL (revision 6) | (a) + (b) | Sharing, release, retry and memory are acceptance-tested through `data::load_system`. Auditor review: activation gets the data only there, `Deactivate` drops every reference (engine included), loading makes no COM or window call, and the sharing state does not count in `DllCanUnloadNow` | The DLL's own heap cannot be counted from outside |
 | C-73 multi-monitor DPI | (b) | Placement maths is acceptance-tested (C-43). Manual check on real hardware with two monitors at different scaling (for example 100% and 150%): the window renders crisply at the right size on each and follows the caret across | Needs physical monitors; VMs usually have one virtual display |
 | C-76 UIA events | (b) | The static UIA tree (AutomationId, Names, IsSelected, BoundingRectangle) is checked by smoke J-02. Manual check: Accessibility Insights for Windows (event recording) shows MenuOpened, MenuClosed and SelectionItem_ElementSelected; Narrator reads candidates | Event delivery timing makes automated assertions flaky |
 
@@ -944,7 +1068,7 @@ The acceptance suite is the gate for everything except the items below. **Decisi
 ## B.8 Packaging, signing and the Microsoft Store (later)
 
 - **M1 (GitHub release):**
-  - Pipeline: build the workspace → build `system.rpylex` and `s2t.rpyconv` with `rpy-dictc` from the vendored sources → optional signing → WiX 7.0.1 MSI → attach to a GitHub Release with SHA-256 checksums.
+  - Pipeline: build the workspace → build `system.rpylex`, `s2t.rpyconv` and `t2s.rpyconv` with `rpy-dictc` from the vendored sources → optional signing → WiX 7.0.1 MSI → attach to a GitHub Release with SHA-256 checksums (C-99).
   - **The MSI is built in CI only (revision 4).** A GitHub Actions job on `windows-2025` installs the .NET SDK and WiX 7.0.1 as a dotnet tool (`dotnet tool install wix --version 7.0.1`), builds the MSI from the WiX sources in `installer/`, and uploads it as a workflow artifact (and, for tagged releases, to the GitHub Release). Developers do not need WiX or the .NET SDK locally; the staging VM gets the MSI from the CI artifact.
   - Builds are unsigned or self-signed (C-88). Staging uses a self-signed certificate trusted on the VM.
   - Any signing credentials stay in CI, never in the agent session.
@@ -980,4 +1104,8 @@ No questions remain open from revision 2.
 **Revision 3, resolved at approval (2026-12-05, the user: "Approve revision 3"):**
 - **Q-13 Manual checks → resolved: yes.** The B.7a (b) items are verified by Auditor review plus a Phase 4 manual checklist. The user runs the two-monitor DPI check (C-73) if they have a second monitor; otherwise C-73 is recorded as Auditor review only.
 
-No questions remain open.
+**Revision 5, decided by the user on 2026-12-31 (defaults accepted):**
+- **Q-14 Duplicate spellings in Traditional mode.** 于是 and 於是 are both listed, with 於是 first (C-97). Default: keep both. The alternative, hiding the Simplified-looking spelling, would also hide valid Taiwan spellings such as 公布.
+- **Q-15 Larger lexicon.** The lexicon grows from about 279k to at most about 510k entries, and every app that loads the input method holds its own copy in memory. Default: accept, within the C-98 limits. The alternative is to leave out the rarest essay words. **Superseded in revision 6** by the user's request for a lightweight input method: all the words stay, but the memory limits of C-101 and C-102 apply.
+
+**Revision 6:** no open question. The user approved the limits in C-101 and C-102 on 2026-12-31.

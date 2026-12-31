@@ -27,6 +27,8 @@ proptest.workspace = true
 serde_json.workspace = true
 toml.workspace = true
 rusqlite.workspace = true
+# Portable since revision 6: the C-102 tests call `rpy_tip::data::load_system`, which builds on every target.
+rpy-tip.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 rpy-broker.workspace = true
@@ -55,5 +57,3 @@ windows = { workspace = true, features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 
-[target.'cfg(windows)'.dev-dependencies]
-rpy-tip.workspace = true

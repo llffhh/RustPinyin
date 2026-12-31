@@ -7,7 +7,8 @@ use crate::graph::syllable_graph;
 use crate::{
     CandidateView, CompositionView, EngineConfig, EngineError, InputMode, Key, KeyEvent,
     KeyOutcome, LearnRecord, LexEntry, LexiconSet, LexiconSource, MemoryLexicon, Script,
-    SourceKind, Syllable, SyllableEdge, SyllablePattern, chinese_punctuation,
+    ScriptConverter, SimplifiedConverter, SourceKind, Syllable, SyllableEdge, SyllablePattern,
+    chinese_punctuation,
 };
 
 /// C-08: raw input is capped at 64 chars.
@@ -73,19 +74,33 @@ impl Origin {
     }
 }
 
+/// One part of a candidate: a lexicon word with its source text and syllables, or a literal run of the input (C-94).
+#[derive(Debug, Clone)]
+struct Piece {
+    text: String,
+    syllables: Vec<Syllable>,
+    literal: bool,
+}
+
+/// The selected part of the input (C-14): what it is, as source text and as pieces to render.
 #[derive(Debug, Clone)]
 struct Segment {
     raw_len: usize,
-    simplified: String,
+    /// Source text (C-14, C-15): the concatenated source texts of the pieces.
+    text: String,
     syllables: Vec<Syllable>,
     source: SourceKind,
+    literal: bool,
+    pieces: Vec<Piece>,
 }
 
 /// One candidate, in the order the list shows it.
 #[derive(Debug, Clone)]
 struct Cand {
-    simplified: String,
+    /// Source text (A.1): what is learned and forgotten.
+    text: String,
     syllables: Vec<Syllable>,
+    pieces: Vec<Piece>,
     display: String,
     origin: Origin,
     source: SourceKind,
@@ -213,7 +228,7 @@ fn compare_words(a: &Cand, b: &Cand) -> Ordering {
         .then(a.origin.group().cmp(&b.origin.group()))
         .then(b.origin.recency().cmp(&a.origin.recency()))
         .then((a.nonexact > 0).cmp(&(b.nonexact > 0)))
-        .then(a.simplified.cmp(&b.simplified))
+        .then(a.text.cmp(&b.text))
 }
 
 /// True when `text` and `syllables` are held by `source`.
@@ -484,27 +499,51 @@ impl Engine {
         self.highlighted = 0;
     }
 
-    /// Appends the converted text of a run of consecutive lexicon words to `display` and clears the run.
-    fn flush_run(&self, run: &mut String, display: &mut String) {
-        if !run.is_empty() {
-            display.push_str(&self.display_text(run));
-            run.clear();
+    /// Displayed text of pieces for the current script (C-18, C-19, C-94). Consecutive lexicon words convert as one
+    /// run. Literal pieces are never converted. A missing converter leaves the source text as it is.
+    fn render(&self, pieces: &[Piece]) -> String {
+        let mut out = String::new();
+        match self.script {
+            Script::Simplified => {
+                let Some(conv) = self.sources.simplifier.as_deref() else {
+                    return pieces.iter().map(|p| p.text.as_str()).collect();
+                };
+                let mut run = String::new();
+                for p in pieces {
+                    if p.literal {
+                        flush_simplified(conv, &mut run, &mut out);
+                        out.push_str(&p.text);
+                    } else {
+                        // C-94 step 1: 著 by reading, then step 2 on the whole run.
+                        run.push_str(&zhe_by_reading(&p.text, &p.syllables));
+                    }
+                }
+                flush_simplified(conv, &mut run, &mut out);
+            }
+            Script::Traditional => {
+                let Some(conv) = self.sources.converter.as_deref() else {
+                    return pieces.iter().map(|p| p.text.as_str()).collect();
+                };
+                let mut run = String::new();
+                for p in pieces {
+                    // C-19: only words with a Simplified-only char (C-95) take part in a run.
+                    if !p.literal && conv.is_simplified(&p.text) {
+                        run.push_str(&p.text);
+                    } else {
+                        flush_traditional(conv, &mut run, &mut out);
+                        out.push_str(&p.text);
+                    }
+                }
+                flush_traditional(conv, &mut run, &mut out);
+            }
         }
-    }
-
-    fn display_text(&self, simplified: &str) -> String {
-        if self.script == Script::Traditional
-            && let Some(conv) = &self.sources.converter
-        {
-            return conv.to_traditional(simplified);
-        }
-        simplified.to_string()
+        out
     }
 
     fn inline_text(&self) -> String {
         let mut out = String::new();
         for seg in &self.segments {
-            out.push_str(&self.display_text(&seg.simplified));
+            out.push_str(&self.render(&seg.pieces));
         }
         out.push_str(&self.raw[self.consumed..]);
         out
@@ -584,12 +623,14 @@ impl Engine {
             }
             // Nothing is left to select: the one candidate is the concatenated selection (C-14).
             let mut display = String::new();
-            let mut simplified = String::new();
+            let mut text = String::new();
             let mut syllables = Vec::new();
+            let mut pieces = Vec::new();
             for seg in &self.segments {
-                display.push_str(&self.display_text(&seg.simplified));
-                simplified.push_str(&seg.simplified);
+                display.push_str(&self.render(&seg.pieces));
+                text.push_str(&seg.text);
                 syllables.extend(seg.syllables.iter().copied());
+                pieces.extend(seg.pieces.iter().cloned());
             }
             let source = if self.segments.len() >= 2 {
                 SourceKind::Sentence
@@ -599,14 +640,15 @@ impl Engine {
                     .map_or(SourceKind::User, |seg| seg.source)
             };
             return vec![Cand {
-                simplified,
+                text,
                 syllables,
+                pieces,
                 display,
                 origin: Origin::System(0),
                 source,
                 covers: 0,
                 covers_all: true,
-                literal: false,
+                literal: self.segments.iter().any(|seg| seg.literal),
                 nonexact: 0,
                 is_word: false,
             }];
@@ -672,10 +714,16 @@ impl Engine {
             .into_iter()
             .map(|m| {
                 let covers = skip_apostrophes(rem_bytes, m.end);
+                let pieces = vec![Piece {
+                    text: m.text.clone(),
+                    syllables: m.syllables.clone(),
+                    literal: false,
+                }];
                 Cand {
                     display: String::new(),
-                    simplified: m.text,
+                    text: m.text,
                     syllables: m.syllables,
+                    pieces,
                     origin: m.origin,
                     source: m.origin.source(),
                     covers,
@@ -687,14 +735,14 @@ impl Engine {
             })
             .collect();
         words.sort_by(compare_words);
-        // Deduplicate by simplified text before running Traditional conversion (`display_text`) to keep
-        // conversion cost bounded (F-15).
+        // Duplicates of one entry (same source text and syllables) are dropped before rendering, which keeps the
+        // conversion cost bounded (F-15). Entries that differ in syllables stay apart (C-09 note).
         {
-            let mut seen_simp: HashSet<String> = HashSet::new();
-            words.retain(|c| seen_simp.insert(c.simplified.clone()));
+            let mut seen: HashSet<(String, Vec<Syllable>)> = HashSet::new();
+            words.retain(|c| seen.insert((c.text.clone(), c.syllables.clone())));
         }
         for w in &mut words {
-            w.display = self.display_text(&w.simplified);
+            w.display = self.render(&w.pieces);
         }
 
         // C-11 exception: the most recently learned entry that covers the whole input comes first.
@@ -716,6 +764,7 @@ impl Engine {
         }
         out.push(sentence);
         out.extend(words);
+        // C-09: duplicates are removed by displayed text, keeping the higher-ranked candidate.
         let keep: Vec<bool> = {
             let mut seen: HashSet<&str> = HashSet::new();
             out.iter()
@@ -816,10 +865,7 @@ impl Engine {
         }
 
         // Walk the chosen path from the start.
-        let mut display = String::new();
-        let mut run = String::new();
-        let mut simplified = String::new();
-        let mut syllables = Vec::new();
+        let mut pieces: Vec<Piece> = Vec::new();
         let mut p = 0;
         while p < n {
             let Some(b) = best[p].as_ref() else {
@@ -827,25 +873,30 @@ impl Engine {
             };
             match b.step {
                 Step::Skip => {}
-                Step::Literal => {
-                    let ch = bytes[p] as char;
-                    self.flush_run(&mut run, &mut display);
-                    display.push(ch);
-                    simplified.push(ch);
-                }
+                Step::Literal => pieces.push(Piece {
+                    text: (bytes[p] as char).to_string(),
+                    syllables: Vec::new(),
+                    literal: true,
+                }),
                 Step::Word(idx) => {
                     let m = &matches[p][idx];
-                    run.push_str(&m.text);
-                    simplified.push_str(&m.text);
-                    syllables.extend(m.syllables.iter().copied());
+                    pieces.push(Piece {
+                        text: m.text.clone(),
+                        syllables: m.syllables.clone(),
+                        literal: false,
+                    });
                 }
                 Step::End => break,
             }
             p = b.next;
         }
-        // C-19: consecutive lexicon words convert as one run, so a phrase inside the candidate converts
-        // whole; literal segments pass through unchanged.
-        self.flush_run(&mut run, &mut display);
+        // C-19 and C-94: consecutive lexicon words convert as one run; literal segments pass through unchanged.
+        let display = self.render(&pieces);
+        let text: String = pieces.iter().map(|p| p.text.as_str()).collect();
+        let syllables: Vec<Syllable> = pieces
+            .iter()
+            .flat_map(|p| p.syllables.iter().copied())
+            .collect();
         let top = best[0].clone().unwrap_or(Best {
             score: 0.0,
             nonexact: 0,
@@ -862,8 +913,9 @@ impl Engine {
             _ => SourceKind::Sentence,
         };
         Cand {
-            simplified,
+            text,
             syllables,
+            pieces,
             display,
             origin: top.word_origin.unwrap_or(Origin::System(0)),
             source,
@@ -1111,7 +1163,7 @@ impl Engine {
             // A part of the input with punctuation: commit what is shown, with no learning.
             let mut text = String::new();
             for seg in &self.segments {
-                text.push_str(&self.display_text(&seg.simplified));
+                text.push_str(&self.render(&seg.pieces));
             }
             text.push_str(&cand.display);
             text.push_str(&self.raw[self.consumed + cand.covers..]);
@@ -1124,9 +1176,11 @@ impl Engine {
         }
         self.segments.push(Segment {
             raw_len: cand.covers,
-            simplified: cand.simplified,
+            text: cand.text,
             syllables: cand.syllables,
             source: cand.source,
+            literal: cand.literal,
+            pieces: cand.pieces,
         });
         self.consumed += cand.covers;
         self.rebuild(false);
@@ -1136,29 +1190,30 @@ impl Engine {
     fn commit_full(&mut self, cand: Cand, mark: &str) -> KeyOutcome {
         let rem_is_empty = self.raw.len() == self.consumed;
         let mut display = String::new();
-        let mut simplified = String::new();
+        let mut text = String::new();
         let mut syllables: Vec<Syllable> = Vec::new();
+        let mut literal = cand.literal;
         if !rem_is_empty {
             for seg in &self.segments {
-                display.push_str(&self.display_text(&seg.simplified));
-                simplified.push_str(&seg.simplified);
+                display.push_str(&self.render(&seg.pieces));
+                text.push_str(&seg.text);
                 syllables.extend(seg.syllables.iter().copied());
+                literal |= seg.literal;
             }
         }
         display.push_str(&cand.display);
-        simplified.push_str(&cand.simplified);
+        text.push_str(&cand.text);
         syllables.extend(cand.syllables.iter().copied());
-        let text = format!("{display}{mark}");
-        let len = simplified.chars().count();
+        // INV-18: the committed text is the displayed text; the learned text is the source text.
+        let out = format!("{display}{mark}");
+        let len = text.chars().count();
+        // C-15: learning on, 1..=32 chars of source text, no literal part, syllables present.
         let learn = if self.learning
-            && !cand.literal
+            && !literal
             && (1..=LEARN_MAX_CHARS).contains(&len)
             && !syllables.is_empty()
         {
-            Some(LearnRecord {
-                text: simplified,
-                syllables,
-            })
+            Some(LearnRecord { text, syllables })
         } else {
             None
         };
@@ -1168,7 +1223,7 @@ impl Engine {
         }
         KeyOutcome {
             handled: true,
-            commit: Some(text),
+            commit: Some(out),
             learn,
             forget: None,
             changed: true,
@@ -1184,7 +1239,7 @@ impl Engine {
             return KeyOutcome::handled_noop();
         }
         let rec = LearnRecord {
-            text: cand.simplified,
+            text: cand.text,
             syllables: cand.syllables,
         };
         self.overlay
@@ -1195,6 +1250,40 @@ impl Engine {
             forget: Some(rec),
             ..changed()
         }
+    }
+}
+
+/// C-94 step 1: in a word with one syllable per char, each 著 whose syllable is not `zhu` becomes 着. Words whose
+/// counts differ are left alone.
+fn zhe_by_reading(text: &str, syllables: &[Syllable]) -> String {
+    if text.chars().count() != syllables.len() {
+        return text.to_string();
+    }
+    text.chars()
+        .zip(syllables)
+        .map(|(c, s)| {
+            if c == '著' && s.as_str() != "zhu" {
+                '着'
+            } else {
+                c
+            }
+        })
+        .collect()
+}
+
+/// Converts a Simplified-mode run (C-94 step 2) and clears it.
+fn flush_simplified(conv: &dyn SimplifiedConverter, run: &mut String, out: &mut String) {
+    if !run.is_empty() {
+        out.push_str(&conv.to_simplified(run));
+        run.clear();
+    }
+}
+
+/// Converts a Traditional-mode run (C-19) and clears it.
+fn flush_traditional(conv: &dyn ScriptConverter, run: &mut String, out: &mut String) {
+    if !run.is_empty() {
+        out.push_str(&conv.to_traditional(run));
+        run.clear();
     }
 }
 
@@ -1314,8 +1403,17 @@ mod tests {
         } else {
             None
         };
+        let simplifier: Option<Arc<dyn SimplifiedConverter>> = if with_converter {
+            Some(Arc::new(MemoryConverter::new(
+                vec![("頭髮".to_string(), "头发".to_string())],
+                vec![],
+            )))
+        } else {
+            None
+        };
         let sources = LexiconSet {
             converter,
+            simplifier,
             ..LexiconSet::default()
         };
         let mut engine = Engine::new(EngineConfig::default(), sources).unwrap();
@@ -1323,16 +1421,46 @@ mod tests {
         engine
     }
 
+    fn word(text: &str, syllables: &[&str]) -> Piece {
+        Piece {
+            text: text.to_string(),
+            syllables: syllables.iter().map(|s| syl(s)).collect(),
+            literal: false,
+        }
+    }
+
     #[test]
-    fn display_text_is_simplified_unless_traditional_and_a_converter_exists() {
+    fn render_follows_the_script_and_the_converter_that_is_present() {
         let simplified = engine_with_converter(Script::Simplified, true);
-        assert_eq!(simplified.display_text("头发"), "头发");
+        assert_eq!(simplified.render(&[word("頭髮", &["tou", "fa"])]), "头发");
 
         let traditional = engine_with_converter(Script::Traditional, true);
-        assert_eq!(traditional.display_text("头发"), "頭髮");
+        assert_eq!(traditional.render(&[word("头发", &["tou", "fa"])]), "頭髮");
+        assert_eq!(
+            traditional.render(&[word("頭髮", &["tou", "fa"])]),
+            "頭髮",
+            "C-19: a word with no Simplified-only char is shown as stored"
+        );
 
         let no_converter = engine_with_converter(Script::Traditional, false);
-        assert_eq!(no_converter.display_text("头发"), "头发");
+        assert_eq!(no_converter.render(&[word("头发", &["tou", "fa"])]), "头发");
+        let no_simplifier = engine_with_converter(Script::Simplified, false);
+        assert_eq!(
+            no_simplifier.render(&[word("頭髮", &["tou", "fa"])]),
+            "頭髮",
+            "C-18"
+        );
+    }
+
+    #[test]
+    fn zhe_by_reading_only_changes_a_zhe_that_is_not_read_zhu() {
+        assert_eq!(zhe_by_reading("看著", &[syl("kan"), syl("zhe")]), "看着");
+        assert_eq!(zhe_by_reading("著作", &[syl("zhu"), syl("zuo")]), "著作");
+        assert_eq!(
+            zhe_by_reading("著急", &[syl("zhao")]),
+            "著急",
+            "counts differ: left alone"
+        );
     }
 
     #[test]
@@ -1533,5 +1661,130 @@ mod tests {
                 alt: false,
             });
         }
+    }
+
+    #[test]
+    fn mixed_runs_convert_their_words_and_never_the_literal_text() {
+        // A literal piece breaks a run and stays as typed (C-19, C-18), in both scripts.
+        let literal = Piece {
+            text: "头".to_string(),
+            syllables: Vec::new(),
+            literal: true,
+        };
+        let traditional = engine_with_converter(Script::Traditional, true);
+        assert_eq!(
+            traditional.render(&[
+                word("头发", &["tou", "fa"]),
+                literal.clone(),
+                word("头发", &["tou", "fa"]),
+            ]),
+            "頭髮头頭髮"
+        );
+        let simplified = engine_with_converter(Script::Simplified, true);
+        assert_eq!(
+            simplified.render(&[
+                word("頭髮", &["tou", "fa"]),
+                literal,
+                word("頭髮", &["tou", "fa"]),
+            ]),
+            "头发头头发"
+        );
+    }
+
+    fn press(e: &mut Engine, key: Key, ctrl: bool) -> KeyOutcome {
+        e.handle_key(&KeyEvent {
+            key,
+            shift: false,
+            ctrl,
+            alt: false,
+        })
+    }
+
+    fn type_all(e: &mut Engine, input: &str) {
+        for ch in input.chars() {
+            let key = if ch == '\'' {
+                Key::Punct('\'')
+            } else {
+                Key::Letter(ch)
+            };
+            press(e, key, false);
+        }
+    }
+
+    fn xi_an(text: &str) -> LexEntry {
+        LexEntry {
+            text: text.into(),
+            syllables: vec![syl("xi"), syl("an")],
+            weight: 100,
+            last_used: None,
+        }
+    }
+
+    fn learning_engine(system: Vec<LexEntry>) -> Engine {
+        let lex = MemoryLexicon::new(SourceKind::System, system);
+        let sources = LexiconSet {
+            system: Some(Arc::new(lex)),
+            ..LexiconSet::default()
+        };
+        let mut engine = Engine::new(EngineConfig::default(), sources).unwrap();
+        engine.set_learning(true);
+        engine
+    }
+
+    #[test]
+    fn duplicate_entries_of_one_word_give_one_candidate() {
+        // The same text with the same syllables is listed once (C-09, F-15).
+        let mut e = learning_engine(vec![xi_an("西安"), xi_an("西安")]);
+        type_all(&mut e, "xi'an");
+        let view = e.view();
+        let count = view.candidates.iter().filter(|c| c.text == "西安").count();
+        assert_eq!(count, 1, "the duplicate is removed: {:?}", view.candidates);
+    }
+
+    #[test]
+    fn a_committed_word_is_learned_and_comes_first_next_time() {
+        let mut e = learning_engine(vec![xi_an("西安")]);
+        type_all(&mut e, "xi'an");
+        let out = press(&mut e, Key::Space, false);
+        assert_eq!(out.commit.as_deref(), Some("西安"));
+        let rec = out
+            .learn
+            .expect("C-15: a selection commit of a lexicon word learns");
+        assert_eq!(rec.text, "西安");
+        assert_eq!(rec.syllables, vec![syl("xi"), syl("an")]);
+        type_all(&mut e, "xi'an");
+        let view = e.view();
+        assert_eq!(view.candidates[0].text, "西安");
+        assert_eq!(
+            view.candidates[0].source,
+            SourceKind::User,
+            "the learned entry is the session overlay, shown as user data"
+        );
+    }
+
+    #[test]
+    fn forgetting_a_learned_word_leaves_the_system_entry_as_the_survivor() {
+        let mut e = learning_engine(vec![xi_an("西安")]);
+        type_all(&mut e, "xi'an");
+        press(&mut e, Key::Space, false);
+        type_all(&mut e, "xi'an");
+        assert_eq!(e.view().candidates[0].source, SourceKind::User);
+        let out = press(&mut e, Key::Delete, true);
+        let forgotten = out
+            .forget
+            .expect("Ctrl+Delete forgets the highlighted learned word");
+        assert_eq!(forgotten.text, "西安");
+        let view = e.view();
+        assert_eq!(view.candidates[0].text, "西安");
+        assert_eq!(
+            view.candidates[0].source,
+            SourceKind::System,
+            "the system entry is the survivor"
+        );
+        assert!(
+            view.candidates.iter().all(|c| c.source != SourceKind::User),
+            "no learned copy remains: {:?}",
+            view.candidates
+        );
     }
 }

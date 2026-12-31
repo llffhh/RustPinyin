@@ -181,6 +181,15 @@ pub trait LexiconSource: Send + Sync {
 
 pub trait ScriptConverter: Send + Sync {
     fn to_traditional(&self, simplified: &str) -> String;
+    /// C-95: true when the text holds a Simplified-only character. The provided body is used by MemoryConverter.
+    fn is_simplified(&self, text: &str) -> bool {
+        self.to_traditional(text) != text
+    }
+}
+
+/// Traditional to Simplified (`t2s`), design.md revision 5.
+pub trait SimplifiedConverter: Send + Sync {
+    fn to_simplified(&self, traditional: &str) -> String;
 }
 
 /// A lexicon held in memory. Used by the tests and for the session overlay.
@@ -240,10 +249,11 @@ impl MemoryConverter {
     }
 }
 
-impl ScriptConverter for MemoryConverter {
-    fn to_traditional(&self, simplified: &str) -> String {
-        let chars: Vec<char> = simplified.chars().collect();
-        let mut out = String::with_capacity(simplified.len());
+impl MemoryConverter {
+    /// C-25: at each position the longest phrase key that matches, then the character table, else the character.
+    fn convert(&self, text: &str) -> String {
+        let chars: Vec<char> = text.chars().collect();
+        let mut out = String::with_capacity(text.len());
         let mut i = 0;
         while i < chars.len() {
             let mut matched = false;
@@ -267,6 +277,18 @@ impl ScriptConverter for MemoryConverter {
     }
 }
 
+impl ScriptConverter for MemoryConverter {
+    fn to_traditional(&self, simplified: &str) -> String {
+        self.convert(simplified)
+    }
+}
+
+impl SimplifiedConverter for MemoryConverter {
+    fn to_simplified(&self, traditional: &str) -> String {
+        self.convert(traditional)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SourceKind {
     System,
@@ -280,6 +302,8 @@ pub struct LexiconSet {
     pub system: Option<Arc<dyn LexiconSource>>,
     pub user: Option<Arc<dyn LexiconSource>>,
     pub converter: Option<Arc<dyn ScriptConverter>>,
+    /// Traditional to Simplified (`t2s`), design.md revision 5.
+    pub simplifier: Option<Arc<dyn SimplifiedConverter>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

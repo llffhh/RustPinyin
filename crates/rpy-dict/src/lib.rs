@@ -1,28 +1,26 @@
 //! `rpy-dict` — data files and the user store (design.md A.3).
 //!
 //! Readers (`CompiledLexicon`, `CompiledConverter`) are used in every host process and must be total:
-//! every offset and length is checked before use (C-27, INV-08). The user store (feature `store`)
-//! is used by the broker only (D-04).
+//! every offset and length is checked before use (C-27, INV-08). They keep a compact form in memory and
+//! drop the file bytes after loading (C-101, D-13). The user store (feature `store`) is used by the broker only (D-04).
 
-use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::io::Read;
 use std::path::Path;
 
 /// Maximum `.rpylex` / `.rpyconv` file size read from disk (SEC-17).
-const MAX_DICT_FILE_BYTES: u64 = 64 * 1024 * 1024;
-/// Maximum trie frontier size during a single pattern walk (SEC-19).
-const MAX_FRONTIER_NODES: usize = 1024;
+pub(crate) const MAX_DICT_FILE_BYTES: u64 = 64 * 1024 * 1024;
 
-use rpy_engine::{
-    LOOKUP_LIMIT, LexEntry, LexiconSource, ScriptConverter, SourceKind, Syllable, SyllablePattern,
-};
+use rpy_engine::{LexEntry, LexiconSource, SourceKind, Syllable, SyllablePattern};
 
+mod converter;
 mod format;
+mod lexicon;
 #[cfg(feature = "store")]
 mod store;
 
-use format::{CNV_MAGIC, LEX_MAGIC, Reader, Record, Writer};
+pub use converter::CompiledConverter;
+use format::{CNV_MAGIC, LEX_MAGIC, Writer};
 
 /// Error type of the dictionary crate. Closed taxonomy: E-03..E-10, E-12.
 #[derive(Debug)]
@@ -114,29 +112,23 @@ impl DataKind {
     }
 }
 
-/// Trie node: children by syllable index (sorted), and the entries that end here.
-struct Node {
-    children: Box<[(u16, u32)]>,
-    values: Box<[u32]>,
-}
-
-/// Implements `rpy_engine::LexiconSource`.
+/// Implements `rpy_engine::LexiconSource`. The entries are kept sorted and compact (C-101, INV-23).
 pub struct CompiledLexicon {
-    bytes: Vec<u8>,
     meta: LexiconMeta,
-    /// Offset of each entry record, relative to the whole file.
-    records: Vec<u32>,
-    nodes: Vec<Node>,
+    store: lexicon::Store,
 }
 
-fn read_bounded(path: &Path, limit: u64) -> Result<Vec<u8>, DictError> {
+pub(crate) fn read_bounded(path: &Path, limit: u64) -> Result<Vec<u8>, DictError> {
     let file = std::fs::File::open(path).map_err(|e| {
         DictError::new(
             DictErrorKind::DataIo,
             format!("cannot open {}: {e}", path.display()),
         )
     })?;
-    let mut bytes = Vec::new();
+    // One allocation of the file's size: no doubling while reading (C-101).
+    let size = file.metadata().map(|m| m.len()).unwrap_or(0);
+    let capacity = usize::try_from(size.min(limit) + 1).unwrap_or(0);
+    let mut bytes = Vec::with_capacity(capacity);
     file.take(limit + 1).read_to_end(&mut bytes).map_err(|e| {
         DictError::new(
             DictErrorKind::DataIo,
@@ -157,17 +149,12 @@ fn read_bounded(path: &Path, limit: u64) -> Result<Vec<u8>, DictError> {
 
 impl CompiledLexicon {
     pub fn open(path: &Path) -> Result<CompiledLexicon, DictError> {
-        // Read into an owned bounded buffer rather than exposing an `unsafe` mmap slice to avoid
-        // SIGBUS/aliasing UB (F-25) and unbounded OOM reads (SEC-17).
         let bytes = read_bounded(path, MAX_DICT_FILE_BYTES)?;
-        Self::build(bytes)
+        Self::from_bytes(bytes)
     }
 
+    /// Checks the header, the body checksum (C-27) and every record, then keeps only the compact form.
     pub fn from_bytes(bytes: Vec<u8>) -> Result<CompiledLexicon, DictError> {
-        Self::build(bytes)
-    }
-
-    fn build(bytes: Vec<u8>) -> Result<CompiledLexicon, DictError> {
         let data = bytes.as_slice();
         let (meta, count, body_start) = format::read_lex_header(data)?;
         if !matches!(meta.kind, DataKind::SystemLexicon | DataKind::UserLayer) {
@@ -177,48 +164,8 @@ impl CompiledLexicon {
             ));
         }
         format::verify_checksum(data)?;
-        let mut r = Reader::at(data, body_start);
-        let mut records = Vec::with_capacity(count.min(1 << 20));
-        let mut builder: Vec<BTreeMap<u16, u32>> = vec![BTreeMap::new()];
-        let mut values: Vec<Vec<u32>> = vec![Vec::new()];
-        for i in 0..count {
-            let offset = r.pos();
-            let rec = format::read_record(&mut r)?;
-            records.push(u32::try_from(offset).map_err(|_| corrupt("file too large"))?);
-            let mut node = 0usize;
-            for s in &rec.syllables {
-                let key = s.index();
-                let next = match builder[node].get(&key) {
-                    Some(n) => *n as usize,
-                    None => {
-                        builder.push(BTreeMap::new());
-                        values.push(Vec::new());
-                        let id = builder.len() - 1;
-                        builder[node].insert(key, id as u32);
-                        id
-                    }
-                };
-                node = next;
-            }
-            values[node].push(u32::try_from(i).map_err(|_| corrupt("too many entries"))?);
-        }
-        if !r.is_done() {
-            return Err(corrupt("trailing bytes"));
-        }
-        let nodes = builder
-            .into_iter()
-            .zip(values)
-            .map(|(children, values)| Node {
-                children: children.into_iter().collect::<Vec<_>>().into_boxed_slice(),
-                values: values.into_boxed_slice(),
-            })
-            .collect();
-        Ok(CompiledLexicon {
-            bytes,
-            meta,
-            records,
-            nodes,
-        })
+        let store = lexicon::Store::build(data, count, body_start)?;
+        Ok(CompiledLexicon { meta, store })
     }
 
     pub fn meta(&self) -> &LexiconMeta {
@@ -226,72 +173,19 @@ impl CompiledLexicon {
     }
 
     pub fn len(&self) -> usize {
-        self.records.len()
+        self.store.len()
     }
 
     /// Extra helper (not in the contract); clippy's `len_without_is_empty`.
     pub fn is_empty(&self) -> bool {
-        self.records.is_empty()
+        self.store.len() == 0
     }
 
-    /// Recomputes the checksum of the body and compares it with the header (C-26).
+    /// The body checksum was checked by `open` and `from_bytes` before they returned (C-27), so a loaded lexicon
+    /// has nothing left to report.
     pub fn verify_checksum(&self) -> Result<(), DictError> {
-        format::verify_checksum(&self.bytes)
+        Ok(())
     }
-
-    fn record(&self, index: u32) -> Option<Record> {
-        let off = *self.records.get(index as usize)? as usize;
-        format::read_record(&mut Reader::at(&self.bytes, off)).ok()
-    }
-
-    /// Nodes reached by walking the pattern from the root, one syllable element per level.
-    fn frontier(&self, pattern: &[SyllablePattern]) -> Vec<u32> {
-        let mut frontier = vec![0u32];
-        for element in pattern {
-            let mut next = Vec::new();
-            for &id in &frontier {
-                let Some(node) = self.nodes.get(id as usize) else {
-                    continue;
-                };
-                match element {
-                    SyllablePattern::AnyOf(list) => {
-                        for s in list {
-                            if let Ok(i) = node.children.binary_search_by_key(&s.index(), |c| c.0) {
-                                next.push(node.children[i].1);
-                            }
-                        }
-                    }
-                    SyllablePattern::Initial(ini) => {
-                        for (syl, child) in node.children.iter() {
-                            if Syllable::from_index(*syl).is_some_and(|s| s.initial() == *ini) {
-                                next.push(*child);
-                                if next.len() >= MAX_FRONTIER_NODES {
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                }
-                if next.len() >= MAX_FRONTIER_NODES {
-                    break;
-                }
-            }
-            next.sort_unstable();
-            next.dedup();
-            if next.len() > MAX_FRONTIER_NODES {
-                next.truncate(MAX_FRONTIER_NODES);
-            }
-            if next.is_empty() {
-                return next;
-            }
-            frontier = next;
-        }
-        frontier
-    }
-}
-
-fn corrupt(detail: &str) -> DictError {
-    DictError::new(DictErrorKind::DataCorrupt, detail)
 }
 
 impl LexiconSource for CompiledLexicon {
@@ -302,127 +196,34 @@ impl LexiconSource for CompiledLexicon {
         }
     }
 
+    /// Entries whose syllables match the pattern element by element, as many as given, up to the lookup limit
+    /// (C-23). The order is the sorted order of the store, the same on every call.
     fn lookup(&self, pattern: &[SyllablePattern], out: &mut Vec<LexEntry>) {
-        let mut considered = 0usize;
-        for id in self.frontier(pattern) {
-            let Some(node) = self.nodes.get(id as usize) else {
-                continue;
-            };
-            for &rec_index in node.values.iter() {
-                if considered >= LOOKUP_LIMIT {
-                    return;
+        let store = &self.store;
+        let n = pattern.len();
+        let mut pushed = 0usize;
+        store.search(pattern, &mut |lo, hi| {
+            let end = store.exact_end(lo, hi, n);
+            for i in lo..end {
+                if pushed >= rpy_engine::LOOKUP_LIMIT {
+                    return true;
                 }
-                considered += 1;
-                if let Some(rec) = self.record(rec_index) {
-                    out.push(LexEntry {
-                        text: rec.text,
-                        syllables: rec.syllables,
-                        weight: rec.weight,
-                        last_used: rec.last_used,
-                    });
+                if let Some(entry) = store.entry(i) {
+                    out.push(entry);
+                    pushed += 1;
                 }
             }
-        }
+            pushed >= rpy_engine::LOOKUP_LIMIT
+        });
     }
 
     fn has_prefix(&self, pattern: &[SyllablePattern]) -> bool {
-        !self.records.is_empty() && !self.frontier(pattern).is_empty()
+        self.store.search(pattern, &mut |lo, hi| lo < hi)
     }
 }
 
-/// Implements `rpy_engine::ScriptConverter`.
-pub struct CompiledConverter {
-    phrases: HashMap<String, String>,
-    chars: HashMap<char, char>,
-    max_phrase_chars: usize,
-}
-
-impl CompiledConverter {
-    pub fn open(path: &Path) -> Result<CompiledConverter, DictError> {
-        let bytes = read_bounded(path, MAX_DICT_FILE_BYTES)?;
-        Self::from_bytes(bytes)
-    }
-
-    pub fn from_bytes(bytes: Vec<u8>) -> Result<CompiledConverter, DictError> {
-        let data = bytes.as_slice();
-        let (meta, body_start) = format::read_cnv_header(data)?;
-        if meta.kind != DataKind::Converter {
-            return Err(DictError::new(
-                DictErrorKind::DataFormat,
-                "not a converter file",
-            ));
-        }
-        format::verify_checksum(data)?;
-        let mut r = Reader::at(data, body_start);
-        let phrase_count = r.u32()?;
-        let mut phrases = HashMap::new();
-        let mut max_phrase_chars = 0usize;
-        for _ in 0..phrase_count {
-            let key = r.str16()?.to_string();
-            let n = r.u8()?;
-            let mut first = None;
-            for _ in 0..n {
-                let v = r.str16()?.to_string();
-                if first.is_none() {
-                    first = Some(v);
-                }
-            }
-            let value = first.ok_or_else(|| corrupt("phrase without a value"))?;
-            max_phrase_chars = max_phrase_chars.max(key.chars().count());
-            phrases.insert(key, value);
-        }
-        let char_count = r.u32()?;
-        let mut chars = HashMap::new();
-        for _ in 0..char_count {
-            let key = char::from_u32(r.u32()?).ok_or_else(|| corrupt("bad character"))?;
-            let n = r.u8()?;
-            let mut first = None;
-            for _ in 0..n {
-                let v = char::from_u32(r.u32()?).ok_or_else(|| corrupt("bad character"))?;
-                if first.is_none() {
-                    first = Some(v);
-                }
-            }
-            let value = first.ok_or_else(|| corrupt("character without a value"))?;
-            chars.insert(key, value);
-        }
-        if !r.is_done() {
-            return Err(corrupt("trailing bytes"));
-        }
-        Ok(CompiledConverter {
-            phrases,
-            chars,
-            max_phrase_chars,
-        })
-    }
-}
-
-impl ScriptConverter for CompiledConverter {
-    /// C-25: longest phrase at each position, then the character table, else the char itself.
-    fn to_traditional(&self, simplified: &str) -> String {
-        let chars: Vec<char> = simplified.chars().collect();
-        let mut out = String::with_capacity(simplified.len());
-        let mut i = 0;
-        while i < chars.len() {
-            let longest = self.max_phrase_chars.min(chars.len() - i);
-            let mut advanced = false;
-            for len in (1..=longest).rev() {
-                let key: String = chars[i..i + len].iter().collect();
-                if let Some(v) = self.phrases.get(&key) {
-                    out.push_str(v);
-                    i += len;
-                    advanced = true;
-                    break;
-                }
-            }
-            if !advanced {
-                let c = chars[i];
-                out.push(self.chars.get(&c).copied().unwrap_or(c));
-                i += 1;
-            }
-        }
-        out
-    }
+fn corrupt(detail: &str) -> DictError {
+    DictError::new(DictErrorKind::DataCorrupt, detail)
 }
 
 /// Encodes a lexicon (`.rpylex`, C-26). Deterministic for the same inputs.

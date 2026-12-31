@@ -36,6 +36,7 @@ fn sources() -> LexiconSet {
         system: Some(lexicon),
         user: None,
         converter: Some(converter),
+        simplifier: None,
     }
 }
 

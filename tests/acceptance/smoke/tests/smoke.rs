@@ -280,6 +280,43 @@ fn j05_ctrl_shift_f() {
     );
 }
 
+/// J-10 Simplified output and a multi-reading word (design.md revision 5). Clauses: C-94, C-96, C-66, C-18, C-60.
+/// Named to run right after `j05_ctrl_shift_f` (tests run in name order, and `j09_uninstall` must stay last). J-05
+/// ends in Simplified; if the persisted script is Traditional anyway, one Ctrl+Shift+F is pressed first, so the
+/// journey starts in Simplified either way (a TIP that cannot show Simplified still fails the first step).
+#[test]
+#[ignore = "smoke E2E: staging VM only"]
+fn j05_j10_simplified_output_and_multi_reading_word() {
+    let (_np, doc) = notepad_ready();
+    type_keys("fazhan");
+    space();
+    assert!(
+        wait_text_ends_with(&doc, "发展") || wait_text_ends_with(&doc, "發展"),
+        "J-10 (setup): fazhan commits, got {:?}",
+        text_of(&doc)
+    );
+    if text_of(&doc).ends_with("發展") {
+        ctrl_shift_f();
+    }
+    let (_np2, doc2) = notepad_ready();
+    type_keys("xuexi");
+    space();
+    assert!(
+        wait_text_ends_with(&doc2, "学习"),
+        "J-10: in Simplified mode, xuexi then Space commits 学习, got {:?}",
+        text_of(&doc2)
+    );
+    ctrl_shift_f();
+    type_keys("xuexi");
+    space();
+    assert!(
+        wait_text_ends_with(&doc2, "学习學習"),
+        "J-10: after Ctrl+Shift+F, xuexi then Space commits 學習, got {:?}",
+        text_of(&doc2)
+    );
+    ctrl_shift_f();
+}
+
 /// J-06 Config pickup. Clauses: C-37, C-38, C-79.
 #[test]
 #[ignore = "smoke E2E: staging VM only"]
@@ -472,6 +509,8 @@ fn c56_c84_c85_e28_install_layout() {
         "rpy-ctl.exe",
         r"data\system.rpylex",
         r"data\s2t.rpyconv",
+        // Revision 5 (0.1.2): the Traditional-to-Simplified converter ships beside s2t.rpyconv.
+        r"data\t2s.rpyconv",
     ] {
         assert!(dir.join(f).is_file(), "C-84: {f} installed");
     }
@@ -596,6 +635,40 @@ fn c66_lexicon_failure_fallback() {
     );
     enter();
     assert!(wait_text_ends_with(&doc, "zhongguo"), "C-66/C-13: literal fallback");
+}
+
+/// C-66, C-18, E-04 (revision 5): a `t2s.rpyconv` for the wrong direction (here a copy of `s2t.rpyconv`, id `s2t`)
+/// is rejected, and only Simplified is affected: it shows the Traditional source text (as 0.1.1 did), while
+/// Traditional still works.
+#[test]
+#[ignore = "smoke E2E: staging VM only (needs administrator rights to replace the data file)"]
+fn c66_wrong_direction_converter_affects_only_its_script() {
+    let t2s = install_dir().join(r"data\t2s.rpyconv");
+    let moved = install_dir().join(r"data\t2s.rpyconv.smoke-bak");
+    std::fs::rename(&t2s, &moved).expect("C-66: move t2s.rpyconv aside (run elevated)");
+    let _restore = RestoreFile {
+        from: moved,
+        to: t2s.clone(),
+    };
+    std::fs::copy(install_dir().join(r"data\s2t.rpyconv"), &t2s).expect("C-66: copy s2t.rpyconv over t2s.rpyconv");
+    let (_np, doc) = notepad_ready();
+    for _ in 0..2 {
+        type_keys("fazhan");
+        space();
+        ctrl_shift_f();
+    }
+    assert!(
+        wait_text_ends_with(&doc, "發展發展"),
+        "C-66/C-18: with a t2s.rpyconv of id s2t, both scripts commit the source text 發展 (Simplified is the only \
+         one affected, and Traditional still works), got {:?}",
+        text_of(&doc)
+    );
+    assert!(
+        !text_of(&doc).contains("发展"),
+        "C-66: the wrong-direction converter is never used"
+    );
+    // RestoreFile renames the original back; remove the copy first so the rename can replace nothing stale.
+    let _ = std::fs::remove_file(&t2s);
 }
 
 /// C-67: a UI-less host (pbShow = FALSE) gets the candidate list through the UI-element protocol
