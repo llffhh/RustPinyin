@@ -1071,7 +1071,7 @@ Coder checkpoint (fix 0006, round 2): the commit that adds this line, 2026-12-28
 
 > **Workflow:** Standard SDLC, full workflow for batch 1; Fix path for batch 2 (after batch 1)
 > **Source of truth:** batch 1: `design.md` revision 5. Batch 2: `fix_notes/0007-c58-context-sinks-and-focus.md`
-> **Status:** both awaiting user approval (drafted 2026-12-31). No work starts before approval
+> **Status:** both approved by the user on 2026-12-31 ("計劃核準"), with Q-14, Q-15 defaults and fix note D-2
 > **Branch:** `claude/project-thread-2ldnaq`, based on main `2329338` (v0.1.1)
 
 ## 0.1.2 Acceptance Baseline (filled by the Reviewer)
@@ -1084,7 +1084,7 @@ Coder checkpoint (fix 0006, round 2): the commit that adds this line, 2026-12-28
 ## 0.1.2 Batch 1: Simplified output and multi-reading words (design.md revision 5)
 
 **Prerequisite (orchestrator, before Phase 1.5)**
-- [ ] Vendor OpenCC `data/dictionary/TSCharacters.txt` and `TSPhrases.txt` into `data/sources/opencc/`, from the pinned commit `f850085cf06f08a0a952336b60eccd9d182ab082`. Add path, upstream and sha256 to `SOURCES.toml`, and extend its `use` line (B.1a)
+- [x] Vendor OpenCC `data/dictionary/TSCharacters.txt` and `TSPhrases.txt` into `data/sources/opencc/`, from the pinned commit `f850085cf06f08a0a952336b60eccd9d182ab082`. Add path, upstream and sha256 to `SOURCES.toml`, and extend its `use` line (B.1a)
 
 **Notes for the Reviewer (Phase 1.5)**
 - `LexiconSet` gains the field `simplifier`, so test code that builds it field by field must be updated (for example `engine_latency.rs`, `rpy_acceptance::set`).

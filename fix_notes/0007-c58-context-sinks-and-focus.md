@@ -2,9 +2,9 @@
 
 > **Tier / path:** Standard SDLC — Fix Path, step 1 (Architect)
 > **Branch:** `claude/project-thread-2ldnaq` (from main `2329338`, v0.1.1), release 0.1.2, separate batch after the revision 5 work
-> **Design:** `design.md`. This fix does not edit it. The clauses used here are the same in revision 4 (approved) and revision 5 (draft).
+> **Design:** `design.md`. This fix does not edit it. The clauses used here are the same in revision 4 (approved) and revision 5.
 > **Date:** 2026-12-31
-> **Status:** AWAITING USER APPROVAL
+> **Status:** APPROVED by the user on 2026-12-31 ("計劃核準"), including D-2
 
 ## 1. The defects
 

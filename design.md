@@ -1,7 +1,7 @@
 # design.md — RustPinyin: a Windows 11 Pinyin input method (TSF) in Rust
 
 > **Tier:** Standard SDLC — Phase 1 (Architect), full feature path
-> **Status:** APPROVED, revision 4. Revision 2 was approved by the user on 2026-12-05 ("Approve with defaults"), and the revision 3 amendment on 2026-12-05 ("Approve revision 3", including Q-13 with its default). The revision 4 amendment (the user's decisions on the Coder round 2 questions; see "What changed in revision 4") was approved by the user on 2026-12-05 ("Approve revision 4"). **Revision 5 (release 0.1.2; see "What changed in revision 5") is AWAITING USER APPROVAL.** The text below already contains it; until it is approved, revision 4 is the approved contract.
+> **Status:** APPROVED, revision 5. Revision 2 was approved by the user on 2026-12-05 ("Approve with defaults"), and the revision 3 amendment on 2026-12-05 ("Approve revision 3", including Q-13 with its default). The revision 4 amendment (the user's decisions on the Coder round 2 questions; see "What changed in revision 4") was approved by the user on 2026-12-05 ("Approve revision 4"). Revision 5 (release 0.1.2; see "What changed in revision 5") was approved by the user on 2026-12-31 ("計劃核準"), with the defaults for Q-14 and Q-15.
 > **Date:** 2026-12-05; revision 5 drafted 2026-12-31
 > **Original request (verbatim):** "Windows 11 Pinyin input method in Rust (TSF), with features like Google Pinyin 2: full and double pinyin, candidate window, learned user dictionary, optional word lists, skins, and settings app"
 > **Revision 2: the user's changes (verbatim):** "1. I want this to be an open source, first will only put on my github, later might think to put on the microsoft store. 2. full pinyin only 3. no special skin, just japanese style. 4. no special word list, just system dictionary is fine plus learned user dictionary 5. change between simplification and traditional by quick key. 6. no app is display on the screen. 7. user can only use shift to change ENG or CH and SH+CTRL+F to change between simplification and traditional. 8. when typing as chineese, use chineese punctuation and english be english punctuation."
@@ -53,7 +53,7 @@ New IDs: C-90, C-91, C-92. No ID was retired or reused.
 
 New IDs: C-93, INV-20. Changed: C-28 (note only), C-44 (note), C-58. No ID was retired or reused.
 
-### What changed in revision 5 (release 0.1.2; awaiting user approval)
+### What changed in revision 5 (release 0.1.2; approved by the user on 2026-12-31)
 
 The user asked for two things: Simplified mode must output Simplified, and common words that contain a character with several readings must be available. The user approved both approaches; the details below are the Architect's.
 
@@ -1054,6 +1054,6 @@ No questions remain open from revision 2.
 **Revision 3, resolved at approval (2026-12-05, the user: "Approve revision 3"):**
 - **Q-13 Manual checks → resolved: yes.** The B.7a (b) items are verified by Auditor review plus a Phase 4 manual checklist. The user runs the two-monitor DPI check (C-73) if they have a second monitor; otherwise C-73 is recorded as Auditor review only.
 
-**Revision 5, open until approval:**
+**Revision 5, decided by the user on 2026-12-31 (defaults accepted):**
 - **Q-14 Duplicate spellings in Traditional mode.** 于是 and 於是 are both listed, with 於是 first (C-97). Default: keep both. The alternative, hiding the Simplified-looking spelling, would also hide valid Taiwan spellings such as 公布.
 - **Q-15 Larger lexicon.** The lexicon grows from about 279k to at most about 510k entries, and every app that loads the input method holds its own copy in memory. Default: accept, within the C-98 limits. The alternative is to leave out the rarest essay words.
