@@ -1072,7 +1072,7 @@ Coder checkpoint (fix 0006, round 2): the commit that adds this line, 2026-12-28
 > **Workflow:** Standard SDLC, full workflow for batch 1; Fix path for batch 2 (after batch 1)
 > **Source of truth:** batch 1: `design.md` revision 5. Batch 2: `fix_notes/0007-c58-context-sinks-and-focus.md`
 > **Status:** both approved by the user on 2026-12-31 ("計劃核準"), with Q-14, Q-15 defaults and fix note D-2
-> **Revision 6 of `design.md`** (low memory use, three Reviewer findings) extends batch 1 and is **awaiting user approval** (drafted 2026-12-31). Once approved, it is the source of truth for batch 1
+> **Revision 6 of `design.md`** (low memory use, three Reviewer findings) extends batch 1 and was **approved by the user on 2026-12-31** ("approved"). It is the source of truth for batch 1
 > **Branch:** `claude/project-thread-2ldnaq`, based on main `2329338` (v0.1.1)
 
 ## 0.1.2 Acceptance Baseline (filled by the Reviewer)
