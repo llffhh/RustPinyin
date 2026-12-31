@@ -613,76 +613,131 @@ fn displayed(text: &str, syllables: &[rpy_engine::Syllable], script: Script) -> 
     }
 }
 
+/// One case of the INV-07/INV-18 property. Returns whether the commit learned (no `Literal` segment was selected).
+fn inv07_inv18_case(
+    input: &str,
+    picks: &[usize],
+    commit_script: Script,
+    retype_script: Script,
+) -> Result<bool, TestCaseError> {
+    let system = fixture_traditional_entries();
+    let source_chars: HashSet<char> = system.iter().flat_map(|e| e.text.chars()).collect();
+    let s2t: Arc<dyn ScriptConverter> = Arc::new(char_only_s2t());
+    let t2s: Arc<dyn SimplifiedConverter> = Arc::new(char_only_t2s());
+    let mut e = engine(plain(), set2(system, vec![], Some(s2t), Some(t2s)));
+    e.set_learning(true);
+    e.set_script(commit_script);
+    type_str(&mut e, input);
+    let mut pieces: Vec<String> = Vec::new();
+    let mut literal = false;
+    let mut commit = None;
+    let mut learn = None;
+    for p in picks.iter().chain(std::iter::repeat_n(&0, 20)) {
+        let v = e.view();
+        prop_assert!(!v.candidates.is_empty());
+        let i = p % v.candidates.len();
+        pieces.push(v.candidates[i].text.clone());
+        literal |= v.candidates[i].source == SourceKind::Literal;
+        let o = e.select(i);
+        if o.commit.is_some() {
+            commit = o.commit;
+            learn = o.learn;
+            break;
+        }
+    }
+    let commit = commit.expect("selection eventually commits");
+    prop_assert_eq!(
+        &commit,
+        &pieces.concat(),
+        "INV-18: commit equals the concatenated selected displayed texts"
+    );
+    if literal {
+        // C-15: no part of a learned text may come from a Literal segment, so nothing is learned. INV-18's text rule
+        // is the assertion above.
+        prop_assert!(
+            learn.is_none(),
+            "C-15: a commit with a Literal segment ({:?}) learns nothing, got {:?}",
+            &pieces,
+            &learn
+        );
+        return Ok(false);
+    }
+    let learn = learn.expect("C-15: a selection commit of lexicon words learns");
+    prop_assert!(
+        learn.text.chars().all(|c| source_chars.contains(&c)),
+        "INV-18: LearnRecord.text {:?} is source text (only chars of the source lexicon), not displayed text {:?}",
+        &learn.text,
+        &commit
+    );
+    let text: Vec<char> = learn.text.chars().collect();
+    prop_assert_eq!(text.len(), learn.syllables.len(), "fixture: one syllable per char");
+    prop_assert_eq!(text.len(), commit.chars().count(), "fixture converters keep lengths");
+    let mut at = 0;
+    for piece in &pieces {
+        let n = piece.chars().count();
+        let src: String = text[at..at + n].iter().collect();
+        prop_assert_eq!(
+            &displayed(&src, &learn.syllables[at..at + n], commit_script),
+            piece,
+            "INV-18/C-14: the learned source of each selected segment displays as that segment ({:?})",
+            &src
+        );
+        at += n;
+    }
+    e.set_script(retype_script);
+    type_str(&mut e, input);
+    prop_assert_eq!(
+        &e.view().candidates[0].text,
+        &displayed(&learn.text, &learn.syllables, retype_script),
+        "INV-07: the learned source text, displayed for the current script, is candidate #1"
+    );
+    Ok(true)
+}
+
+/// INV-18: every committed text from selection is the concatenation of the selected displayed texts, and the
+/// LearnRecord holds source text. INV-07: typing the input again shows that source text, displayed for the current
+/// script, as candidate #1, in either script. Traditional source, both converters. C-15: a commit that selected a
+/// `Literal` segment learns nothing. At least a quarter of the cases must reach the learning branch.
+#[test]
+fn inv07_inv18_source_text_learned_and_shown_first() {
+    use proptest::test_runner::{Config, TestRunner};
+    let cases = 256u32;
+    let mut runner = TestRunner::new(Config {
+        cases,
+        failure_persistence: None,
+        ..Config::default()
+    });
+    let strategy = (
+        prop::sample::select(vec![
+            "fazhan", "kanzhe", "zhuzuo", "zhaoji", "hou", "houmian", "xuexi", "guojia", "meiyou", "youxi", "qiankun",
+            "yushi", "toufa", "zhuming", "jiahuo",
+        ]),
+        prop::collection::vec(0usize..5, 1..6),
+        prop::sample::select(vec![Script::Simplified, Script::Traditional]),
+        prop::sample::select(vec![Script::Simplified, Script::Traditional]),
+    );
+    let learned = std::cell::Cell::new(0u32);
+    let run = std::cell::Cell::new(0u32);
+    let result = runner.run(&strategy, |(input, picks, commit_script, retype_script)| {
+        let l = inv07_inv18_case(input, &picks, commit_script, retype_script)?;
+        run.set(run.get() + 1);
+        learned.set(learned.get() + u32::from(l));
+        Ok(())
+    });
+    if let Err(e) = result {
+        panic!("INV-07/INV-18/C-15: {e}");
+    }
+    eprintln!("INV-07/INV-18: {} of {} cases learned", learned.get(), run.get());
+    assert!(
+        learned.get() * 4 >= run.get(),
+        "INV-07/INV-18: the learning branch must not be vacuous: {} of {} cases learned",
+        learned.get(),
+        run.get()
+    );
+}
+
 proptest! {
     #![proptest_config(ProptestConfig { cases: 64, failure_persistence: None, .. ProptestConfig::default() })]
-
-    /// INV-18: every committed text from selection is the concatenation of the selected displayed texts, and the
-    /// LearnRecord holds source text. INV-07: typing the input again shows that source text, displayed for the current
-    /// script, as candidate #1, in either script. Traditional source, both converters.
-    #[test]
-    fn inv07_inv18_source_text_learned_and_shown_first(
-        input in prop::sample::select(vec![
-            "fazhan", "kanzhe", "zhuzuo", "zhaoji", "hou", "houmian", "xuexi", "guojia", "meiyou", "youxi",
-            "qiankun", "yushi", "toufa", "zhuming", "jiahuo",
-        ]),
-        picks in prop::collection::vec(0usize..5, 1..6),
-        commit_script in prop::sample::select(vec![Script::Simplified, Script::Traditional]),
-        retype_script in prop::sample::select(vec![Script::Simplified, Script::Traditional]),
-    ) {
-        let system = fixture_traditional_entries();
-        let source_chars: HashSet<char> = system.iter().flat_map(|e| e.text.chars()).collect();
-        let s2t: Arc<dyn ScriptConverter> = Arc::new(char_only_s2t());
-        let t2s: Arc<dyn SimplifiedConverter> = Arc::new(char_only_t2s());
-        let mut e = engine(plain(), set2(system, vec![], Some(s2t), Some(t2s)));
-        e.set_learning(true);
-        e.set_script(commit_script);
-        type_str(&mut e, input);
-        let mut pieces: Vec<String> = Vec::new();
-        let mut commit = None;
-        let mut learn = None;
-        for p in picks.iter().chain(std::iter::repeat_n(&0, 20)) {
-            let v = e.view();
-            prop_assert!(!v.candidates.is_empty());
-            let i = p % v.candidates.len();
-            pieces.push(v.candidates[i].text.clone());
-            let o = e.select(i);
-            if o.commit.is_some() {
-                commit = o.commit;
-                learn = o.learn;
-                break;
-            }
-        }
-        let commit = commit.expect("selection eventually commits");
-        prop_assert_eq!(&commit, &pieces.concat(), "INV-18: commit equals the concatenated selected displayed texts");
-        let learn = learn.expect("C-15: a selection commit of lexicon words learns");
-        prop_assert!(
-            learn.text.chars().all(|c| source_chars.contains(&c)),
-            "INV-18: LearnRecord.text {:?} is source text (only chars of the source lexicon), not displayed text {:?}",
-            &learn.text, &commit
-        );
-        let text: Vec<char> = learn.text.chars().collect();
-        prop_assert_eq!(text.len(), learn.syllables.len(), "fixture: one syllable per char");
-        prop_assert_eq!(text.len(), commit.chars().count(), "fixture converters keep lengths");
-        let mut at = 0;
-        for piece in &pieces {
-            let n = piece.chars().count();
-            let src: String = text[at..at + n].iter().collect();
-            prop_assert_eq!(
-                &displayed(&src, &learn.syllables[at..at + n], commit_script),
-                piece,
-                "INV-18/C-14: the learned source of each selected segment displays as that segment ({:?})",
-                &src
-            );
-            at += n;
-        }
-        e.set_script(retype_script);
-        type_str(&mut e, input);
-        prop_assert_eq!(
-            &e.view().candidates[0].text,
-            &displayed(&learn.text, &learn.syllables, retype_script),
-            "INV-07: the learned source text, displayed for the current script, is candidate #1"
-        );
-    }
 
     /// INV-22 (and C-19): for any source text for which is_simplified is false, the text displayed in Traditional
     /// equals the source text; otherwise it is to_traditional(source).
