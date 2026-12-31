@@ -1072,6 +1072,7 @@ Coder checkpoint (fix 0006, round 2): the commit that adds this line, 2026-12-28
 > **Workflow:** Standard SDLC, full workflow for batch 1; Fix path for batch 2 (after batch 1)
 > **Source of truth:** batch 1: `design.md` revision 5. Batch 2: `fix_notes/0007-c58-context-sinks-and-focus.md`
 > **Status:** both approved by the user on 2026-12-31 ("計劃核準"), with Q-14, Q-15 defaults and fix note D-2
+> **Revision 6 of `design.md`** (low memory use, three Reviewer findings) extends batch 1 and is **awaiting user approval** (drafted 2026-12-31). Once approved, it is the source of truth for batch 1
 > **Branch:** `claude/project-thread-2ldnaq`, based on main `2329338` (v0.1.1)
 
 ## 0.1.2 Acceptance Baseline (filled by the Reviewer)
@@ -1091,9 +1092,15 @@ Coder checkpoint (fix 0006, round 2): the commit that adds this line, 2026-12-28
 - `tip_tsf_host.rs` writes its synthetic converter with the id `tip-tsf-host-s2t`. C-66 now needs `s2t`, or the TIP rejects the file (E-04).
 - C-24, C-98 and the real-data parts of C-19, C-94 to C-97, INV-21 and INV-22 need `RPY_T2S_CONVERTER` in CI, besides the two existing variables. Add multi-reading inputs to the C-24 test.
 - Measured limits (C-24, C-98) and the 1,000-word checks (C-96, INV-22) have not been run yet. If one cannot be met, return to Phase 1. Do not loosen the test.
+- Revision 6, change: the INV-21 test allows exactly the five listed texts, each with its listed output. New C-96 cases: a weight without `%`, and a character whose kept readings all have share 0.
+- Revision 6, add: C-101 (own test binary, counting allocator, Linux and Windows), C-102 (Windows, `rpy_tip::data::load_system`), INV-23 (portable property test, plus a release run on real data), and C-27 (a changed body makes `from_bytes` itself return E-05).
+- Revision 6, stub: `SystemData` gains the field `simplifier`. The C-101 test needs the three data variables in every CI job that runs it.
+- Expected result before coding: the C-101 and C-102 memory tests are red. INV-23 can be red for long abbreviations, because today's reader stops at 1,024 partial matches per step; parts of it may already pass.
 
 **Core implementation**
 - [ ] Ran the acceptance suite before writing code: the new tests are red
+- [ ] **Compact data (`rpy-dict`, revision 6)**: C-27, C-101, INV-23, INV-08. Lexicon and converters, user layer included; no `unsafe`, no new dependency; C-24 and C-98 still hold
+- [ ] **Shared data (`rpy-tip`, revision 6)**: C-102, C-66. One copy per process, released on `Deactivate`
 - [ ] **Engine (`rpy-engine`)**: C-09 to C-11, C-14, C-15, C-18, C-19, C-25, C-94, INV-07, INV-18, INV-22. Both converter directions, source text for learning, 著 by reading, duplicates removed by displayed text
 - [ ] **Dictionary (`rpy-dict`)**: C-25, C-27, C-95, INV-08. `CompiledConverter` in both directions, `meta()`, `is_simplified`; file format version stays 1. No change to the user store (C-29, C-100)
 - [ ] **Dict compiler (`rpy-dictc`)**: C-28 (`--direction`, `--t2s-phrases`, `--t2s-chars`), C-96, C-97
@@ -1107,6 +1114,7 @@ Coder checkpoint (fix 0006, round 2): the commit that adds this line, 2026-12-28
 - [ ] Dictionary: `is_simplified`, `to_simplified`, `meta()`
 - [ ] Dict compiler: common readings, all readings rare, equal shares, weights, the bound of 8, the tie rule, normalised keys
 - [ ] TIP: a missing, corrupt or wrong-direction converter
+- [ ] Revision 6: compact reader (empty, unsorted and duplicate entries, long texts, first and last entry); sharing, release and retry after a failure
 - [ ] All unit tests pass
 
 **Checklist before handoff to the Auditor**
@@ -1114,7 +1122,7 @@ Coder checkpoint (fix 0006, round 2): the commit that adds this line, 2026-12-28
 - [ ] Nothing in the acceptance directory created, modified or deleted
 - [ ] Component boundaries match `design.md` Section B; no new dependency
 - [ ] No store, protocol or file-format version changed (C-100)
-- [ ] Recorded here: entry count, file sizes, load time (C-98), C-24 p99 in both scripts, and the memory the loaded lexicon takes in one process, each next to the 0.1.1 value
+- [ ] Recorded here: entry count, file sizes, load time (C-98), C-24 p99 in both scripts, and the memory kept and the peak while loading (C-101), each next to the 0.1.1 value
 - [ ] No hardcoded secrets, debug output or typed text in logs; new files listed in the summary
 
 **Release (Publisher, after both batches)**
