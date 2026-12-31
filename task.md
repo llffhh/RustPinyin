@@ -1064,3 +1064,73 @@ Coder checkpoint (fix 0006, round 2): the commit that adds this line, 2026-12-28
 - **Windows CI:** run 52284836124 on `751d73e` is green in every job, including the unit tests, the acceptance suite (debug and release) and the seam step with `broker_c47_read` and `tip_tsf_host`. This closes the "pending CI" entries above for `29790d1`, `ac2b902` and `4334ab4`; `crates/` has not changed since `4334ab4`.
 - **Manual check (user's PC):** all required items of `release_checklist.md` pass, reported by the user on 2026-12-29. Optional items C3 and D1-D3: not run.
 - **Not done:** the smoke suite on a staging VM, and publishing v0.1.1.
+
+---
+
+# Release 0.1.2
+
+> **Workflow:** Standard SDLC, full workflow for batch 1; Fix path for batch 2 (after batch 1)
+> **Source of truth:** batch 1: `design.md` revision 5. Batch 2: `fix_notes/0007-c58-context-sinks-and-focus.md`
+> **Status:** both awaiting user approval (drafted 2026-12-31). No work starts before approval
+> **Branch:** `claude/project-thread-2ldnaq`, based on main `2329338` (v0.1.1)
+
+## 0.1.2 Acceptance Baseline (filled by the Reviewer)
+<!-- Read-only for the Coder. On re-baselining, add a new line; never delete earlier lines. The SHAs at the top of this file belong to earlier releases. -->
+- **Directory:** `tests/acceptance/`
+
+## 0.1.2 Coder Checkpoints (filled by the orchestrator, before each Coder invocation)
+<!-- Read-only for the Coder. Trigger: initial | rejected by <phase> | re-baseline | Phase 1 revision. The fourth "rejected by" needs the user's decision. -->
+
+## 0.1.2 Batch 1: Simplified output and multi-reading words (design.md revision 5)
+
+**Prerequisite (orchestrator, before Phase 1.5)**
+- [ ] Vendor OpenCC `data/dictionary/TSCharacters.txt` and `TSPhrases.txt` into `data/sources/opencc/`, from the pinned commit `f850085cf06f08a0a952336b60eccd9d182ab082`. Add path, upstream and sha256 to `SOURCES.toml`, and extend its `use` line (B.1a)
+
+**Notes for the Reviewer (Phase 1.5)**
+- `LexiconSet` gains the field `simplifier`, so test code that builds it field by field must be updated (for example `engine_latency.rs`, `rpy_acceptance::set`).
+- `tip_tsf_host.rs` writes its synthetic converter with the id `tip-tsf-host-s2t`. C-66 now needs `s2t`, or the TIP rejects the file (E-04).
+- C-24, C-98 and the real-data parts of C-19, C-94 to C-97, INV-21 and INV-22 need `RPY_T2S_CONVERTER` in CI, besides the two existing variables. Add multi-reading inputs to the C-24 test.
+- Measured limits (C-24, C-98) and the 1,000-word checks (C-96, INV-22) have not been run yet. If one cannot be met, return to Phase 1. Do not loosen the test.
+
+**Core implementation**
+- [ ] Ran the acceptance suite before writing code: the new tests are red
+- [ ] **Engine (`rpy-engine`)**: C-09 to C-11, C-14, C-15, C-18, C-19, C-25, C-94, INV-07, INV-18, INV-22. Both converter directions, source text for learning, 著 by reading, duplicates removed by displayed text
+- [ ] **Dictionary (`rpy-dict`)**: C-25, C-27, C-95, INV-08. `CompiledConverter` in both directions, `meta()`, `is_simplified`; file format version stays 1. No change to the user store (C-29, C-100)
+- [ ] **Dict compiler (`rpy-dictc`)**: C-28 (`--direction`, `--t2s-phrases`, `--t2s-chars`), C-96, C-97
+- [ ] **TIP (`rpy-tip`)**: C-66. Loads `t2s.rpyconv`, checks each converter's id, reports each failure; the script switch still re-renders at once (C-18)
+- [ ] **Build pipeline (`sdlc-ci.yml`, `installer/build-msi.ps1`)**: both CI jobs build `t2s.rpyconv` and pass the new `rime` flags; `t2s.rpyconv` is a required installer input; the checksum file has LF (C-99)
+- [ ] **Installer (`installer/RustPinyin.wxs`)**: C-84, a component with its own fixed GUID for `data\t2s.rpyconv`; `s2t.rpyconv` stays
+- [ ] All acceptance tests pass (debug and release)
+
+**Unit tests**
+- [ ] Engine: display in both scripts, 著 by reading, mixed runs, duplicates, learning and forgetting the survivor
+- [ ] Dictionary: `is_simplified`, `to_simplified`, `meta()`
+- [ ] Dict compiler: common readings, all readings rare, equal shares, weights, the bound of 8, the tie rule, normalised keys
+- [ ] TIP: a missing, corrupt or wrong-direction converter
+- [ ] All unit tests pass
+
+**Checklist before handoff to the Auditor**
+- [ ] All items above checked off; linter clean; full acceptance suite passes
+- [ ] Nothing in the acceptance directory created, modified or deleted
+- [ ] Component boundaries match `design.md` Section B; no new dependency
+- [ ] No store, protocol or file-format version changed (C-100)
+- [ ] Recorded here: entry count, file sizes, load time (C-98), C-24 p99 in both scripts, and the memory the loaded lexicon takes in one process, each next to the 0.1.1 value
+- [ ] No hardcoded secrets, debug output or typed text in logs; new files listed in the summary
+
+**Release (Publisher, after both batches)**
+- [ ] Version 0.1.2; `CHANGELOG.md` (remove the two "Planned for 0.1.2" limitations), `README.md` build commands, `walkthrough.md`, licence attribution for the new OpenCC files
+- [ ] Upgrade and downgrade check with words learned under 0.1.1 (B.4)
+- [ ] `sha256sum -c` accepts the released `.sha256` file (C-99)
+- [ ] Smoke or manual check: J-05, J-10, and 看着 / 著作 in Simplified
+
+## 0.1.2 Batch 2: Fix 0007, context sinks and focus (Fix path)
+<!-- Violated clauses: C-58, C-72, INV-16, C-61, C-62. Must stay true: C-59, C-60, C-63, C-68, C-93, E-26, INV-15, fix 0006. -->
+- [ ] **Reproducing tests (Reviewer):** fix note §6, red on Windows CI, committed as a new baseline
+- [ ] **Activation (`rpy-tip`, `service.rs`)**: the focused context's edit and layout sinks are advised from activation on (R1, R2)
+- [ ] **Context push and pop (`rpy-tip`, `service.rs`)**: no effect for a document without focus; a context change for the focused one; unknown focus fails closed (R3 to R5; pop subject to D-2)
+- [ ] The new tests, the full acceptance suite (excluding `smoke/`) and every unit test pass (regression check)
+- [ ] The diff stays within `crates/rpy-tip/src/service.rs` (scope check)
+- [ ] **Manual check (user's PC):** right after Win+Space in Notepad and in a browser, the candidate window follows scrolling
+
+## 0.1.2 Coder Notes
+<!-- Append-only: each invocation adds a new Iteration block. -->
