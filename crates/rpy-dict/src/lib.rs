@@ -15,7 +15,8 @@ const MAX_DICT_FILE_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_FRONTIER_NODES: usize = 1024;
 
 use rpy_engine::{
-    LOOKUP_LIMIT, LexEntry, LexiconSource, ScriptConverter, SourceKind, Syllable, SyllablePattern,
+    LOOKUP_LIMIT, LexEntry, LexiconSource, ScriptConverter, SimplifiedConverter, SourceKind,
+    Syllable, SyllablePattern,
 };
 
 mod format;
@@ -394,6 +395,20 @@ impl CompiledConverter {
             chars,
             max_phrase_chars,
         })
+    }
+}
+
+impl CompiledConverter {
+    /// design.md revision 5; `id` is `"s2t"` or `"t2s"`. Phase 1.5 baseline stub (compile only).
+    pub fn meta(&self) -> &LexiconMeta {
+        todo!("C-27/C-66 (revision 5): CompiledConverter::meta")
+    }
+}
+
+impl SimplifiedConverter for CompiledConverter {
+    /// Phase 1.5 baseline stub (compile only): returns the input unchanged. The Coder implements C-25 here.
+    fn to_simplified(&self, traditional: &str) -> String {
+        traditional.to_string()
     }
 }
 

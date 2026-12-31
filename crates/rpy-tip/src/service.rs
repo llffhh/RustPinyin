@@ -342,6 +342,7 @@ fn activate(core: &Rc<Core>, ptim: &ITfThreadMgr, tid: u32) -> Result<()> {
             system: system.lexicon.clone(),
             user: None,
             converter: system.converter.clone(),
+            simplifier: None,
         },
     )
     .ok();
@@ -849,6 +850,7 @@ fn prepare_broker(core: &Core, budget: IpcBudget) {
                     system: s.system.clone(),
                     user: s.user_layer.clone(),
                     converter: s.converter.clone(),
+                    simplifier: None,
                 });
             }
         }

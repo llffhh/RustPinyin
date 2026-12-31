@@ -181,6 +181,15 @@ pub trait LexiconSource: Send + Sync {
 
 pub trait ScriptConverter: Send + Sync {
     fn to_traditional(&self, simplified: &str) -> String;
+    /// C-95: true when the text holds a Simplified-only character. The provided body is used by MemoryConverter.
+    fn is_simplified(&self, text: &str) -> bool {
+        self.to_traditional(text) != text
+    }
+}
+
+/// Traditional to Simplified (`t2s`), design.md revision 5.
+pub trait SimplifiedConverter: Send + Sync {
+    fn to_simplified(&self, traditional: &str) -> String;
 }
 
 /// A lexicon held in memory. Used by the tests and for the session overlay.
@@ -267,6 +276,13 @@ impl ScriptConverter for MemoryConverter {
     }
 }
 
+impl SimplifiedConverter for MemoryConverter {
+    /// Phase 1.5 baseline stub (compile only): returns the input unchanged. The Coder implements C-25 here.
+    fn to_simplified(&self, traditional: &str) -> String {
+        traditional.to_string()
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SourceKind {
     System,
@@ -280,6 +296,8 @@ pub struct LexiconSet {
     pub system: Option<Arc<dyn LexiconSource>>,
     pub user: Option<Arc<dyn LexiconSource>>,
     pub converter: Option<Arc<dyn ScriptConverter>>,
+    /// Traditional to Simplified (`t2s`), design.md revision 5.
+    pub simplifier: Option<Arc<dyn SimplifiedConverter>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

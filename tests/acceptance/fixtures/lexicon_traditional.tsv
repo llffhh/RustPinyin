@@ -1,0 +1,37 @@
+# Fixture system lexicon in Traditional source text (design.md revision 5, A.1 "source text"), for the portable
+# Simplified and Traditional display tests. One syllable per char. Format: text<TAB>pinyin<TAB>weight
+發展	fa zhan	800
+發	fa	700
+展	zhan	400
+頭髮	tou fa	600
+頭	tou	500
+髮	fa	300
+後	hou	500
+后	hou	400
+後面	hou mian	300
+后面	hou mian	200
+面	mian	100
+看著	kan zhe	900
+看	kan	800
+著作	zhu zuo	800
+作	zuo	300
+著急	zhao ji	700
+急	ji	200
+著名	zhu ming	600
+名	ming	250
+著	zhe	500
+著	zhu	400
+乾坤	qian kun	300
+乾	qian	200
+坤	kun	100
+干擾	gan rao	500
+證明了	zheng ming le	400
+了	le	900
+傢伙	jia huo	300
+於是	yu shi	501
+于是	yu shi	500
+是	shi	1000
+學習	xue xi	900
+國家	guo jia	850
+沒有	mei you	950
+遊戲	you xi	700

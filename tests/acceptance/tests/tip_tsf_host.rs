@@ -11,7 +11,9 @@
 //!   install (`<root>\bin\<version>\rpy_tip.dll`, `<root>\data\`). No `rpy-broker.exe` is put there, so the TIP can
 //!   never launch a broker. `<root>\data\` gets a small synthetic system lexicon (Simplified text) and converter
 //!   built with `rpy-dict` (re-baseline 2026-12-28: the real lexicon stores Traditional text, so it cannot show a
-//!   script toggle). The copy is loaded once and never freed. Nothing is registered: the text service comes from the DLL's own `DllGetClassObject`.
+//!   script toggle). Revision 5 (0.1.2 baseline): the converter carries id `s2t` and a `t2s.rpyconv` (id `t2s`) is
+//!   written beside it, as C-66 requires; the C-66 tests use two more isolated copies with their own data (a
+//!   Traditional-source lexicon, and converters with each other's id). The copy is loaded once and never freed. Nothing is registered: the text service comes from the DLL's own `DllGetClassObject`.
 //! - Each test runs on its own STA thread (one TSF thread manager per thread), and the tests are serialised.
 //! - The thread manager is activated with `TF_TMAE_NOACTIVATETIP` (no installed text service is started in this
 //!   thread, so a RustPinyin installed on the PC never runs here) and `TF_TMAE_SECUREMODE`. In secure mode the C-44
@@ -100,6 +102,9 @@ fn scan_of(vk: u16) -> u32 {
         0x49 => 0x17, // I
         0x4E => 0x31, // N
         0x5A => 0x2C, // Z
+        0x45 => 0x12, // E
+        0x55 => 0x16, // U
+        0x58 => 0x2D, // X
         0x20 => 0x39, // Space
         _ => 0,
     }
@@ -175,6 +180,20 @@ struct IsolatedTip {
 }
 
 static ISOLATED: OnceLock<Result<IsolatedTip, String>> = OnceLock::new();
+/// Revision 5 (C-66): two more isolated copies, each with its own `data\` folder (one DLL copy per data set).
+static ISOLATED_TRADITIONAL: OnceLock<Result<IsolatedTip, String>> = OnceLock::new();
+static ISOLATED_WRONG_IDS: OnceLock<Result<IsolatedTip, String>> = OnceLock::new();
+
+/// The system data written into an isolated copy's `data\` folder.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DataSet {
+    /// Simplified source text, `s2t.rpyconv` (id `s2t`) and `t2s.rpyconv` (id `t2s`): the C-58..C-62 tests.
+    Synthetic,
+    /// Revision 5, C-66: Traditional source text (as the shipped lexicon) with both converters and their ids.
+    Traditional,
+    /// Revision 5, C-66: `s2t.rpyconv` carries id `t2s` and `t2s.rpyconv` carries id `s2t` (E-04 for each).
+    WrongIds,
+}
 
 /// The synthetic system data written into the isolated `data\` folder (re-baseline 2026-12-28). The real lexicon
 /// stores Traditional text, so its Simplified and Traditional output look alike; this one has Simplified source text
@@ -187,6 +206,102 @@ const SYNTH_LEXICON: &[(&str, &str, u32)] = &[
 ];
 const SYNTH_PHRASES: &[(&str, &str)] = &[("发展", "發展")];
 const SYNTH_CHARS: &[(char, char)] = &[('发', '發')];
+
+/// Revision 5 (C-66): the `t2s` tables written beside the synthetic `s2t` ones.
+const SYNTH_T2S_PHRASES: &[(&str, &str)] = &[("發展", "发展")];
+const SYNTH_T2S_CHARS: &[(char, char)] = &[('發', '发'), ('學', '学'), ('習', '习')];
+/// Revision 5 (C-66): the Traditional-source lexicon (the shipped lexicon holds Traditional text, A.1).
+const TRAD_LEXICON: &[(&str, &str, u32)] = &[
+    ("發展", "fa zhan", 1000),
+    ("學習", "xue xi", 1000),
+    ("你", "ni", 1000),
+    ("你好", "ni hao", 1000),
+    ("好", "hao", 800),
+];
+/// Revision 5 (C-66): one Simplified-source and one Traditional-source word for the wrong-id data set.
+const WRONG_IDS_LEXICON: &[(&str, &str, u32)] = &[
+    ("发展", "fa zhan", 1000),
+    ("學習", "xue xi", 1000),
+    ("你", "ni", 1000),
+    ("你好", "ni hao", 1000),
+];
+
+fn write_converter(
+    data: &std::path::Path,
+    file: &str,
+    id: &str,
+    phrases: &[(&str, &str)],
+    chars: &[(char, char)],
+) -> Result<(), String> {
+    use rpy_dict::{DataKind, LexiconMeta, compile_converter};
+    let phrases: Vec<(String, Vec<String>)> = phrases
+        .iter()
+        .map(|(k, v)| (k.to_string(), vec![v.to_string()]))
+        .collect();
+    let chars: Vec<(char, Vec<char>)> = chars.iter().map(|(k, v)| (*k, vec![*v])).collect();
+    let conv = compile_converter(
+        &LexiconMeta {
+            kind: DataKind::Converter,
+            id: id.into(),
+            license: "test".into(),
+            source: "tests/acceptance/tests/tip_tsf_host.rs".into(),
+        },
+        &phrases,
+        &chars,
+    )
+    .map_err(|e| format!("compile_converter({file}): {e:?}"))?;
+    std::fs::write(data.join(file), conv).map_err(|e| format!("write {file}: {e}"))
+}
+
+fn write_lexicon(data: &std::path::Path, rows: &[(&str, &str, u32)]) -> Result<usize, String> {
+    use rpy_dict::{DataKind, LexiconMeta, compile_lexicon};
+    let entries: Vec<rpy_engine::LexEntry> = rows
+        .iter()
+        .map(|(t, p, w)| rpy_engine::LexEntry::parse(t, p, *w).map_err(|e| format!("LexEntry::parse({t}): {e:?}")))
+        .collect::<Result<_, _>>()?;
+    let lex = compile_lexicon(
+        &LexiconMeta {
+            kind: DataKind::SystemLexicon,
+            id: "tip-tsf-host".into(),
+            license: "test".into(),
+            source: "tests/acceptance/tests/tip_tsf_host.rs".into(),
+        },
+        &entries,
+    )
+    .map_err(|e| format!("compile_lexicon: {e:?}"))?;
+    std::fs::write(data.join("system.rpylex"), lex).map_err(|e| format!("write system.rpylex: {e}"))?;
+    Ok(entries.len())
+}
+
+/// Writes the data of `set` (revision 5). `Synthetic` is the data the C-58..C-62 tests were written against, plus
+/// a `t2s.rpyconv`, with the converter ids C-66 requires.
+fn write_data(set: DataSet, data: &std::path::Path) -> Result<String, String> {
+    match set {
+        DataSet::Synthetic => {
+            let note = write_synthetic_data(data)?;
+            write_converter(data, "t2s.rpyconv", "t2s", SYNTH_T2S_PHRASES, SYNTH_T2S_CHARS)?;
+            Ok(format!(
+                "{note}, t2s.rpyconv ({SYNTH_T2S_PHRASES:?}, {SYNTH_T2S_CHARS:?})"
+            ))
+        }
+        DataSet::Traditional => {
+            let n = write_lexicon(data, TRAD_LEXICON)?;
+            write_converter(data, "s2t.rpyconv", "s2t", SYNTH_PHRASES, SYNTH_CHARS)?;
+            write_converter(data, "t2s.rpyconv", "t2s", SYNTH_T2S_PHRASES, SYNTH_T2S_CHARS)?;
+            Ok(format!(
+                "Traditional system.rpylex ({n} entries), s2t.rpyconv (id s2t), t2s.rpyconv (id t2s)"
+            ))
+        }
+        DataSet::WrongIds => {
+            let n = write_lexicon(data, WRONG_IDS_LEXICON)?;
+            write_converter(data, "s2t.rpyconv", "t2s", SYNTH_PHRASES, SYNTH_CHARS)?;
+            write_converter(data, "t2s.rpyconv", "s2t", SYNTH_T2S_PHRASES, SYNTH_T2S_CHARS)?;
+            Ok(format!(
+                "system.rpylex ({n} entries, 发展 and 學習), s2t.rpyconv with id t2s, t2s.rpyconv with id s2t"
+            ))
+        }
+    }
+}
 
 fn write_synthetic_data(data: &std::path::Path) -> Result<String, String> {
     use rpy_dict::{DataKind, LexiconMeta, compile_converter, compile_lexicon};
@@ -212,7 +327,8 @@ fn write_synthetic_data(data: &std::path::Path) -> Result<String, String> {
     let conv = compile_converter(
         &LexiconMeta {
             kind: DataKind::Converter,
-            id: "tip-tsf-host-s2t".into(),
+            // Revision 5 (C-66): the TIP rejects a converter whose id is not "s2t" (E-04).
+            id: "s2t".into(),
             license: "test".into(),
             source: "tests/acceptance/tests/tip_tsf_host.rs".into(),
         },
@@ -231,7 +347,7 @@ fn write_synthetic_data(data: &std::path::Path) -> Result<String, String> {
     ))
 }
 
-fn isolate() -> Result<IsolatedTip, String> {
+fn isolate(set: DataSet) -> Result<IsolatedTip, String> {
     let src = bin_path("rpy_tip.dll");
     let root = tempfile::Builder::new()
         .prefix("rpy-tsf-host-")
@@ -244,7 +360,7 @@ fn isolate() -> Result<IsolatedTip, String> {
     std::fs::create_dir_all(&data).map_err(|e| format!("create {}: {e}", data.display()))?;
     let dll = bin.join("rpy_tip.dll");
     std::fs::copy(&src, &dll).map_err(|e| format!("copy {} to {}: {e}", src.display(), dll.display()))?;
-    let data_note = write_synthetic_data(&data)?;
+    let data_note = write_data(set, &data)?;
     // No broker beside the DLL, in either layout `broker_exe_for` looks at.
     for p in [root.join("rpy-broker.exe"), bin.join("rpy-broker.exe")] {
         if p.exists() {
@@ -283,8 +399,13 @@ fn module_file(h: HMODULE) -> String {
     String::from_utf16_lossy(&buf[..n.min(buf.len())])
 }
 
-fn isolated() -> Result<&'static IsolatedTip, String> {
-    ISOLATED.get_or_init(isolate).as_ref().map_err(Clone::clone)
+fn isolated(set: DataSet) -> Result<&'static IsolatedTip, String> {
+    let cell = match set {
+        DataSet::Synthetic => &ISOLATED,
+        DataSet::Traditional => &ISOLATED_TRADITIONAL,
+        DataSet::WrongIds => &ISOLATED_WRONG_IDS,
+    };
+    cell.get_or_init(|| isolate(set)).as_ref().map_err(Clone::clone)
 }
 
 /// A new text service from the isolated DLL: `DllGetClassObject(CLSID_TEXT_SERVICE, IID_IClassFactory)`, then
@@ -1475,6 +1596,8 @@ struct Options {
     /// Activate the TIP only after the main document is pushed and focused, as when the user selects the IME in a
     /// window that already has focus (no focus event reaches the TIP).
     activate_after_focus: bool,
+    /// Revision 5 (C-66): which isolated DLL copy, and so which `data\` folder, the host uses.
+    data: DataSet,
 }
 
 impl Default for Options {
@@ -1484,6 +1607,7 @@ impl Default for Options {
             scope: vec![IS_DEFAULT.0],
             extra_docs: 0,
             activate_after_focus: false,
+            data: DataSet::Synthetic,
         }
     }
 }
@@ -1604,7 +1728,7 @@ impl Host {
                 }
             };
         }
-        let iso = step!("isolate rpy_tip.dll", isolated());
+        let iso = step!("isolate rpy_tip.dll", isolated(opts.data));
         setup.push(format!(
             "DLL copy {} (root {}); data: {}",
             iso.dll.display(),
@@ -3074,6 +3198,129 @@ fn c59_c61_late_layout_and_selection_notifications_keep_composing() {
                     "C-61 ({route:?}): Space commits 你: got eaten={} text {:?}",
                     sp.down_eaten(),
                     h.text()
+                ));
+            }
+        }
+        h.trace();
+        h.verdict(&failures);
+    });
+}
+
+// ----------------------------------------------------------------------------- revision 5: C-66 data loading
+
+/// Commits `input` + Space, then `input`, Ctrl+Shift+F (while composing, C-60) and Space. Returns the two committed
+/// texts. The first one is in the script the user's `state.toml` gives (the harness never writes it).
+fn commit_in_both_scripts(h: &mut Host, input: &str, failures: &mut Vec<String>, clause: &str) -> (String, String) {
+    let before = h.text();
+    if !h.type_str(&format!("{input} ")) {
+        failures.push(format!(
+            "C-59 (setup of {clause}): typing {input:?} + Space is eaten key by key"
+        ));
+    }
+    let first = h.text();
+    let first_add = first.strip_prefix(before.as_str()).unwrap_or(&first).to_string();
+    if !h.type_str(input) {
+        failures.push(format!(
+            "C-59 (setup of {clause}): typing {input:?} after the commit is eaten key by key"
+        ));
+    }
+    let r = h.ctrl_shift_f();
+    if r != Ok(true) {
+        failures.push(format!(
+            "C-60 (setup of {clause}): Ctrl+Shift+F while composing is eaten; OnPreservedKey gave {}. If no preserved \
+             key is listed in the setup log, check that the user's config.toml does not set traditional_hotkey = false",
+            show_result(&r)
+        ));
+    }
+    let space = h.press(VK_SPACE, Route::TestThenDown);
+    if !(space.test_eaten() && space.down_eaten()) {
+        failures.push(format!("C-59 (setup of {clause}): Space after the toggle commits"));
+    }
+    let second = h.text();
+    let second_add = second.strip_prefix(first.as_str()).unwrap_or(&second).to_string();
+    let idle = h.ctrl_shift_f();
+    if idle != Ok(true) {
+        failures.push(format!(
+            "C-60 (setup of {clause}): Ctrl+Shift+F when idle restores the script"
+        ));
+    }
+    (first_add, second_add)
+}
+
+/// C-66, C-94, C-18 (revision 5): with a Traditional-source lexicon and both converters in `data\`, the TIP loads
+/// `t2s.rpyconv`: one script commits 发展 / 学习 and the other 發展 / 學習. Red before the 0.1.2 work: the TIP does
+/// not load `t2s.rpyconv`, so both scripts show the Traditional source.
+#[test]
+#[ignore = "CI (windows-2025, seam step): needs an interactive desktop with TSF; run with --ignored"]
+fn c66_c94_tip_loads_t2s_and_shows_simplified() {
+    on_sta(|| {
+        let mut h = Host::new(
+            "C-66/C-94 (t2s loaded)",
+            Options {
+                data: DataSet::Traditional,
+                ..Default::default()
+            },
+        );
+        let f = h.press(VK_F, Route::TestThenDown);
+        require_routed(&h, &f, "TestKeyDown+KeyDown 'f'");
+        let mut failures = Vec::new();
+        if !h.type_str("azhan ") {
+            failures.push("C-59 (setup of C-66): typing \"azhan\" + Space is eaten key by key".to_string());
+        }
+        let first = h.text();
+        let mut got = vec![first.clone()];
+        let (a, b) = commit_in_both_scripts(&mut h, "fazhan", &mut failures, "C-66");
+        got.extend([a.clone(), b.clone()]);
+        let (c, d) = commit_in_both_scripts(&mut h, "xuexi", &mut failures, "C-66");
+        got.extend([c.clone(), d.clone()]);
+        let pair_ok = |x: &str, y: &str, simp: &str, trad: &str| {
+            (x.contains(simp) && y.contains(trad)) || (x.contains(trad) && y.contains(simp))
+        };
+        if !pair_ok(&a, &b, "发展", "發展") {
+            failures.push(format!(
+                "C-66/C-94: with t2s.rpyconv (id t2s) in data\\, Simplified shows 发展 and Traditional 發展 for the \
+                 Traditional source 發展; the two scripts committed {a:?} and {b:?}"
+            ));
+        }
+        if !pair_ok(&c, &d, "学习", "學習") {
+            failures.push(format!(
+                "C-66/C-94: Simplified shows 学习 and Traditional 學習 for the source 學習; committed {c:?} and {d:?}"
+            ));
+        }
+        h.record(format!("commits: {got:?}"));
+        h.trace();
+        h.verdict(&failures);
+    });
+}
+
+/// C-66, C-18, E-04 (revision 5): a converter whose `meta().id` is not the one the TIP needs is treated as E-04, and
+/// only the script that needs it is affected: it shows source text. Here both files carry the other direction's id,
+/// so both scripts show the source text: 发展 stays 发展 and 學習 stays 學習. Red before the 0.1.2 work: the TIP uses
+/// `s2t.rpyconv` whatever its id, so Traditional shows 發展.
+#[test]
+#[ignore = "CI (windows-2025, seam step): needs an interactive desktop with TSF; run with --ignored"]
+fn c66_c18_converter_with_the_wrong_id_shows_source_text() {
+    on_sta(|| {
+        let mut h = Host::new(
+            "C-66/C-18 (wrong converter ids)",
+            Options {
+                data: DataSet::WrongIds,
+                ..Default::default()
+            },
+        );
+        let n = h.press(VK_N, Route::TestThenDown);
+        require_routed(&h, &n, "TestKeyDown+KeyDown 'n'");
+        let mut failures = Vec::new();
+        if !h.type_str("i ") {
+            failures.push("C-59 (setup of C-66): typing \"ni\" + Space is eaten key by key".to_string());
+        }
+        let (a, b) = commit_in_both_scripts(&mut h, "fazhan", &mut failures, "C-66");
+        let (c, d) = commit_in_both_scripts(&mut h, "xuexi", &mut failures, "C-66");
+        for (x, want) in [(&a, "发展"), (&b, "发展"), (&c, "學習"), (&d, "學習")] {
+            if x != want {
+                failures.push(format!(
+                    "C-66/C-18/E-04: with s2t.rpyconv (id t2s) and t2s.rpyconv (id s2t), each converter is rejected \
+                     and both scripts show the source text {want}; committed {x:?} (all: {a:?}, {b:?}, {c:?}, {d:?})"
                 ));
             }
         }
