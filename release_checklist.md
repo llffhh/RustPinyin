@@ -18,7 +18,7 @@ Uninstalling is **not** required: item A1 upgrades the installed 0.1.1 in place.
 
 Start in Simplified mode (the default). Type each pinyin, then Space.
 
-- [ ] **B1.** `fazhan` → `发展`. `xuexi` → `学习`. `kanzhe` → `看着`. `zhuzuo` → `著作`. `zhengmingle` → `证明了`. `ganrao` → `干扰`. `yushi` → `于是` (the first candidate may differ, but it has no Traditional characters).
+- [ ] **B1.** `fazhan` → `发展`. `xuexi` → `学习`. `kanzhe` → `看着`. `zhuzuo` → `著作`. `zhengmingle` → `证明了`. `ganrao` → `干扰`. `yushi` → `于是`.
 - [ ] **B2.** Press Ctrl+Shift+F for Traditional. `fazhan` → `發展`. `xuexi` → `學習`. `kanzhe` → `看著`. `zhuzuo` → `著作`. `zhengmingle` → `證明了`. `ganrao` → `干擾`. `yushi` → `於是`. Each is Traditional text, and nothing is rewritten wrongly.
 - [ ] **B3 (learning, both scripts).** In Simplified mode type `shi`, pick a word and note it. Type `shi` again: it is candidate 1. Switch to Traditional (Ctrl+Shift+F) and type `shi`: the same word is candidate 1, in Traditional characters. Then learn a word in Traditional mode and check it in Simplified mode.
 - [ ] **B4 (common words).** `guojia` → `国家` (Simplified) and `國家` (Traditional) among the first candidates.

@@ -1210,6 +1210,34 @@ Coder checkpoint (fix 0006, round 2): the commit that adds this line, 2026-12-28
   - An INCONCLUSIVE result does not count as a pass.
 - **Manual check (user's PC):** still open, as listed above.
 
+### Audit — fix 0007, rejection 1 re-audit, Auditor (Fix path step 4), 2026-12-31
+- **Verdict:** PASS on `2a58c4d` (HEAD, the Coder's work committed unchanged on checkpoint `13af51c`). No `coder_feedback.md`. **Regression: pending CI** (conditions below).
+- **Lock / boundary / scope:**
+  - `git diff --stat cf1ed58 -- tests/acceptance`, the same against `eb549d4`, and `git status --porcelain -- tests/acceptance` print nothing.
+  - The working tree is clean and the stash is empty. The reflog after `13af51c` (13:47:07) holds only the commit `2a58c4d` (13:53:35).
+  - `git diff --name-status 13af51c..2a58c4d`: `crates/rpy-tip/src/service.rs` (M), `task.md` (M), `coder_feedback.md` (D, allowed). Every new item is private; `test_key` now takes `&Rc<Core>` (private). No manifest, lockfile, `design.md` or fix note §4 file is touched. `test_key` and `key_down` are in scope per fix note §9.
+  - `13af51c` (orchestrator): release files only (CHANGELOG, README, NOTICE x2, release_checklist, walkthrough, task.md, fix note §9, coder_feedback.md) plus the version bump. `Cargo.toml` is 0.1.2 and all nine workspace packages in `Cargo.lock` are 0.1.2; no dependency changes. No test file changed.
+- **Review of `service.rs`:**
+  - **Feedback items 1 to 5:** all addressed. `follow_key_context` runs in `test_key` (after the poisoned check and R7 clear, before the fold and the decision; only when `pic` is non-null) and in `key_down` (before `take_ended_at_test`, the Shift detector and the decision).
+  - **Borrows / re-entrancy:** `follow_key_context` clones `sink_ctx` out under a short shared borrow. `QueryInterface`, `IUnknown::eq` (windows-core 0.101.0: pointer compare, then QI for the canonical IUnknown), `UnadviseSink` and `AdviseSink` all run with no borrow held. `advise_context_sinks` records the cookies and `sink_ctx` in one `borrow_mut` after the COM calls. A sink callback during the advise goes through `mark_stale`, which defers with `try_borrow_mut`.
+  - **COM lifetime:** `sink_ctx` holds one IUnknown reference while sinks are advised. It is cleared in the same borrow that takes the cookies, so it goes on every unadvise: `deactivate` (first step), `fail_closed`, `follow_top` Absent, `OnSetFocus`, and every re-advise. Because the reference is held, the object cannot be freed and its address cannot be reused, so there is no false "same context" match.
+  - **Identity:** canonical IUnknown on both sides, compared by identity. An unknown identity on either side counts as a move (fail closed).
+  - **Stale marking in a normal composition:** a move happens only when the record is missing or different. Every normal advise site (activation R1, `OnSetFocus`, `follow_top`) records the context when both advises succeed. So keys in a normal composition are "keep": no stale flag, no re-read, and a fresh OnTestKeyDown still has no effect (C-59, fix 0006 §10). After a move during a composition, a granted re-read keeps the composition and a refused one ends it (E-26, C-61, INV-16 fail closed).
+  - **No key lost:** the move only adds a stale flag, which by design can only lead to "not eaten" (passed to the app). The R7 record is untouched. OnTestKeyDown and OnKeyDown on the same context move at most once.
+  - **R3 retained:** `OnPushContext`, `OnPopContext`, `context_changed` and `change_of` are unchanged. A push or pop elsewhere still touches nothing, and no unconditional advise came back.
+  - **Retry when an advise fails:** a partial or failed advise is not recorded (`advised_context`). The next key unadvises the half-advised cookie and tries again, and the policy is stale, so it is re-read first. Cookies are taken once, so there is no leak or double unadvise. The cost is a re-read on every key while composing, only on hosts that refuse a sink (Coder flag 2). Acceptable.
+- **Coder doubt 1 (key on another context than the composition's):** does not block. It is pre-existing: `deliver` already wrote to the key's context in 0.1.1 and after fix 0006, and fix 0007 does not ask for, change or widen it. The new code makes this case safer: the policy is marked stale and re-read before the key is eaten. Ending the composition here would be new C-62 behaviour on a signal the contract does not name. That is a `design.md` question for a later full change (Phase 1), not a Fix path item. Recommend recording it as a follow-up.
+- **Non-blocking (Low):**
+  - `IUnknown::eq` in windows-core calls `cast().unwrap()` when the pointers differ. It panics only if a COM object refuses QI for IUnknown, which breaks COM rules. The same compare already exists in `Named`/`change_of`.
+  - `OnPreservedKey` and the key-up path do not run the follow step. The feedback did not ask for them, and the next key-down runs the follow step before any composition key is eaten.
+  - TSF behaviour (AdviseSink from inside a key event sink callback, and whether the key's `pic` is the focused context) cannot be checked here. CI decides.
+- **Lint:** `cargo fmt --all -- --check` passes. Windows-target clippy `-p rpy-tip --all-targets --locked -D warnings` passes, both plain and with `--features test-seam` (re-checked after a `touch` so it ran on the new code). The Linux `cargo clippy --workspace` fails only on dead-code warnings in `rpy-broker/src/log.rs` (`cfg(windows)` users, not changed here); CI lints on windows-2025. Unit and acceptance results on Linux: the Coder's run on this same code stands (rpy-tip 31 pass, acceptance 339 pass). No SAST tool reachable; AI review found no critical or high issue.
+- **CI conditions (windows-2025, on `2a58c4d`):**
+  - `tip_tsf_host` with `--ignored`: all 25 tests pass. That includes the six from rejection 1 (`c58_c72_fix0007_b2_push_on_a_document_without_focus_keeps_the_sinks`, `c59_r7_refused_at_test_granted_at_keydown_is_not_eaten`, `e26_c61_refused_reread_at_testkeydown_resets_the_engine`, `e26_c61_refused_reread_while_composing_resets_the_engine`, `inv16_c62_password_while_composing_ends_it_at_testkeydown`, `inv16_c62_switch_to_password_while_composing_ends_the_composition`), plus `c59_fresh_testkeydown_has_no_composition_effect` and `c59_c61_late_layout_and_selection_notifications_keep_composing`.
+  - The full acceptance suite (debug and release, excluding `smoke/`) and all unit tests pass, the three new `fix0007_r2_*` Windows unit tests among them.
+  - The seam step passes. An INCONCLUSIVE result does not count as a pass.
+- **Manual check (user's PC):** still open.
+
 ## 0.1.2 Coder Notes
 <!-- Append-only: each invocation adds a new Iteration block. -->
 
