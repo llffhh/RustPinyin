@@ -660,6 +660,17 @@ where
 }
 
 /// Builds a converter from OpenCC tables (C-28). `s2t` is the default; `t2s` builds the Traditional-to-Simplified one.
+/// C-97 霉: in the `s2t` character table, the row of 霉 lists 霉 as its last value, unless it already does. The
+/// first value (黴) stays first, so the converter still writes 黴 for 霉, and C-95 no longer flags 霉 as
+/// Simplified-only.
+fn with_mei_last(chars: &mut [(char, Vec<char>)]) {
+    for (key, values) in chars.iter_mut() {
+        if *key == '霉' && !values.contains(&'霉') {
+            values.push('霉');
+        }
+    }
+}
+
 fn build_opencc(
     phrases_path: &str,
     chars_path: &str,
@@ -688,6 +699,8 @@ fn build_opencc(
                     )
                 })
                 .collect();
+            let mut chars = chars;
+            with_mei_last(&mut chars);
             (phrases, chars)
         }
         Direction::T2s => t2s_tables(phrases_path, chars_path)?,
@@ -805,6 +818,28 @@ mod tests {
             panic!("table should parse");
         };
         assert_eq!(rows[0].1, vec!["發".to_string(), "髮".to_string()]);
+    }
+
+    #[test]
+    fn mei_row_gets_mei_as_its_last_value_once() {
+        // C-97 霉: appended last, the first value kept, no duplicate when the row already lists 霉.
+        let mut chars = vec![('霉', vec!['黴']), ('发', vec!['發'])];
+        with_mei_last(&mut chars);
+        assert_eq!(chars[0].1, vec!['黴', '霉']);
+        assert_eq!(chars[1].1, vec!['發'], "other rows are unchanged");
+        with_mei_last(&mut chars);
+        assert_eq!(
+            chars[0].1,
+            vec!['黴', '霉'],
+            "applying the rule again adds nothing"
+        );
+        let mut listed = vec![('霉', vec!['黴', '霉'])];
+        with_mei_last(&mut listed);
+        assert_eq!(
+            listed[0].1,
+            vec!['黴', '霉'],
+            "upstream already lists 霉: no duplicate"
+        );
     }
 
     #[test]

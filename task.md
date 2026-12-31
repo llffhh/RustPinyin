@@ -1089,6 +1089,7 @@ Coder checkpoint (fix 0006, round 2): the commit that adds this line, 2026-12-28
 ## 0.1.2 Coder Checkpoints (filled by the orchestrator, before each Coder invocation)
 <!-- Read-only for the Coder. Trigger: initial | rejected by <phase> | re-baseline | Phase 1 revision. The fourth "rejected by" needs the user's decision. -->
 - **Checkpoint SHA:** `7488e4456bdfe6a3d4bc53f2c1de8b650b025a7d` — 2026-12-31 — batch 1, invocation 1 — initial. Run on branch `claude/project-thread-2ldnaq` in an isolated cloud container, which stands in for the dedicated worktree
+- **Checkpoint SHA:** `f9434aa8f0e56b534598c2541a2713198f586d63` — 2026-12-31 — batch 1, invocation 2 — re-baseline (033884f) + incomplete handoff from invocation 1: the C-97 霉 row (not a rejection)
 
 ## 0.1.2 Batch 1: Simplified output and multi-reading words (design.md revision 5)
 
@@ -1116,15 +1117,15 @@ Coder checkpoint (fix 0006, round 2): the commit that adds this line, 2026-12-28
 - [x] **Build pipeline (`sdlc-ci.yml`, `installer/build-msi.ps1`)**: both CI jobs build `t2s.rpyconv` and pass the new `rime` flags; `t2s.rpyconv` is a required installer input; the checksum file has LF (C-99)
 - [x] **CI, C-101 on Linux (B.7, revision 6)**: a Linux job builds `system.rpylex`, `s2t.rpyconv` and `t2s.rpyconv` with `rpy-dictc` and runs `cargo test -p rpy-acceptance --release --locked --test memory_c101` with `RPY_SYSTEM_LEXICON`, `RPY_S2T_CONVERTER` and `RPY_T2S_CONVERTER` (Reviewer note in the 0.1.2 Acceptance Baseline)
 - [x] **Installer (`installer/RustPinyin.wxs`)**: C-84, a component with its own fixed GUID for `data\t2s.rpyconv`; `s2t.rpyconv` stays
-- [ ] All acceptance tests pass (debug and release)
+- [x] All acceptance tests pass (debug and release): debug 339 pass, 19 ignored (CI-only); release 356 pass, 2 ignored (CI-only, need `RPY_SMOKE_MSI` or Windows)
 
 **Unit tests**
-- [ ] Engine: display in both scripts, 著 by reading, mixed runs, duplicates, learning and forgetting the survivor
+- [x] Engine: display in both scripts, 著 by reading, mixed runs, duplicates, learning and forgetting the survivor
 - [x] Dictionary: `is_simplified`, `to_simplified`, `meta()`
 - [x] Dict compiler: common readings, all readings rare, equal shares, weights, the bound of 8, the tie rule, normalised keys
 - [x] TIP: a missing, corrupt or wrong-direction converter
 - [x] Revision 6: compact reader (empty, unsorted and duplicate entries, long texts, first and last entry); sharing, release and retry after a failure
-- [ ] All unit tests pass
+- [ ] All unit tests pass (not checked: `rpy-broker` `rules::tests::paths_must_be_absolute_local_files` fails on Linux; pre-existing, Windows-only crate, not modified in this batch; its unit tests run on the Windows CI and were not run on Windows here. All other unit tests pass)
 
 **Checklist before handoff to the Auditor**
 - [ ] All items above checked off; linter clean; full acceptance suite passes
@@ -1133,6 +1134,27 @@ Coder checkpoint (fix 0006, round 2): the commit that adds this line, 2026-12-28
 - [x] No store, protocol or file-format version changed (C-100)
 - [x] Recorded here: entry count, file sizes, load time (C-98), C-24 p99 in both scripts, and the memory kept and the peak while loading (C-101), each next to the 0.1.1 value
 - [x] No hardcoded secrets, debug output or typed text in logs; new files listed in the summary
+
+### Audit — 0.1.2 batch 1, Auditor (Standard Phase 3), 2026-12-31 13:05
+- **Verdict:** PASS on `f9434aa` plus the uncommitted round 2 (`rpy-dictc/src/main.rs`, `rpy-engine/src/engine.rs`, `task.md`). No `coder_feedback.md`. **One open decision before the Publisher (A-1 below, routes to Phase 1 if it is made blocking).** Windows-only parts are pending CI (list at the end).
+- **Lock:** `git diff --stat 033884f -- tests/acceptance` and `git status --porcelain -- tests/acceptance` print nothing.
+- **Boundary:** HEAD = `f9434aa` = the latest checkpoint; stash empty; reflog has nothing after the checkpoint commit (12:52:58). `git diff --name-status f9434aa`: `crates/rpy-dictc/src/main.rs`, `crates/rpy-engine/src/engine.rs`, `task.md` (M). No untracked files, no deletion, no `.env*` or credential file. `Cargo.toml`, every crate manifest and `Cargo.lock` are unchanged since `7488e44`, so no new dependency. `crates/rpy-broker` is unchanged since `origin/main`, so its failing Linux unit test (`rules::tests::paths_must_be_absolute_local_files`) is pre-existing. The Auditor cannot see damage outside the worktree.
+- **Lint:** `cargo fmt --all -- --check` passes. `cargo clippy --workspace --exclude rpy-broker --all-targets --locked -D warnings` passes (only the `rpy-ctl` manifest warning, which was already there). Windows-target clippy (`-p rpy-tip -p rpy-dict -p rpy-engine -p rpy-dictc --all-targets -D warnings`) passes.
+- **Tests (Linux, real data in `target/rpy-data`):** acceptance debug 339 passed, 19 ignored; release 356 passed, 2 ignored. Unit tests for `rpy-dict --all-features`, `rpy-engine`, `rpy-dictc`, `rpy-tip` and `rpy-core`: all pass.
+- **SAST:** semgrep could not run (the proxy blocks `semgrep.dev`). AI review of the diff found no critical or high issue. There is no `unsafe` in `rpy-dict`, `rpy-engine` or `rpy-dictc`, and no unchecked index or `unwrap` in the new reader code that hostile input can reach. Varints stop at 64 bits and reads past the end give `None`. Offsets use `u32::try_from`, the record count is bounded by the file size, and the `u16` count and syllable reads are bounds-checked.
+- **C-102 review (B.7a):** activation gets the data only through `load_system`. The lock covers only the file reads and the parsing: no COM, window or TSF call, and no `DllMain` path takes it. A poisoned lock is still used, and the map is updated only after a load succeeds, so a failed or panicked load is not remembered. `Deactivate` clears `engine`, `system`, `converter` and `simplifier`, and no other clone exists (`service.rs` 344-347, 436-438, 857-860, 569-575). An activation that fails after loading drops its local copy. The shared map is a `OnceLock<Mutex<…>>` of `Weak` entries and does not touch `register::Alive`, so `DllCanUnloadNow` is unaffected. When the DLL unloads, only the map's own small allocation leaks. Files are read whole and closed at once.
+- **C-19/C-94/C-95 review:** `render` converts runs of consecutive lexicon pieces and passes literal pieces through unchanged. In Traditional, only words where `is_simplified` is true join a run. 著 becomes 着 per piece, by its own syllables, before `to_simplified`. Duplicates are removed by (source text, syllables) before rendering and by displayed text afterwards. Learning uses the source text, and any literal part (from a segment or from the candidate) blocks learning (C-15). Forgetting keeps the survivor's source.
+- **C-96/C-97 against the design.md text:** steps 1 to 6 match: the 5% threshold, a weight without `%`, a line with no weight counting as 100%, the highest share when all readings are rare, the 著/着 split, rounding down per character, a highest share of 0, a minimum of 1 unless the weight is 0, the beam of 8 ordered by (weight, syllables), and no reading derived for a single character. The six Taiwan rows, normalised `s2t` values, `t2s` keys with their normalised form added, and the tie rule (V must have the same essay weight; the raise saturates and comes before step 4) all match. The CLI usage errors for `--t2s-*` and `--direction` match.
+- **Real-data sample (dump by the Auditor):** see the table in the Auditor report. Simplified and Traditional show 学习/學習, 国家/國家, 没有/沒有, 嘟嘟, 重要, 银行/銀行, 看着/看著, 著作, 使得, and 了解 (with 瞭解 second in Traditional). 於是, 老闆 and 製作 rank first in Traditional and are merged in Simplified. 着急, 著名, 倒霉 (in both scripts), 頭髮, 發展, 證明了 and 傢伙 are as C-19 and C-94 say. The rankings that look odd (時的 ahead of 是的, 鐘腰 third for zhongyao) follow the upstream essay weights (是的 776, 時的 19476, 鐘腰 121). They are not a code defect.
+- **Installer/CI:** the `T2SConverter` component has its own new fixed GUID (unique in the repo) and is in `DataFiles`. `build-msi.ps1` requires `t2s.rpyconv` and writes the checksum with `[IO.File]::WriteAllText(…, "…`n", ASCII)`: an absolute path, LF, no BOM on both Windows PowerShell and pwsh. `sdlc-ci.yml`: both Windows jobs build `t2s.rpyconv` and pass both `--t2s-*` flags, and the release acceptance step gets `RPY_T2S_CONVERTER`. The new `c101-linux` job uses the same SHA-pinned checkout with `persist-credentials: false` and `--locked`. No check is weakened.
+- **Trace:** every revision 5 and 6 clause (C-09, C-14, C-15, C-18, C-19, C-23 to C-25, C-27, C-28, C-66, C-84, C-94 to C-102, INV-07, INV-08, INV-18, INV-21 to INV-23, E-04, E-05) has code and at least one acceptance test that names it. C-84 (the MSI part), C-98 (MSI size) and C-99 are CI-only. Backward: every new public item maps to a clause (`data::SIMPLIFIER` → C-66; `CompiledLexicon::is_empty` is an allowed helper). `with_mei_last` → C-97 霉.
+- **Advisory (not blocking Phase 3):**
+  - **A-1 (Medium, decision needed before the Publisher).** Per-lookup work in `lexicon.rs` `Store::descend` (≈389-440) now grows with the size of the user layer: the 0.1.1 1,024-node frontier guard (SEC-19) is gone. Measured with a crafted user layer of 200,000 entries (the C-30 store maximum, which `Import` can fill), 16 syllables each from the z-initial syllables, with abbreviation on: one keystroke of `zzzz…` takes 5 ms at 4 keys, 50 ms at 7, 180 ms at 10 and 0.9 s at 16. 0.1.1 (`7488e44`) takes at most 16 ms for the same input. The fuzzy and full-pinyin variants stay under 3 ms. No clause is broken: C-24 covers only the system data, and C-23's 10,000 limit is on returned entries. Bounding the work, however, conflicts with INV-23's "exactly the entries" for any accepted entries, so a fix needs Phase 1 (a work bound, or a C-24 variant with a maximum-size user layer), then Phase 1.5.
+  - **A-2 (Low).** `lexicon.rs` `Store::build` checks `count > file.len()`, but its comment says that every record takes at least 9 bytes (it is 20). A crafted header can therefore make `Vec::with_capacity(count)` reserve 4 × file size (up to 128 MiB for a 32 MiB section) before parsing fails. Suggested: `count > (file.len() - body_start) / 20`.
+  - **A-3 (design wording).** design.md line 408 describes the pinned `s2t` 霉 row as if upstream already lists 霉 as a value. Upstream does not. The Coder makes the statement true with a build rule (`with_mei_last`, s2t only). The Architect should reword it as a rule in the next revision.
+  - **A-4 (Publisher item, as listed).** `NOTICE` and `licenses/NOTICE` name only the ST files and `s2t.rpyconv`. `t2s.rpyconv` (from `TSPhrases.txt`/`TSCharacters.txt`) needs its attribution line before any MSI is released. The Apache-2.0 text is already shipped, so this is not needed for Phase 3.
+  - **A-5 (informational).** The 193 dropped words are higher than the design note's "about 100" (162 contain `·`). The note is not contractual.
+- **Only Windows CI can prove:** all `rpy-broker` unit tests; `tip_tsf_host` with the `t2s` converter; `tip_unload`/`DllCanUnloadNow`; `install_acl`; `major_upgrade`; `broker_c47_read`; the MSI build with the new component (C-84); C-98 MSI ≤ 20 MiB; C-99 `.sha256` on the built MSI; C-24 p99 and C-98 load time on the reference runner; the first run of the `c101-linux` job.
 
 **Release (Publisher, after both batches)**
 - [ ] Version 0.1.2; `CHANGELOG.md` (remove the two "Planned for 0.1.2" limitations), `README.md` build commands, `walkthrough.md`, licence attribution for the new OpenCC files
@@ -1195,3 +1217,42 @@ Coder checkpoint (fix 0006, round 2): the commit that adds this line, 2026-12-28
 5. **Pre-existing, not changed by me:** `rpy-broker` unit test `rules::tests::paths_must_be_absolute_local_files` fails on Linux (Windows path rules), and `rpy-broker` clippy on Linux reports dead code (Windows-only crate). Neither was run on Windows here. `rpy-ctl` has a manifest warning (`unused dependency rpy-tip`), which is not an error.
 6. The CI `c101-linux` job and the `sdlc-ci.yml` changes have not run on GitHub. The YAML parses, and the commands match the ones run locally.
 7. The `build-msi.ps1` checksum now uses `[System.IO.File]::WriteAllText` with an LF, not `Set-Content` (which writes CRLF on Windows PowerShell). It has not been run on Windows here.
+
+### Iteration 2 — 2026-12-31 12:56
+
+**Triggered by:** coordinator message for batch 1, invocation 2 (not a rejection). Checkpoint `f9434aa` (round 1 work). Re-baseline `033884f` (INV-07/INV-18 property) is in HEAD.
+
+**C-97 霉 (done):** `rpy-dictc` `with_mei_last` appends 霉 as the last value of the 霉 row in the **s2t** character table only, unless the row already lists 霉. The first value (黴) is kept. The vendored data is unchanged. Unit test `mei_row_gets_mei_as_its_last_value_once` (rpy-dictc). The data was rebuilt with the CI commands: `system.rpylex` 15,548,174 B (497,745 entries); `s2t.rpyconv` 1,192,713 B (was 1,192,709 B; one extra value); `t2s.rpyconv` 52,267 B. Both 霉 tests now pass, including the assertions after the line 487 check: `c97_s2t_values_are_normalised_and_c95_holds_for_the_built_converter` (dictc_rev5) and `c95_shipped_s2t_simplified_only_chars` (real_data).
+
+**Engine unit tests (done):** `duplicate_entries_of_one_word_give_one_candidate` (duplicates removed, C-09), `a_committed_word_is_learned_and_comes_first_next_time` (C-15 learn, overlay shown as user source), `forgetting_a_learned_word_leaves_the_system_entry_as_the_survivor` (Ctrl+Delete forgets the learned word; the system entry remains as the survivor). Engine unit tests: 27 pass.
+
+**The 193 dropped essay-only words (explained, measured by a temporary diagnostic that was removed):** C-96 derives readings only for words of at least two characters, and every character needs a common reading from its single-character dict lines. Of the 193:
+- 162 are foreign names containing the middle dot `·` (for example 喬治·奧威爾, 哈利·波特). The `·` is punctuation with no dict reading, so the word is dropped.
+- 31 contain full-width Latin letters or digits, such as 卡拉ＯＫ and 傻Ｂ. These characters have no Chinese reading in the dict, so the word is dropped.
+- 2 are single-character essay words, 覅 (400) and 黁 (373). C-96 derives only words of two or more characters, so they are dropped.
+Under the design's "about 100" note, the count is higher because of the 162 names. All 193 have essay weight 0 in the printed diagnostic, except the two single characters (400 and 373).
+
+**Unit tests after this iteration:** rpy-dictc 26/26 (with the 霉 test); rpy-tip lib 31/31; rpy-engine 27 lib + 30 integration. Workspace unit tests: 250 pass, 1 fail (the pre-existing `rpy-broker` Windows-path test, see the item above).
+
+**Measured (release, real data, after this iteration):**
+- Load time (C-98, median of 5 `CompiledLexicon::open` of `system.rpylex`): 235 ms this run (228 to 238 ms). Earlier runs in iteration 1 gave 289 to 292 ms; before the fix it was 795 ms. Limit 500 ms.
+- C-24 p99 `handle_key` (acceptance workload, 4,550 samples per script): Simplified 13.9 ms; Traditional 14.0 ms. Limit 20 ms. Before the fix: 42.2 ms combined.
+- C-101 (live heap, counting allocator): all three files kept 13.00 MiB (13,632,081 B; limit 16 MiB); peak 28.02 MiB (29,385,496 B; limit 40 MiB); after drop 774 B (limit 64 KiB). Per file kept: `system.rpylex` +11.30 MiB, `s2t` +1.63 MiB, `t2s` +0.08 MiB.
+- Entries in `system.rpylex`: 497,745 (unchanged).
+
+**0.1.1 comparison values (from the Reviewer's measurements in the Acceptance Baseline notes; those were "today's code" before this batch, with a 51,813 B `t2s` stand-in):**
+- `system.rpylex`: 8,208,525 B on disk; kept 18.67 MiB; peak 38.89 MiB. Now: 15,548,174 B; kept 11.30 MiB (system share only; see all three below); peak 28.02 MiB (whole set).
+- `s2t.rpyconv`: 1,192,709 B; kept +4.00 MiB; peak +7.09 MiB over what was loaded before it. Now: 1,192,713 B; kept +1.63 MiB; peak +5.98 MiB.
+- `t2s`: kept +0.13 MiB; peak +0.22 MiB. Now: 52,267 B; kept +0.08 MiB; peak +0.40 MiB.
+- All three: kept 22.79 MiB; peak 38.89 MiB. Now: kept 13.00 MiB; peak 28.02 MiB.
+- Load time, C-24 p99 and entry count for 0.1.1 are not in the Reviewer's baseline notes. They were not measured in this batch, so they are recorded as not available, not as zero.
+
+**Deviations from plan:** none new in this iteration. The 霉 rule is applied only in `build_opencc` for `Direction::S2t`, through `with_mei_last`.
+
+**Flagged for Auditor:**
+1. The C-97 霉 defect from iteration 1 is resolved by the rule above. `dictc_rev5` and `real_data` 霉 tests pass.
+2. The INV-07/INV-18 property was re-baselined by the Reviewer (`033884f`). It passes in this run (engine_script 23/23 in release and debug).
+3. `rpy-broker` unit test `paths_must_be_absolute_local_files`: pre-existing, Windows-only crate, not modified in this batch. Left as is, per the coordinator. The "All unit tests pass" item is therefore left unchecked.
+4. CI-only tests not run here: `c98_built_msi_at_most_20_mib` and `c99_checksum_file_beside_the_msi` (need `RPY_SMOKE_MSI`), and the Windows and built-MSI tests listed in iteration 1.
+5. The 0.1.1 comparison for load time, C-24 p99 and entry count is not available in the baseline notes (see above).
+

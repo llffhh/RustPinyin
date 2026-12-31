@@ -1690,4 +1690,101 @@ mod tests {
             "头发头头发"
         );
     }
+
+    fn press(e: &mut Engine, key: Key, ctrl: bool) -> KeyOutcome {
+        e.handle_key(&KeyEvent {
+            key,
+            shift: false,
+            ctrl,
+            alt: false,
+        })
+    }
+
+    fn type_all(e: &mut Engine, input: &str) {
+        for ch in input.chars() {
+            let key = if ch == '\'' {
+                Key::Punct('\'')
+            } else {
+                Key::Letter(ch)
+            };
+            press(e, key, false);
+        }
+    }
+
+    fn xi_an(text: &str) -> LexEntry {
+        LexEntry {
+            text: text.into(),
+            syllables: vec![syl("xi"), syl("an")],
+            weight: 100,
+            last_used: None,
+        }
+    }
+
+    fn learning_engine(system: Vec<LexEntry>) -> Engine {
+        let lex = MemoryLexicon::new(SourceKind::System, system);
+        let sources = LexiconSet {
+            system: Some(Arc::new(lex)),
+            ..LexiconSet::default()
+        };
+        let mut engine = Engine::new(EngineConfig::default(), sources).unwrap();
+        engine.set_learning(true);
+        engine
+    }
+
+    #[test]
+    fn duplicate_entries_of_one_word_give_one_candidate() {
+        // The same text with the same syllables is listed once (C-09, F-15).
+        let mut e = learning_engine(vec![xi_an("西安"), xi_an("西安")]);
+        type_all(&mut e, "xi'an");
+        let view = e.view();
+        let count = view.candidates.iter().filter(|c| c.text == "西安").count();
+        assert_eq!(count, 1, "the duplicate is removed: {:?}", view.candidates);
+    }
+
+    #[test]
+    fn a_committed_word_is_learned_and_comes_first_next_time() {
+        let mut e = learning_engine(vec![xi_an("西安")]);
+        type_all(&mut e, "xi'an");
+        let out = press(&mut e, Key::Space, false);
+        assert_eq!(out.commit.as_deref(), Some("西安"));
+        let rec = out
+            .learn
+            .expect("C-15: a selection commit of a lexicon word learns");
+        assert_eq!(rec.text, "西安");
+        assert_eq!(rec.syllables, vec![syl("xi"), syl("an")]);
+        type_all(&mut e, "xi'an");
+        let view = e.view();
+        assert_eq!(view.candidates[0].text, "西安");
+        assert_eq!(
+            view.candidates[0].source,
+            SourceKind::User,
+            "the learned entry is the session overlay, shown as user data"
+        );
+    }
+
+    #[test]
+    fn forgetting_a_learned_word_leaves_the_system_entry_as_the_survivor() {
+        let mut e = learning_engine(vec![xi_an("西安")]);
+        type_all(&mut e, "xi'an");
+        press(&mut e, Key::Space, false);
+        type_all(&mut e, "xi'an");
+        assert_eq!(e.view().candidates[0].source, SourceKind::User);
+        let out = press(&mut e, Key::Delete, true);
+        let forgotten = out
+            .forget
+            .expect("Ctrl+Delete forgets the highlighted learned word");
+        assert_eq!(forgotten.text, "西安");
+        let view = e.view();
+        assert_eq!(view.candidates[0].text, "西安");
+        assert_eq!(
+            view.candidates[0].source,
+            SourceKind::System,
+            "the system entry is the survivor"
+        );
+        assert!(
+            view.candidates.iter().all(|c| c.source != SourceKind::User),
+            "no learned copy remains: {:?}",
+            view.candidates
+        );
+    }
 }
