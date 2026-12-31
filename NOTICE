@@ -13,8 +13,9 @@ Bundled data (not linked into any program; a separate data file in the installat
    The upstream source files and the exact commits are listed in data/sources/SOURCES.toml and are installed
    with the product. The build tool rpy-dictc rebuilds the lexicon from them.
 
-2. Simplified-to-Traditional converter: s2t.rpyconv, compiled from OpenCC
-   - BYVoid/OpenCC (data/dictionary/STPhrases.txt and STCharacters.txt), commit f850085cf06f08a0a952336b60eccd9d182ab082
+2. Script converters: s2t.rpyconv (Simplified to Traditional) and t2s.rpyconv (Traditional to Simplified), compiled from
+   - BYVoid/OpenCC (data/dictionary/STPhrases.txt and STCharacters.txt for s2t; data/dictionary/TSPhrases.txt
+     and TSCharacters.txt for t2s), commit f850085cf06f08a0a952336b60eccd9d182ab082
    Licence: Apache License 2.0. Text: licenses/opencc/LICENSE-APACHE-2.0.
    Upstream has no NOTICE file at this commit; this attribution is the NOTICE for it.
 

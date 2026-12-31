@@ -1160,10 +1160,14 @@ Coder checkpoint (fix 0006, round 2): the commit that adds this line, 2026-12-28
 - **Only Windows CI can prove:** all `rpy-broker` unit tests; `tip_tsf_host` with the `t2s` converter; `tip_unload`/`DllCanUnloadNow`; `install_acl`; `major_upgrade`; `broker_c47_read`; the MSI build with the new component (C-84); C-98 MSI ≤ 20 MiB; C-99 `.sha256` on the built MSI; C-24 p99 and C-98 load time on the reference runner; the first run of the `c101-linux` job.
 
 **Release (Publisher, after both batches)**
-- [ ] Version 0.1.2; `CHANGELOG.md` (remove the two "Planned for 0.1.2" limitations), `README.md` build commands, `walkthrough.md`, licence attribution for the new OpenCC files
+- [x] Version 0.1.2; `CHANGELOG.md` (remove the two "Planned for 0.1.2" limitations), `README.md` build commands, `walkthrough.md`, licence attribution for the new OpenCC files (Publisher preparation, 2026-12-31; CHANGELOG entry still dated "Unreleased")
 - [ ] Upgrade and downgrade check with words learned under 0.1.1 (B.4)
 - [ ] `sha256sum -c` accepts the released `.sha256` file (C-99)
 - [ ] Smoke or manual check: J-05, J-10, and 看着 / 著作 in Simplified
+- **Release 0.1.2, Publisher preparation (2026-12-31):** version, CHANGELOG, README, walkthrough, NOTICE and `release_checklist.md` (rewritten for v0.1.2) are done as files. Nothing is committed, merged, tagged or deployed. CVE scan: `osv-scanner` runs in CI (`dependencies` job passed on `83bfb0a`); no tool was installed here. The three open items above need the user's PC (`release_checklist.md`) and the CI-built MSI.
+- **User decisions (2026-12-31):**
+  - **A-1 accepted as a known limitation** ("維持現狀,列為已知限制"): with abbreviation on and a user dictionary of about 200,000 unusual entries, a key press can take up to about 0.9 s. No work bound is added; it is listed in the CHANGELOG.
+  - **No clean VM** ("先不建立虛擬機"): the user chose not to set up a Windows 11 VM. The smoke suite is not run on a clean VM, and the manual checklist stands in for it. Listed in the CHANGELOG.
 
 ## 0.1.2 Batch 2: Fix 0007, context sinks and focus (Fix path)
 <!-- Violated clauses: C-58, C-72, INV-16, C-61, C-62. Must stay true: C-59, C-60, C-63, C-68, C-93, E-26, INV-15, fix 0006. -->

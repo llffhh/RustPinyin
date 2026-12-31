@@ -2,7 +2,7 @@
 
 An open-source full-pinyin input method for Windows 11, written in Rust, using the Text Services Framework (TSF).
 
-> **Status: pre-release (v0.1.1).** The MSI is unsigned and the automated smoke suite has not yet run on a clean VM. See [CHANGELOG.md](CHANGELOG.md).
+> **Status: pre-release (v0.1.2).** The MSI is unsigned and the automated smoke suite has not been run on a clean VM. See [CHANGELOG.md](CHANGELOG.md).
 
 <!-- TODO: add a screenshot of the candidate window. -->
 
@@ -12,7 +12,9 @@ An open-source full-pinyin input method for Windows 11, written in Rust, using t
 - Pinyin segmentation with `'`, optional initials-only abbreviation (`bj` gives 北京; off by default), optional fuzzy pairs, sentence candidates, ranking and paging.
 - A horizontal, minimal candidate window (light and dark themes, per-monitor DPI, UI Automation).
 - A learned user dictionary (import, export, clear, backups, recovery).
-- Shift switches Chinese/English; Ctrl+Shift+F switches Simplified/Traditional.
+- Shift switches Chinese/English; Ctrl+Shift+F switches Simplified/Traditional. Both scripts are real output: Simplified mode gives Simplified characters, and Traditional text is not rewritten.
+- Words with more than one reading (學習, 國家) are in the lexicon.
+- Light on memory: one copy of the dictionary data per app, 13 MiB once loaded (Linux measurement).
 - Punctuation follows the mode.
 - No settings app: options are in `config.toml`, and the `rpy-ctl` console tool manages the user dictionary.
 - A per-user broker process, and a per-machine MSI installer.
@@ -41,8 +43,9 @@ cargo build --release --workspace
 
 # Build the dictionary data (same as .github/workflows/sdlc-ci.yml)
 mkdir target/rpy-data
-cargo run --release -p rpy-dictc -- rime --dict data/sources/rime-luna-pinyin/luna_pinyin.dict.yaml --essay data/sources/rime-essay/essay.txt --out target/rpy-data/system.rpylex --source "rime-luna-pinyin@84685a7 + rime-essay@d95eeae"
+cargo run --release -p rpy-dictc -- rime --dict data/sources/rime-luna-pinyin/luna_pinyin.dict.yaml --essay data/sources/rime-essay/essay.txt --out target/rpy-data/system.rpylex --source "rime-luna-pinyin@84685a7 + rime-essay@d95eeae" --t2s-phrases data/sources/opencc/TSPhrases.txt --t2s-chars data/sources/opencc/TSCharacters.txt
 cargo run --release -p rpy-dictc -- opencc --phrases data/sources/opencc/STPhrases.txt --chars data/sources/opencc/STCharacters.txt --out target/rpy-data/s2t.rpyconv --source "OpenCC@f850085"
+cargo run --release -p rpy-dictc -- opencc --direction t2s --phrases data/sources/opencc/TSPhrases.txt --chars data/sources/opencc/TSCharacters.txt --out target/rpy-data/t2s.rpyconv --source "OpenCC@f850085"
 ```
 
 To build the MSI, run `installer/build-msi.ps1` from the repository root. It needs the .NET SDK and installs WiX 7 as a pinned dotnet tool (`dotnet tool restore`); WiX 7 requires accepting the OSMF EULA (the script runs `wix eula accept wix7`, so read it first).
@@ -68,4 +71,4 @@ Issues and pull requests are welcome. CI must pass: formatting, clippy, tests, S
 
 ## Licence
 
-The code is licensed MIT OR Apache-2.0 ([LICENSE-MIT](LICENSE-MIT), [LICENSE-APACHE](LICENSE-APACHE)). The dictionary data from Rime luna-pinyin and essay is LGPL-3.0, shipped as separate replaceable files. The OpenCC data is Apache-2.0. See [NOTICE](NOTICE) and [licenses/](licenses/).
+The code is licensed MIT OR Apache-2.0 ([LICENSE-MIT](LICENSE-MIT), [LICENSE-APACHE](LICENSE-APACHE)). The dictionary data from Rime luna-pinyin and essay is LGPL-3.0, shipped as separate replaceable files. The OpenCC data (Simplified-to-Traditional and Traditional-to-Simplified) is Apache-2.0. See [NOTICE](NOTICE) and [licenses/](licenses/).

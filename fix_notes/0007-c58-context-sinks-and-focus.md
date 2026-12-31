@@ -85,3 +85,7 @@ If TSF does not deliver these events in the test host, the tests report INCONCLU
 
 - **D-1:** approve this fix note (Fix path).
 - **D-2:** include the related `OnPopContext` defect (B3). **Recommended: yes.** It is the same cause in the same file, and without it the missing-sink symptom can still occur.
+
+## 9. Addendum (orchestrator, 2026-12-31, after Windows CI on `83bfb0a`)
+
+Six TSF host tests failed: when a context is pushed before its document first gets focus, no sink ended up on the focused context. Version 0.1.1 was covered by the advise in `OnPushContext`, which R3 removes. The correction keeps R1 to R6 as approved. To satisfy R2, the key entry points (`OnTestKeyDown`, `OnKeyDown`) in the same file also check that the sinks are on the key's context. This adds `test_key` and `key_down` to the functions listed in section 5. No contract, dependency or trust-boundary change.
