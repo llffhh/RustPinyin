@@ -12,6 +12,7 @@
 <!-- Read-only for the Coder. The Auditor checks the directory is unchanged since the latest SHA below. -->
 <!-- On re-baselining, add the new SHA as a new line; never delete earlier lines (audit trail). -->
 - **Directory:** `tests/acceptance/`
+- **Baseline:** `1878ca14976de422c8c6a68a2dd30e032a6e9b64` (2026-12-31, design.md revision 6, batch 1; red as expected before coding)
 - **Phase 1.5 notes (Reviewer, design.md revision 6, 2026-12-31):**
   - New test binaries: `dict_rev6.rs` (C-27 revision 6, INV-23 portable), `tip_data_share.rs` (C-102 through `rpy_tip::data::load_system`, portable, one data directory per test), `memory_c101.rs` and `memory_c102.rs` (release-only, real data, one test each with the counting allocator in `src/counting.rs`). Changed: `dictc_rev5.rs` and its Rime fixtures (C-96 revision 6), `real_data.rs` (INV-21 closed list of five, INV-23 on `system.rpylex`). `rpy-tip` is now a dev-dependency of `rpy-acceptance` on every target.
   - Stub: `rpy_tip::data::SystemData.simplifier` (always `None` today).
