@@ -1091,6 +1091,7 @@ Coder checkpoint (fix 0006, round 2): the commit that adds this line, 2026-12-28
 <!-- Read-only for the Coder. Trigger: initial | rejected by <phase> | re-baseline | Phase 1 revision. The fourth "rejected by" needs the user's decision. -->
 - **Checkpoint SHA:** `7488e4456bdfe6a3d4bc53f2c1de8b650b025a7d` — 2026-12-31 — batch 1, invocation 1 — initial. Run on branch `claude/project-thread-2ldnaq` in an isolated cloud container, which stands in for the dedicated worktree
 - **Checkpoint SHA:** `f9434aa8f0e56b534598c2541a2713198f586d63` — 2026-12-31 — batch 1, invocation 2 — re-baseline (033884f) + incomplete handoff from invocation 1: the C-97 霉 row (not a rejection)
+- **CI red run, batch 2 (2026-12-31, eb549d4, run 52971957171):** the six fix 0007 defect tests fail for the expected reasons, none INCONCLUSIVE; the guard and the 18 earlier TSF host tests pass
 
 ## 0.1.2 Batch 1: Simplified output and multi-reading words (design.md revision 5)
 
@@ -1165,7 +1166,7 @@ Coder checkpoint (fix 0006, round 2): the commit that adds this line, 2026-12-28
 
 ## 0.1.2 Batch 2: Fix 0007, context sinks and focus (Fix path)
 <!-- Violated clauses: C-58, C-72, INV-16, C-61, C-62. Must stay true: C-59, C-60, C-63, C-68, C-93, E-26, INV-15, fix 0006. -->
-- [ ] **Reproducing tests (Reviewer):** fix note §6, red on Windows CI, committed as a new baseline
+- [x] **Reproducing tests (Reviewer):** fix note §6, red on Windows CI, committed as a new baseline
 - [ ] **Activation (`rpy-tip`, `service.rs`)**: the focused context's edit and layout sinks are advised from activation on (R1, R2)
 - [ ] **Context push and pop (`rpy-tip`, `service.rs`)**: no effect for a document without focus; a context change for the focused one; unknown focus fails closed (R3 to R5; pop subject to D-2)
 - [ ] The new tests, the full acceptance suite (excluding `smoke/`) and every unit test pass (regression check)
