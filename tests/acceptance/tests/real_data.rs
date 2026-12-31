@@ -1,6 +1,6 @@
 //! Acceptance tests on the shipped data (design.md revision 5, release 0.1.2, B.7 "Release-only tests").
-//! Covers the shipped-data parts of C-19, C-27, C-94, C-95, C-96, C-97, C-98, INV-21, INV-22, and J-10 at the engine
-//! level (the smoke test J-10 checks the installed product).
+//! Covers the shipped-data parts of C-19, C-27, C-94, C-95, C-96, C-97, C-98, INV-21, INV-22, INV-23 (revision 6),
+//! and J-10 at the engine level (the smoke test J-10 checks the installed product).
 //!
 //! Uses `RPY_SYSTEM_LEXICON`, `RPY_S2T_CONVERTER` and `RPY_T2S_CONVERTER` (built from the vendored sources by
 //! `rpy-dictc` as in `sdlc-ci.yml`) and the pinned sources in `data/sources/`. A missing variable fails the test.
@@ -504,15 +504,30 @@ fn c98_shipped_file_sizes_and_load_time() {
     ignore = "release-only, real data (design.md B.7): cargo test -p rpy-acceptance --release"
 )]
 fn inv21_shipped_simplified_output_holds_no_traditional_only_char() {
+    // INV-21 (revision 6): the closed list of exceptions, each with the exact text it is displayed as.
+    const EXCEPTIONS: [(&str, &str); 5] = [
+        ("八濛山", "八濛山"),
+        ("薴", "苧"),
+        ("薴悴", "苧悴"),
+        ("薴烯", "苧烯"),
+        ("薺薴", "荠苧"),
+    ];
     let rows = real::ts_char_rows();
     let t2s = &shipped().t2s;
     let mut bad = Vec::new();
+    let mut wrong_exception = Vec::new();
     let mut n = 0usize;
     for entries in by_text().values() {
         for e in entries {
             n += 1;
             // Displayed in Simplified: C-94 steps 1 and 2.
             let shown = t2s.to_simplified(&real::zhe_by_reading(&e.text, &e.syllables));
+            if let Some((_, want)) = EXCEPTIONS.iter().find(|(t, _)| *t == e.text) {
+                if shown != *want {
+                    wrong_exception.push(format!("{} → {shown} (want {want})", e.text));
+                }
+                continue;
+            }
             if let Some(c) = shown.chars().find(|c| rows.get(c).is_some_and(|v| !v.contains(c)))
                 && bad.len() < 40
             {
@@ -522,8 +537,13 @@ fn inv21_shipped_simplified_output_holds_no_traditional_only_char() {
     }
     assert!(n == shipped().lex.len());
     assert!(
+        wrong_exception.is_empty(),
+        "INV-21: the five listed exceptions are displayed exactly as listed: {wrong_exception:?}"
+    );
+    assert!(
         bad.is_empty(),
-        "INV-21: entries displayed in Simplified with a char that has a t2s row and is not one of its values: {bad:?}"
+        "INV-21: entries outside the closed list of five displayed in Simplified with a char that has a t2s row \
+         and is not one of its values: {bad:?}"
     );
 }
 
@@ -585,4 +605,139 @@ fn j10_engine_xuexi_first_in_both_scripts() {
     );
     let o = press(&mut e, rpy_engine::Key::Space);
     assert_eq!(o.commit.as_deref(), Some("學習"), "J-10");
+}
+
+// ----------------------------------------------------------------------------- INV-23 (shipped data)
+
+fn initial_named(t: &str) -> Option<rpy_engine::Initial> {
+    use rpy_engine::Initial::*;
+    Some(match t {
+        "b" => B,
+        "p" => P,
+        "m" => M,
+        "f" => F,
+        "d" => D,
+        "t" => T,
+        "n" => N,
+        "l" => L,
+        "g" => G,
+        "k" => K,
+        "h" => H,
+        "j" => J,
+        "q" => Q,
+        "x" => X,
+        "zh" => Zh,
+        "ch" => Ch,
+        "sh" => Sh,
+        "r" => R,
+        "z" => Z,
+        "c" => C,
+        "s" => S,
+        "y" => Y,
+        "w" => W,
+        "0" => Zero,
+        _ => return None,
+    })
+}
+
+/// `"zh guo r|ren"`: an initial name gives `Initial`, a syllable gives `AnyOf([it])`, `a|b` gives `AnyOf([a, b])`.
+fn pattern_of(spec: &str) -> Vec<SyllablePattern> {
+    spec.split(' ')
+        .map(|t| match initial_named(t) {
+            Some(i) => SyllablePattern::Initial(i),
+            None => SyllablePattern::AnyOf(t.split('|').map(syl).collect()),
+        })
+        .collect()
+}
+
+fn pattern_matches(p: &[SyllablePattern], s: &[rpy_engine::Syllable]) -> bool {
+    s.iter().zip(p).all(|(s, p)| match p {
+        SyllablePattern::AnyOf(v) => v.contains(s),
+        SyllablePattern::Initial(i) => s.initial() == *i,
+    })
+}
+
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release-only, real data (design.md B.7): cargo test -p rpy-acceptance --release"
+)]
+fn inv23_shipped_lookup_equals_a_plain_scan() {
+    let all: Vec<&LexEntry> = by_text().values().flatten().collect();
+    let lex = &shipped().lex;
+    let specs = [
+        "b j",
+        "zh g",
+        "zh h r m g h g",
+        "zh h r m g h guo",
+        "x x",
+        "s",
+        "sh",
+        "zh",
+        "y",
+        "w",
+        "0",
+        "b j d x",
+        "zi|zhi j",
+        "ni h",
+        "zh guo r",
+        "d d d d",
+        "lv|nv j",
+        "sh sh sh",
+        "y y y y",
+        "j s j",
+        "zh h m z",
+        "b p m d",
+        "x s",
+        "s s",
+        "y g",
+        "q b",
+        "shi",
+        "shi j",
+        "zhong guo",
+        "l l l l l l l",
+    ];
+    let mut bad = Vec::new();
+    for spec in specs {
+        let p = pattern_of(spec);
+        let want: Vec<&LexEntry> = all
+            .iter()
+            .copied()
+            .filter(|e| e.syllables.len() == p.len() && pattern_matches(&p, &e.syllables))
+            .collect();
+        let mut got = Vec::new();
+        lex.lookup(&p, &mut got);
+        let mut again = Vec::new();
+        lex.lookup(&p, &mut again);
+        let key = |e: &LexEntry| (e.text.clone(), e.syllables.clone(), e.weight, e.last_used);
+        if got.iter().map(key).collect::<Vec<_>>() != again.iter().map(key).collect::<Vec<_>>() {
+            bad.push(format!("{spec}: order differs between two calls"));
+        }
+        let mut g: Vec<_> = got.iter().map(key).collect();
+        let mut w: Vec<_> = want.iter().map(|e| key(e)).collect();
+        g.sort();
+        w.sort();
+        if w.len() <= 10_000 {
+            if g != w {
+                bad.push(format!("{spec}: lookup {} entries, plain scan {}", g.len(), w.len()));
+            }
+        } else if g.len() != 10_000 || g.iter().any(|k| w.binary_search(k).is_err()) {
+            bad.push(format!(
+                "{spec}: {} match, lookup returned {} (want 10,000 of them)",
+                w.len(),
+                g.len()
+            ));
+        }
+        let hp = lex.has_prefix(&p);
+        let want_hp = all
+            .iter()
+            .any(|e| e.syllables.len() >= p.len() && pattern_matches(&p, &e.syllables));
+        if hp != want_hp {
+            bad.push(format!("{spec}: has_prefix {hp}, plain scan {want_hp}"));
+        }
+    }
+    assert!(
+        bad.is_empty(),
+        "INV-23: on system.rpylex, lookup and has_prefix equal a plain scan of its entries: {bad:?}"
+    );
 }

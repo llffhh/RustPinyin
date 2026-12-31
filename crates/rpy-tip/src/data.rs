@@ -11,7 +11,7 @@ const MAX_STATE_BYTES: u64 = 4096;
 
 use rpy_core::{Config, load_config, parse_state};
 use rpy_dict::{CompiledConverter, CompiledLexicon};
-use rpy_engine::{LexiconSource, Script, ScriptConverter};
+use rpy_engine::{LexiconSource, Script, ScriptConverter, SimplifiedConverter};
 
 /// The file names under `data\` (C-27, C-66).
 pub const SYSTEM_LEXICON: &str = "system.rpylex";
@@ -82,6 +82,9 @@ fn read_state_bounded(path: &Path) -> Result<String, ErrorKind> {
 pub struct SystemData {
     pub lexicon: Option<Arc<dyn LexiconSource>>,
     pub converter: Option<Arc<dyn ScriptConverter>>,
+    /// The `t2s` converter (design.md revision 5/6, A.6). Compile-only stub added by the Phase 1.5 Reviewer: it is
+    /// never loaded yet (C-66, C-102 are the Coder's work).
+    pub simplifier: Option<Arc<dyn SimplifiedConverter>>,
     pub failures: Vec<&'static str>,
 }
 
@@ -95,6 +98,7 @@ pub fn load_system(data_dir: Option<&Path>) -> SystemData {
     let mut out = SystemData {
         lexicon: None,
         converter: None,
+        simplifier: None,
         failures: Vec::new(),
     };
     let Some(dir) = data_dir else {

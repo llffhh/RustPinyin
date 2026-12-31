@@ -1,6 +1,6 @@
 //! Acceptance tests (design.md revision 5, release 0.1.2): the `rpy-dictc` build tool.
 //! Covers C-28 (`--direction`, `--t2s-phrases`, `--t2s-chars`, the `t2s` metadata, usage errors, E-03, E-30), C-96
-//! (readings of essay-only words) and C-97 (spelling normalisation and the tie rule), with the C-95 consequences for
+//! (readings of essay-only words; revision 6: a weight without `%`, all kept shares 0) and C-97 (spelling normalisation and the tie rule), with the C-95 consequences for
 //! the built `s2t` converter. Portable; runs `rpy-dictc` from `RPY_BIN_DIR` (default `target/release`; build it first
 //! with `cargo build --release --workspace`).
 //!
@@ -407,6 +407,33 @@ fn c96_words_without_a_reading_are_dropped() {
     assert!(
         !m.contains_key("坤"),
         "C-96 step 6: a single-char essay entry that is not a dict word gets no derived reading"
+    );
+}
+
+#[test]
+fn c96_weight_without_percent_is_a_percentage() {
+    let m = build_multi(false);
+    assert_eq!(
+        readings(&m, "繰是"),
+        pairs(&[("sao shi", 1000), ("qiao shi", 500)]),
+        "C-96 step 1 (revision 6): `繰 qiao 30` is 30% and `繰 zao 0` is 0% (not common); sao 60% keeps the full \
+         weight and qiao gets 1000 * 3000 / 6000"
+    );
+}
+
+#[test]
+fn c96_all_kept_shares_zero_leave_the_weight_unchanged() {
+    let m = build_multi(false);
+    assert_eq!(
+        readings(&m, "叒是"),
+        pairs(&[("ruo shi", 800), ("zhuo shi", 800)]),
+        "C-96 steps 1, 4 (revision 6): 叒 ruo 0% and zhuo 0 are tied at the highest share 0, both kept, equally \
+         likely, and the weight is unchanged"
+    );
+    assert_eq!(
+        readings(&m, "都叒"),
+        pairs(&[("dou ruo", 1000), ("dou zhuo", 1000), ("du ruo", 56), ("du zhuo", 56)]),
+        "C-96 step 4 (revision 6): 都 applies its factor (1000 * 536 / 9464 = 56), then 叒 leaves the weight unchanged"
     );
 }
 

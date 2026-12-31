@@ -18,6 +18,7 @@ use rpy_engine::{
     MemoryConverter, MemoryLexicon, ScriptConverter, SimplifiedConverter, SourceKind, Syllable,
 };
 
+pub mod counting;
 pub mod real;
 pub mod sddl;
 #[cfg(windows)]
