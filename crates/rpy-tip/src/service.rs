@@ -39,7 +39,7 @@ use windows::Win32::UI::TextServices::{
     ITfThreadMgrEx, ITfUIElement, ITfUIElementMgr, TF_MOD_CONTROL, TF_MOD_SHIFT, TF_PRESERVEDKEY,
     TF_SD_READONLY, TF_TMAE_SECUREMODE, TfLayoutCode,
 };
-use windows::core::{BOOL, Error, GUID, HSTRING, Interface, Ref, Result, implement};
+use windows::core::{BOOL, Error, GUID, HSTRING, IUnknown, Interface, Ref, Result, implement};
 
 use crate::GUID_PRESERVED_KEY_SCRIPT;
 use crate::accent::accent_colour;
@@ -451,6 +451,8 @@ fn activate(core: &Rc<Core>, ptim: &ITfThreadMgr, tid: u32) -> Result<()> {
                 on_click(&core, c);
             }
         }));
+    // Last step: nothing after it can fail, so the sinks advised here are never left behind by a failed activation.
+    advise_focused_sinks(core, ptim);
     Ok(())
 }
 
@@ -519,6 +521,241 @@ fn advise_context_sinks(core: &Rc<Core>, ctx: &ITfContext) {
         }
     }
     core.state.borrow_mut().context_cookies = cookies;
+}
+
+// ----------------------------------------------------------------------------- focus and documents (fix 0007)
+
+/// The most contexts one document stack may hold before the TIP gives up on it (fix 0007, R5).
+const MAX_CONTEXTS: usize = 64;
+
+/// The answer to a TSF query that returns an object which may be null (fix 0007, R5). `Absent` is S_OK or S_FALSE
+/// with a null pointer: there is none (a document with no focus, a context with no stack). `Failed` is an error,
+/// which means the TIP cannot tell. The two are never confused.
+#[derive(Debug, PartialEq, Eq)]
+enum Answer<T> {
+    Found(T),
+    Absent,
+    Failed,
+}
+
+fn answer<T>(r: Result<T>) -> Answer<T> {
+    match r {
+        Ok(v) => Answer::Found(v),
+        // `windows` turns a null pointer under a success code into an error whose code is S_OK, so `is_ok` is the
+        // only way to tell "none" from a failure.
+        Err(e) if e.code().is_ok() => Answer::Absent,
+        Err(_) => Answer::Failed,
+    }
+}
+
+/// A context with the identity of its object: its IUnknown, which is the same for every interface pointer to it.
+/// Equality is by identity, never by the raw pointer of the interface TSF happened to return (fix 0007).
+#[derive(Clone)]
+struct Named {
+    id: IUnknown,
+    ctx: ITfContext,
+}
+
+impl PartialEq for Named {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+    }
+}
+
+/// The identity of a COM object (fix 0007). `Failed` when the object cannot give its IUnknown.
+fn object_identity<I: Interface>(obj: &I) -> Answer<IUnknown> {
+    match obj.cast::<IUnknown>() {
+        Ok(id) => Answer::Found(id),
+        Err(_) => Answer::Failed,
+    }
+}
+
+/// A context that TSF reported, with its identity (fix 0007).
+fn named(ctx: ITfContext) -> Answer<Named> {
+    match object_identity(&ctx) {
+        Answer::Found(id) => Answer::Found(Named { id, ctx }),
+        _ => Answer::Failed,
+    }
+}
+
+/// The document that has focus, or `Absent` when no document has focus (fix 0007, R5).
+fn focus_document(tm: &ITfThreadMgr) -> Answer<ITfDocumentMgr> {
+    // SAFETY: a plain query on the thread manager; no session state is borrowed.
+    answer(unsafe { tm.GetFocus() })
+}
+
+/// The identity of a document that TSF reported (fix 0007).
+fn document_identity(dm: &Answer<ITfDocumentMgr>) -> Answer<IUnknown> {
+    match dm {
+        Answer::Found(dm) => object_identity(dm),
+        Answer::Absent => Answer::Absent,
+        Answer::Failed => Answer::Failed,
+    }
+}
+
+/// The context on top of a document's stack (`ITfDocumentMgr::GetTop`), with its identity (fix 0007).
+fn top_of(dm: &ITfDocumentMgr) -> Answer<Named> {
+    // SAFETY: a plain query on the document manager; no session state is borrowed.
+    match answer(unsafe { dm.GetTop() }) {
+        Answer::Found(ctx) => named(ctx),
+        Answer::Absent => Answer::Absent,
+        Answer::Failed => Answer::Failed,
+    }
+}
+
+/// Every context on a document's stack, with identities (`EnumContexts`, fix 0007). `Failed` when TSF cannot
+/// enumerate it, or when it holds more than `MAX_CONTEXTS`.
+fn stack_of(dm: &ITfDocumentMgr) -> Answer<Vec<Named>> {
+    // SAFETY: a plain query on the document manager; the enumerator is released when it goes out of scope.
+    let Ok(en) = (unsafe { dm.EnumContexts() }) else {
+        return Answer::Failed;
+    };
+    let mut all = Vec::new();
+    loop {
+        if all.len() > MAX_CONTEXTS {
+            return Answer::Failed;
+        }
+        let mut slot: [Option<ITfContext>; 1] = [None];
+        let mut fetched = 0u32;
+        // SAFETY: one slot, which the enumerator fills; `fetched` is the count it wrote.
+        if unsafe { en.Next(&mut slot, &mut fetched) }.is_err() {
+            return Answer::Failed;
+        }
+        if fetched == 0 {
+            return Answer::Found(all);
+        }
+        match slot[0].take().map(named) {
+            Some(Answer::Found(n)) => all.push(n),
+            _ => return Answer::Failed,
+        }
+    }
+}
+
+/// What a push or pop does to the TIP (fix 0007, R3 to R5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Change {
+    /// The context belongs to a document without focus, or no document has focus: nothing changes (R3).
+    Elsewhere,
+    /// The context belongs to the focused document: the context changed (R4).
+    Focused,
+    /// The TIP cannot tell which document has focus, or which document the context belongs to (R5).
+    Unknown,
+}
+
+/// Decides what a push or pop does, from the identity of the focused document and of the context's document (fix
+/// 0007, R3 to R5). Pure: it makes no COM call.
+fn change_of<T: PartialEq>(focus: &Answer<T>, owner: &Answer<T>) -> Change {
+    match (focus, owner) {
+        (Answer::Failed, _) | (_, Answer::Failed) | (_, Answer::Absent) => Change::Unknown,
+        (Answer::Absent, Answer::Found(_)) => Change::Elsewhere,
+        (Answer::Found(f), Answer::Found(o)) => {
+            if f == o {
+                Change::Focused
+            } else {
+                Change::Elsewhere
+            }
+        }
+    }
+}
+
+/// The context on top after a push or pop on the focused document (fix 0007, R4). Pure.
+///
+/// `top` is what `GetTop` answered. After a pop, TSF may still report the popped context on top, so it is skipped by
+/// identity. The stack then has to leave exactly one other context, which is the top. Two or more are ambiguous and
+/// give `Failed` (R5). `stack` is asked only in that case.
+fn pick_top<T: PartialEq + Clone>(
+    top: Answer<T>,
+    popped: Option<&T>,
+    stack: impl FnOnce() -> Answer<Vec<T>>,
+) -> Answer<T> {
+    let still_reported = matches!((&top, popped), (Answer::Found(t), Some(p)) if t == p);
+    if !still_reported {
+        return top;
+    }
+    match stack() {
+        Answer::Found(all) => {
+            let mut rest: Vec<T> = all.into_iter().filter(|c| Some(c) != popped).collect();
+            match rest.len() {
+                0 => Answer::Absent,
+                1 => Answer::Found(rest.remove(0)),
+                _ => Answer::Failed,
+            }
+        }
+        Answer::Absent => Answer::Absent,
+        Answer::Failed => Answer::Failed,
+    }
+}
+
+/// Activation (fix 0007, R1): when a document already has focus, the sinks of its top context are advised now. With no
+/// focus, or when TSF cannot tell, nothing is advised, and the first focus change advises them as before. A failed
+/// advise does not fail activation (`advise_context_sinks` ignores its errors).
+fn advise_focused_sinks(core: &Rc<Core>, tm: &ITfThreadMgr) {
+    if let Answer::Found(dm) = focus_document(tm) {
+        // SAFETY: a plain query on the document manager; no session state is borrowed.
+        if let Answer::Found(top) = answer(unsafe { dm.GetTop() }) {
+            advise_context_sinks(core, &top);
+        }
+    }
+}
+
+/// R5: the TIP cannot tell which document has focus, or which document the context belongs to. It ends the composition
+/// without learning (C-62), removes its sinks, because it cannot place them on the focused context (R2), and marks the
+/// policy stale, so the next key reads it again before any key is eaten.
+fn fail_closed(core: &Rc<Core>) {
+    focus_lost(core);
+    unadvise_context_sinks(core);
+}
+
+/// R4: a context changed on the focused document. The composition ends as C-62 says. The sinks and the policy then
+/// follow the context now on top. With none left, the TIP behaves as on losing focus (`OnSetFocus` with no document).
+fn follow_top(core: &Rc<Core>, dm: &ITfDocumentMgr, popped: Option<&Named>) {
+    focus_lost(core);
+    match pick_top(top_of(dm), popped, || stack_of(dm)) {
+        Answer::Found(top) => {
+            advise_context_sinks(core, &top.ctx);
+            refresh_policy(core, Some(&top.ctx));
+        }
+        Answer::Absent => {
+            unadvise_context_sinks(core);
+            refresh_policy(core, None);
+        }
+        Answer::Failed => fail_closed(core),
+    }
+}
+
+/// A push (`popped` false) or a pop (`popped` true) on a document's stack, for the context `ctx` (fix 0007, R3 to R5).
+/// A push or pop on a document without focus changes nothing. On the focused document the context has changed (R4).
+/// When the TIP cannot tell, it fails closed (R5).
+fn context_changed(core: &Rc<Core>, ctx: Option<&ITfContext>, popped: bool) {
+    // The thread manager is cloned out, so no state borrow is held across the COM calls below.
+    let tm = core.state.borrow().thread_mgr.clone();
+    let focus = match tm.as_ref() {
+        Some(tm) => focus_document(tm),
+        None => Answer::Failed,
+    };
+    let owner = match ctx {
+        // SAFETY: a plain query on the context TSF passed in.
+        Some(c) => answer(unsafe { c.GetDocumentMgr() }),
+        None => Answer::Failed,
+    };
+    // The popped context, by identity. A push has none. A pop whose context cannot be named is unknown (R5).
+    let popped_ctx: Answer<Option<Named>> = match (popped, ctx) {
+        (false, _) => Answer::Found(None),
+        (true, Some(c)) => match named(c.clone()) {
+            Answer::Found(n) => Answer::Found(Some(n)),
+            _ => Answer::Failed,
+        },
+        (true, None) => Answer::Failed,
+    };
+    match (
+        change_of(&document_identity(&focus), &document_identity(&owner)),
+        &focus,
+        &popped_ctx,
+    ) {
+        (Change::Elsewhere, _, _) => {}
+        (Change::Focused, Answer::Found(dm), Answer::Found(p)) => follow_top(core, dm, p.as_ref()),
+        _ => fail_closed(core),
+    }
 }
 
 fn deactivate(core: &Rc<Core>) -> Result<()> {
@@ -1638,25 +1875,21 @@ impl ITfThreadMgrEventSink_Impl for ThreadSink_Impl {
         }
         let ctx = pic.ok().ok().cloned();
         guard(&core, || {
-            focus_lost(&core);
-            if let Some(c) = ctx.as_ref() {
-                advise_context_sinks(&core, c);
-            }
-            refresh_policy(&core, ctx.as_ref());
+            context_changed(&core, ctx.as_ref(), false);
             Ok(())
         })
     }
 
-    fn OnPopContext(&self, _pic: Ref<ITfContext>) -> Result<()> {
+    fn OnPopContext(&self, pic: Ref<ITfContext>) -> Result<()> {
         let Some(core) = self.core.upgrade() else {
             return Ok(());
         };
         if core.poisoned.get() {
             return Ok(());
         }
+        let ctx = pic.ok().ok().cloned();
         guard(&core, || {
-            focus_lost(&core);
-            unadvise_context_sinks(&core);
+            context_changed(&core, ctx.as_ref(), true);
             Ok(())
         })
     }
@@ -2109,5 +2342,98 @@ mod tests {
         mark_stale(&core);
         assert!(!core.foreign_edit.get());
         assert!(core.state.borrow().policy_stale);
+    }
+
+    #[test]
+    fn fix0007_a_null_with_a_success_code_is_absent_and_an_error_is_failed() {
+        // R5: "no focus" (S_OK or S_FALSE with null) is not an error.
+        assert_eq!(answer::<u32>(Err(Error::empty())), Answer::Absent);
+        assert_eq!(
+            answer::<u32>(Err(Error::from(windows::Win32::Foundation::S_FALSE))),
+            Answer::Absent
+        );
+        assert_eq!(answer::<u32>(Err(Error::from(E_FAIL))), Answer::Failed);
+        assert_eq!(answer(Ok(3u32)), Answer::Found(3));
+    }
+
+    #[test]
+    fn fix0007_r3_a_push_or_pop_on_a_document_without_focus_changes_nothing() {
+        let found = |v: u32| -> Answer<u32> { Answer::Found(v) };
+        // R3: the context's document is not the focused one, or no document has focus.
+        assert_eq!(change_of(&found(1), &found(2)), Change::Elsewhere);
+        assert_eq!(change_of(&Answer::Absent, &found(2)), Change::Elsewhere);
+    }
+
+    #[test]
+    fn fix0007_r4_a_push_or_pop_on_the_focused_document_is_a_context_change() {
+        let found = |v: u32| -> Answer<u32> { Answer::Found(v) };
+        assert_eq!(change_of(&found(1), &found(1)), Change::Focused);
+    }
+
+    #[test]
+    fn fix0007_r5_unknown_focus_or_owner_fails_closed() {
+        let found = |v: u32| -> Answer<u32> { Answer::Found(v) };
+        assert_eq!(change_of(&Answer::Failed, &found(2)), Change::Unknown);
+        assert_eq!(change_of(&found(1), &Answer::Failed), Change::Unknown);
+        assert_eq!(change_of(&found(1), &Answer::Absent), Change::Unknown);
+        assert_eq!(
+            change_of::<u32>(&Answer::Absent, &Answer::Absent),
+            Change::Unknown
+        );
+        assert_eq!(
+            change_of::<u32>(&Answer::Absent, &Answer::Failed),
+            Change::Unknown
+        );
+    }
+
+    #[test]
+    fn fix0007_r4_the_top_is_taken_from_get_top_unless_it_is_the_popped_context() {
+        // Not the popped context: GetTop is the top.
+        assert_eq!(
+            pick_top(Answer::Found(2u32), Some(&1), || Answer::Failed),
+            Answer::Found(2)
+        );
+        // A push has no popped context.
+        assert_eq!(
+            pick_top(Answer::Found(5u32), None, || Answer::Failed),
+            Answer::Found(5)
+        );
+        assert_eq!(
+            pick_top(Answer::Absent, Some(&1u32), || Answer::Failed),
+            Answer::Absent
+        );
+        assert_eq!(
+            pick_top(Answer::Failed, Some(&1u32), || Answer::Failed),
+            Answer::Failed
+        );
+    }
+
+    #[test]
+    fn fix0007_r4_a_popped_context_still_on_top_is_skipped_by_identity() {
+        // The popped context (1) is still reported on top; the one left in the stack is the new top.
+        assert_eq!(
+            pick_top(Answer::Found(1u32), Some(&1), || Answer::Found(vec![1, 2])),
+            Answer::Found(2)
+        );
+        // Nothing left: the TIP behaves as on losing focus.
+        assert_eq!(
+            pick_top(Answer::Found(1u32), Some(&1), || Answer::Found(vec![1])),
+            Answer::Absent
+        );
+        // Two left: the order is not known, so the answer is not trusted (R5).
+        assert_eq!(
+            pick_top(Answer::Found(1u32), Some(&1), || Answer::Found(vec![
+                1, 2, 3
+            ])),
+            Answer::Failed
+        );
+        assert_eq!(
+            pick_top(Answer::Found(1u32), Some(&1), || Answer::Failed),
+            Answer::Failed
+        );
+        assert_eq!(
+            pick_top(Answer::Found(1u32), Some(&1), || Answer::Absent),
+            Answer::Absent
+        );
     }
 }

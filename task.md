@@ -1092,6 +1092,7 @@ Coder checkpoint (fix 0006, round 2): the commit that adds this line, 2026-12-28
 - **Checkpoint SHA:** `7488e4456bdfe6a3d4bc53f2c1de8b650b025a7d` — 2026-12-31 — batch 1, invocation 1 — initial. Run on branch `claude/project-thread-2ldnaq` in an isolated cloud container, which stands in for the dedicated worktree
 - **Checkpoint SHA:** `f9434aa8f0e56b534598c2541a2713198f586d63` — 2026-12-31 — batch 1, invocation 2 — re-baseline (033884f) + incomplete handoff from invocation 1: the C-97 霉 row (not a rejection)
 - **CI red run, batch 2 (2026-12-31, eb549d4, run 52971957171):** the six fix 0007 defect tests fail for the expected reasons, none INCONCLUSIVE; the guard and the 18 earlier TSF host tests pass
+- **Checkpoint SHA:** `0d96588e300eb09018f37d14d1314f889696734d` — 2026-12-31 — batch 2 (fix 0007), invocation 1 — initial
 
 ## 0.1.2 Batch 1: Simplified output and multi-reading words (design.md revision 5)
 
@@ -1167,10 +1168,10 @@ Coder checkpoint (fix 0006, round 2): the commit that adds this line, 2026-12-28
 ## 0.1.2 Batch 2: Fix 0007, context sinks and focus (Fix path)
 <!-- Violated clauses: C-58, C-72, INV-16, C-61, C-62. Must stay true: C-59, C-60, C-63, C-68, C-93, E-26, INV-15, fix 0006. -->
 - [x] **Reproducing tests (Reviewer):** fix note §6, red on Windows CI, committed as a new baseline
-- [ ] **Activation (`rpy-tip`, `service.rs`)**: the focused context's edit and layout sinks are advised from activation on (R1, R2)
-- [ ] **Context push and pop (`rpy-tip`, `service.rs`)**: no effect for a document without focus; a context change for the focused one; unknown focus fails closed (R3 to R5; pop subject to D-2)
+- [x] **Activation (`rpy-tip`, `service.rs`)**: the focused context's edit and layout sinks are advised from activation on (R1, R2)
+- [x] **Context push and pop (`rpy-tip`, `service.rs`)**: no effect for a document without focus; a context change for the focused one; unknown focus fails closed (R3 to R5; pop subject to D-2)
 - [ ] The new tests, the full acceptance suite (excluding `smoke/`) and every unit test pass (regression check)
-- [ ] The diff stays within `crates/rpy-tip/src/service.rs` (scope check)
+- [x] The diff stays within `crates/rpy-tip/src/service.rs` (scope check)
 - [ ] **Manual check (user's PC):** right after Win+Space in Notepad and in a browser, the candidate window follows scrolling
 
 ## 0.1.2 Coder Notes
@@ -1258,3 +1259,54 @@ Under the design's "about 100" note, the count is higher because of the 162 name
 4. CI-only tests not run here: `c98_built_msi_at_most_20_mib` and `c99_checksum_file_beside_the_msi` (need `RPY_SMOKE_MSI`), and the Windows and built-MSI tests listed in iteration 1.
 5. The 0.1.1 comparison for load time, C-24 p99 and entry count is not available in the baseline notes (see above).
 
+
+### Iteration 3 — 2026-12-31 13:36 (0.1.2 batch 2, fix 0007)
+
+**Triggered by:** initial invocation for batch 2 (fix note `fix_notes/0007-c58-context-sinks-and-focus.md`, step 3). No `coder_feedback.md` existed. The checkpoint line `0d96588` in the 0.1.2 section is the orchestrator's and was left as it is.
+
+**Red before coding:** the batch 2 tests are Windows-only, so the red run is the CI run recorded above (`eb549d4`, run 52971957171). It was not repeated here.
+
+**What was built (`crates/rpy-tip/src/service.rs` only):**
+- **R1, activation:** `activate` ends with `advise_focused_sinks`. When `ITfThreadMgr::GetFocus` gives a document, the sinks of its `GetTop` context are advised. With no focus, or when the answer is unknown, nothing is advised, as before. `advise_context_sinks` ignores its errors, so a failed advise does not fail activation. It is the last step of `activate`, so no later step can fail after the advise.
+- **R2:** `advise_context_sinks` and `unadvise_context_sinks` are unchanged. Every call site places the sinks on the top context of the focused document. `deactivate` still unadvises them first. `unadvise_context_sinks` takes the cookies out of the state, so each one is unadvised once.
+- **R3 to R5, push and pop:** `OnPushContext` and `OnPopContext` now both call `context_changed`. It decides with `change_of`, which is pure, from:
+  - the focused document (`GetFocus`), and
+  - the context's document (`ITfContext::GetDocumentMgr`).
+
+  Documents are compared by IUnknown identity (`object_identity`), never by the raw interface pointer.
+  - `Elsewhere`: nothing changes. The composition, engine, window, policy, Shift detector and sinks stay as they are.
+  - `Focused`: `follow_top` ends the composition (`focus_lost`, C-62). It takes the new top with `pick_top`, which is pure, and advises its sinks and refreshes the policy from it. With no context left, it does what `OnSetFocus` with no document does.
+  - `Unknown`: `fail_closed`. It ends the composition without learning, unadvises the sinks, and marks the policy stale.
+- **Null versus error:** `answer()` maps `Ok` to `Found`. An `Err` whose code is a success code (S_OK or S_FALSE with null, which `windows-core::from_abi` turns into `Error::empty()`) maps to `Absent`. Any other `Err` maps to `Failed`.
+- **After a pop:** if `GetTop` still reports the popped context, it is skipped by identity. The stack is then read with `EnumContexts`, and exactly one other context is used. Zero others means `Absent`. More than one is ambiguous, so the answer is `Failed` (R5). `MAX_CONTEXTS` is 64.
+
+**Unit tests (`service.rs`, `#[cfg(test)]`):** `fix0007_a_null_with_a_success_code_is_absent_and_an_error_is_failed`, `fix0007_r3_...`, `fix0007_r4_...` (two tests), `fix0007_r5_...`. They cover `answer`, `change_of` and `pick_top`. Because `service` is `cfg(windows)`, they compile and run only on Windows, so they are not part of the Linux run.
+
+**Verification run here:**
+- `cargo fmt --all -- --check`: clean.
+- `RC_EXE=/bin/true cargo clippy -p rpy-tip --target x86_64-pc-windows-msvc --all-targets -- -D warnings`: clean.
+- The same with `--features test-seam`: clean.
+- `cargo test -p rpy-tip` (Linux): 31 passed.
+- `cargo test -p rpy-acceptance` (Linux, debug): exit 0, no failures. `tip_tsf_host` runs 0 tests on Linux (Windows only).
+- The pure functions (`answer`'s logic is covered by its own test only on Windows; `change_of` and `pick_top`) were also compiled and run from a scratch copy in `/tmp/rpy-pure-check`, outside the repository: 5 tests pass. That copy is not part of the deliverable.
+
+**Assumptions made:**
+1. "Unknown" in R5 covers a popped context whose `GetDocumentMgr` fails. I read R5 literally, so such a pop fails closed. This is the one place where B3's second part depends on what TSF reports for a popped context (see below).
+2. "Unknown" also unadvises the sinks. R2 ("on no other context") cannot hold while the TIP does not know which context has focus, and a missing sink only costs the layout and edit notifications until the next focus change. The key path is still gated by the stale policy.
+3. `refresh_policy` now runs after a pop on the focused document (previously only after a push), because R4 says the policy follows the context on top.
+
+**Deviations from plan:**
+- The brief asked for the decision logic in a small function with Linux unit tests. The fix note limits the change to `service.rs`, and `service` is `cfg(windows)`. So the pure functions and their tests can run only on Windows CI. The scratch copy above is the only Linux check of them, and it is not part of the repository.
+
+**Flagged for Auditor:**
+- The B3 second-part and pop tests depend on `ITfContext::GetDocumentMgr` returning the document for a context that has just been popped. If TSF returns nothing for it, the TIP fails closed (R5), the composition ends, and those tests fail. This is a TSF behaviour I could not confirm.
+- The pop skip-by-identity path (`pick_top` with a still-reported popped context) is not exercised by any CI test unless TSF reports the popped context on top. This needs the CI run to say which case happens.
+- No acceptance file was touched. `git status` shows only `crates/rpy-tip/src/service.rs` and `task.md`.
+- Ticked: Activation, Context push and pop, scope check. Left unticked: the "new tests, full suite and every unit test pass" item (the TSF host tests and the Windows unit tests need CI) and the manual check on the user's PC.
+
+**Not determined about TSF (could not be checked on Linux):**
+- Whether `ITfContext::GetDocumentMgr` still returns the document for a popped context, during `OnPopContext`.
+- Whether `ITfDocumentMgr::GetTop` still reports the popped context during `OnPopContext`. The code handles both answers, but neither has been seen.
+- The order that `ITfDocumentMgr::EnumContexts` uses. The code does not depend on it, because it only uses the result when exactly one other context is left.
+- Whether `ITfThreadMgr::GetFocus` returns S_OK with null, or S_FALSE with null, when no document has focus. Both are handled as "no focus".
+- Whether TSF calls `OnEndEdit` for the TIP's own writes once the sinks are advised at activation. Fix 0006 R1 (`InWriteSession`) is relied on for this, as before.
