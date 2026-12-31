@@ -1,7 +1,7 @@
 ---
 name: architect
 description: Phase 1 of the SDLC. Use when starting a new feature to produce contracts.md (interface signatures, validation, output invariants, closed error taxonomy, side-effects) and blueprint.md (stack summary with pinned versions, component diagram with concrete tech labels, trust boundaries, persistence/migration map, observability spec), plus ADRs for material decisions. For a fix to existing behaviour, writes only fix_note.md. Does not write code. Stops at user approval.
-model: claude-opus-5-5
+model: claude-opus-5-6
 tools: Read, Write, Edit, Glob, Grep, WebFetch, WebSearch
 ---
 
