@@ -1093,6 +1093,7 @@ Coder checkpoint (fix 0006, round 2): the commit that adds this line, 2026-12-28
 - **Checkpoint SHA:** `f9434aa8f0e56b534598c2541a2713198f586d63` — 2026-12-31 — batch 1, invocation 2 — re-baseline (033884f) + incomplete handoff from invocation 1: the C-97 霉 row (not a rejection)
 - **CI red run, batch 2 (2026-12-31, eb549d4, run 52971957171):** the six fix 0007 defect tests fail for the expected reasons, none INCONCLUSIVE; the guard and the 18 earlier TSF host tests pass
 - **Checkpoint SHA:** `0d96588e300eb09018f37d14d1314f889696734d` — 2026-12-31 — batch 2 (fix 0007), invocation 1 — initial
+- **Checkpoint SHA:** `13af51c7114d67b9ec93de258b8c58a1cd2cd51e` — 2026-12-31 — batch 2 (fix 0007), invocation 2 — rejection 1: Windows CI on 83bfb0a, 6 TSF host tests failed (coder_feedback.md)
 
 ## 0.1.2 Batch 1: Simplified output and multi-reading words (design.md revision 5)
 
@@ -1345,3 +1346,59 @@ Under the design's "about 100" note, the count is higher because of the 162 name
 - The order that `ITfDocumentMgr::EnumContexts` uses. The code does not depend on it, because it only uses the result when exactly one other context is left.
 - Whether `ITfThreadMgr::GetFocus` returns S_OK with null, or S_FALSE with null, when no document has focus. Both are handled as "no focus".
 - Whether TSF calls `OnEndEdit` for the TIP's own writes once the sinks are advised at activation. Fix 0006 R1 (`InWriteSession`) is relied on for this, as before.
+
+### Iteration 4 — 2026-12-31 13:52 (0.1.2 batch 2, fix 0007, rejection 1)
+
+**Triggered by:** `coder_feedback.md` from the Auditor/Tester (Windows CI on `83bfb0a`, `lint-test`, seam step: `tip_tsf_host` 19 passed, 6 failed). Re-invocation; feedback items 1 to 5 are addressed in `crates/rpy-tip/src/service.rs` only. `coder_feedback.md` is deleted now that all items are resolved. The checkpoint line `13af51c` is kept. No checkbox was changed; the CI and manual items stay open.
+
+**Cause (from the feedback, not proven on Windows):** after the first focus following activation, no sink is on the focused context. The 0.1.1 advise in `OnPushContext` hid this, and R3 removed it. All six failing tests activate with no focus, push a context on the unfocused document, then take the first focus.
+
+**What changed:**
+- **Item 1 (R2 at key entry):** `follow_key_context(core, ctx)` runs in `test_key` (OnTestKeyDown, after the poisoned check and the R7 clear, before the key decision) and in `key_down` (OnKeyDown, after the poisoned check, before the Shift detector and the decision). It compares the key's context with the context the sinks are on, by IUnknown identity. `test_key` now takes `&Rc<Core>` (private function).
+- **Item 2:** when the sinks move, `mark_stale` marks the policy stale, so it is re-read before any key is eaten. When the sinks are already on the context, nothing changes. When the identity cannot be read, the sinks are advised again and the policy is stale (fail closed).
+- **Item 3:** `Session::sink_ctx: Option<IUnknown>`. `advise_context_sinks` records it only when the layout and edit advises both succeeded and the identity is known (`advised_context`, pure). `unadvise_context_sinks` clears it in the same borrow that takes the cookies. A failed advise does not fail the key.
+- **Item 4:** `OnPushContext`, `OnPopContext`, `context_changed`, `follow_top`, `fail_closed`, `advise_focused_sinks` and `OnSetFocus` are unchanged. No unconditional advise was restored.
+- **Item 5:** no borrow is held across a COM call. `follow_key_context` clones the identity out and drops the borrow before any COM call. `advise_context_sinks` makes its COM calls first, then takes one `borrow_mut` to record the result.
+- **Side effect on R5:** `fail_closed` unadvises the sinks, and the next key now re-advises them on its focused context and marks the policy stale. The Auditor's Low item ("no sinks until the next focus change") is narrowed to "until the next key".
+- **Not covered, per the feedback:** `OnPreservedKey` (`toggle_script`) and Shift taps do not run the follow step.
+
+**Unit tests (`service.rs`, `#[cfg(test)]`, Windows only):** `fix0007_r2_sinks_on_the_key_context_stay_and_any_other_state_moves_them`, `fix0007_r2_a_failed_advise_is_never_recorded_as_success` (both pure helpers), and `fix0007_r2_unadvising_clears_the_recorded_context` (needs a real COM object, so Windows only). `service` is `cfg(windows)`, so none of them run on Linux. To check the two pure tests on Linux, I copied their function text from `service.rs` verbatim into a throwaway crate under `target/`, ran `cargo test --offline` (2 passed), and deleted the crate.
+
+**Hand trace of `tip_tsf_host.rs` (not run; Windows CI only).** Assumed: the first focus leaves no usable sink, so the first key on a context moves them (M). K means the sinks are already on the key's context (keep). A fresh policy means no re-read is needed.
+- `c58_c72_fix0007_b2`: the push on doc 1 is Elsewhere (no change). `require_idle_test_true` moves the sinks to ctx0 (M), then the policy is fresh. `n` and `i` compose (K, own writes fresh). The layout reaches the TIP's ContextSink, so the window moves. Expected PASS.
+- `c59_r7_refused_at_test_granted_at_keydown_is_not_eaten`: `n` (M) composes. The foreign change now reaches ctx0's edit sink, so the policy is stale. TestKeyDown(`i`) with reads refused: re-read refused (KeepStale), PassAndEnd, reset, FALSE, record set. KeyDown(`i`) takes the record and returns FALSE with no start. `h` composes after `n` ("nh", 2 starts). Expected PASS.
+- `e26_c61_refused_reread_at_testkeydown_resets_the_engine` (7b): same as above, the reset at TestKeyDown. The next `h` starts a new composition. Expected PASS.
+- `e26_c61_refused_reread_while_composing_resets_the_engine`: KeyDown(`i`) only. Re-read refused, PassAndEnd, FALSE, reset, window hidden. Then `h` composes ("nh"). Expected PASS.
+- `inv16_c62_password_while_composing_ends_it_at_testkeydown` (6b): password and foreign change. TestKeyDown(`i`) re-reads, sees Password, PassAndEnd, FALSE, reset, window hidden. Then `h` composes. Expected PASS.
+- `inv16_c62_switch_to_password_while_composing_ends_the_composition`: KeyDown(`i`) re-reads the stale policy, sees Password, PassAndEnd, FALSE, reset. Then `h` composes. Expected PASS.
+- `c59_fresh_testkeydown_has_no_composition_effect`: with the sinks on ctx0 (K) and the policy fresh, TestKeyDown(`i`) only answers TRUE. No start, update or end, and no window change. Expected PASS.
+- `c58_c59_tip_activated_in_a_focused_document...`: activation advises and records ctx0 (R1). Composing is K. The switches advise and record the new top. Expected PASS.
+- `c59_c61_late_layout_and_selection_notifications_keep_composing`: `n` (M). The late selection change now reaches the TIP and makes the policy stale. The re-read is allowed (Password is not set), so the policy is fresh and `i` and Space are eaten on both routes. Expected PASS. It passed before only because the notification did not reach the TIP.
+- `c58_c72_fix0007_a1` and `a2`: activation records ctx0 (K). a1 moves the window. a2: password and foreign change, TestKeyDown(`i`) returns FALSE, KeyDown takes the record. Expected PASS.
+- `c61_c62_fix0007_b1`: `n` (M). Push on doc 1 is Elsewhere. `i` (K, fresh) and Space commit 你 with one start. Expected PASS.
+- `c58_c72_fix0007_b3` (push and pop on the focused document): push is Focused and follow_top records the new context. Pop is Focused and advises ctx0 (recorded). Keys are K, the window follows, Space commits. Expected PASS. If `GetDocumentMgr` returns null for the popped context, `fail_closed` unadvises, and the next key's M re-advises ctx0, so the test still passes.
+- `c61_c62_fix0007_b3` (pop on doc 1): Elsewhere, no change. `i` (K) and Space commit with one start. Expected PASS.
+- `c62_fix0007_guard`: `n` (M). Push on the focused document is Focused, follow_top ends the composition and records the new context. The text stays "n" in ctx0. Keys on the pushed context are K and commit 你. Expected PASS.
+- `c59_c61_keydown_without_testkeydown_composes_ni` (case a) and `c59_c61_foreign_change_between_testkeydown_and_keydown` (case b): own writes are fresh, and the foreign change is re-read before the eat. Expected PASS.
+- `inv16_password_scope_before_typing_eats_no_key` and `inv16_sec01_idle_switch...`: idle keys re-read anyway. The only change is that the foreign notification reaches the TIP, and Password still eats nothing. Expected PASS.
+- `c60_ctrl_shift_f...`, `c59_c61_control...`, the two-document and focus-change tests, the `c66`/`c18` tests: no foreign change is involved, and own writes stay fresh. Expected PASS, as before.
+
+**Verification run here:**
+- `cargo fmt --all -- --check`: pass.
+- `RC_EXE=/bin/true cargo clippy -p rpy-tip --target x86_64-pc-windows-msvc --all-targets --locked -- -D warnings`: pass. The `rpy-tip` artifacts for this target were cleaned first, so the lint ran on the new code.
+- The same with `--features test-seam`: pass.
+- `cargo test -p rpy-tip --locked` (Linux): 31 passed, 0 failed.
+- `cargo test -p rpy-acceptance --locked --no-fail-fast` (Linux): 339 passed, 0 failed. `tip_tsf_host` runs 0 tests (Windows only, `#[ignore]`).
+
+**Not run:** the Windows unit tests in `service.rs` (no Windows test binary can be linked here); `tip_tsf_host` (Windows CI seam step only); the `smoke/` suite (Phase 4, never run by the Coder); the Linux `cargo test --workspace` (only `rpy-tip` and `rpy-acceptance` were run; no other crate changed); the manual check on the user's PC.
+
+**Assumptions made:**
+1. The key's `pic` is the focused context, as the feedback says. The code does not check the document.
+2. The moved sinks apply to edit sessions from the moment they are advised. The record is per-activation, so it is cleared by `deactivate`.
+
+**Flagged for Auditor:**
+1. **Composition on another context.** If TSF does not report a focus change, a key can arrive for a context other than the one holding the composition. `deliver` writes to the key's context, as before. The sinks now follow the key, but the composition is not ended. The feedback did not ask for this, so I did not change it. It is a pre-existing gap that the Auditor should weigh.
+2. **Advise retries.** If the edit or layout advise keeps failing, the TIP re-advises on every key, and each key then marks the policy stale. This costs two COM calls and one re-read per key, and only on hosts that refuse the sinks.
+3. **Every key pays one identity query.** `follow_key_context` runs `QueryInterface(IUnknown)` on each OnTestKeyDown and OnKeyDown, including keys the engine does not map.
+4. **Foreign changes now reach the TIP for every context it is on,** so the stale flag is set more often. Idle keys re-read anyway, so this only adds reads while composing, and only after a foreign change.
+5. **`service.rs` only.** `git status` shows `service.rs`, `task.md` and the deletion of `coder_feedback.md`. No acceptance file, `design.md`, dependency or other crate is touched.

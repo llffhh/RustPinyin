@@ -121,6 +121,9 @@ pub struct Session {
     /// OnKeyDown is not eaten and starts nothing. Cleared by any other keystroke, by key up, by focus loss and by
     /// deactivation.
     ended_at_test: Option<(u16, isize)>,
+    /// fix 0007 (feedback item 3): the context the layout and edit sinks are advised on, by IUnknown identity. Recorded
+    /// only when both sinks were advised, and cleared by `unadvise_context_sinks`.
+    sink_ctx: Option<IUnknown>,
     last_good: Option<RectPx>,
     broker_exe: Option<PathBuf>,
     pending_diag: Vec<&'static str>,
@@ -165,6 +168,7 @@ impl Session {
             shift: ShiftTapDetector::new(),
             last_test_key: None,
             ended_at_test: None,
+            sink_ctx: None,
             last_good: None,
             broker_exe: None,
             pending_diag: Vec::new(),
@@ -492,11 +496,22 @@ fn click(core: &Rc<Core>, c: Click) {
 }
 
 fn unadvise_context_sinks(core: &Core) {
-    let cookies = std::mem::take(&mut core.state.borrow_mut().context_cookies);
+    let cookies = {
+        let mut s = core.state.borrow_mut();
+        s.sink_ctx = None;
+        std::mem::take(&mut s.context_cookies)
+    };
     for (source, cookie) in cookies {
         // SAFETY: undoes AdviseSink on the previously focused context.
         let _ = unsafe { source.UnadviseSink(cookie) };
     }
+}
+
+/// The context that the sinks are recorded on after an advise (fix 0007, feedback item 3). Recorded only when both
+/// sinks were advised and the context's identity is known. A failed advise is never recorded as success, so the next
+/// key tries again. Pure.
+fn advised_context<T>(both_advised: bool, id: Option<T>) -> Option<T> {
+    if both_advised { id } else { None }
 }
 
 fn advise_context_sinks(core: &Rc<Core>, ctx: &ITfContext) {
@@ -504,23 +519,33 @@ fn advise_context_sinks(core: &Rc<Core>, ctx: &ITfContext) {
     let Ok(source): Result<ITfSource> = ctx.cast() else {
         return;
     };
+    let id = match object_identity(ctx) {
+        Answer::Found(id) => Some(id),
+        _ => None,
+    };
     let sink: ITfTextLayoutSink = ContextSink {
         core: Rc::downgrade(core),
         _alive: register::Alive::new(),
     }
     .into();
     let mut cookies = Vec::new();
+    let mut layout_advised = false;
     // SAFETY: advises ITfTextLayoutSink on the focused context (C-58, C-72, F-06).
     if let Ok(c) = unsafe { source.AdviseSink(&ITfTextLayoutSink::IID, &sink) } {
         cookies.push((source.clone(), c));
+        layout_advised = true;
     }
+    let mut edit_advised = false;
     if let Ok(edit_sink) = sink.cast::<ITfTextEditSink>() {
         // SAFETY: advises ITfTextEditSink on the focused context (C-58, F-06).
         if let Ok(c) = unsafe { source.AdviseSink(&ITfTextEditSink::IID, &edit_sink) } {
             cookies.push((source, c));
+            edit_advised = true;
         }
     }
-    core.state.borrow_mut().context_cookies = cookies;
+    let mut s = core.state.borrow_mut();
+    s.context_cookies = cookies;
+    s.sink_ctx = advised_context(layout_advised && edit_advised, id);
 }
 
 // ----------------------------------------------------------------------------- focus and documents (fix 0007)
@@ -696,6 +721,32 @@ fn advise_focused_sinks(core: &Rc<Core>, tm: &ITfThreadMgr) {
             advise_context_sinks(core, &top);
         }
     }
+}
+
+/// Whether the sinks must move to the key's context (fix 0007, feedback item 1). `on` is the context they are recorded
+/// on and `focused` the key's context, both by identity. Only the same known context keeps them where they are. Pure.
+fn sinks_need_move<T: PartialEq>(on: Option<&T>, focused: Option<&T>) -> bool {
+    !matches!((on, focused), (Some(a), Some(b)) if a == b)
+}
+
+/// R2 at key entry (fix 0007, feedback items 1 to 3). An OnTestKeyDown or OnKeyDown reaches the TIP for the focused
+/// context, so the sinks must be on that context. When TSF sent no usable focus event for it, they are advised here. A
+/// move may have missed a foreign change, so the policy is then stale and is read again before any key is eaten (C-93,
+/// INV-16). When the sinks are already there, nothing changes: a fresh OnTestKeyDown has no effect (C-59, fix 0006 §10).
+/// When the identity cannot be read, the sinks are advised again and the policy is stale, so the TIP fails closed.
+fn follow_key_context(core: &Rc<Core>, ctx: &ITfContext) {
+    let focused = object_identity(ctx);
+    let focused = match &focused {
+        Answer::Found(id) => Some(id),
+        _ => None,
+    };
+    // The state is borrowed only to clone the identity, and no borrow is held across the COM calls below.
+    let on = core.state.borrow().sink_ctx.clone();
+    if !sinks_need_move(on.as_ref(), focused) {
+        return;
+    }
+    advise_context_sinks(core, ctx);
+    mark_stale(core);
 }
 
 /// R5: the TIP cannot tell which document has focus, or which document the context belongs to. It ends the composition
@@ -1160,12 +1211,16 @@ fn raw_event(vk: u16, down: bool, lparam: isize) -> RawKeyEvent {
 /// Whether the engine would take this key now (INV-02: no side effects, apart from the host policy refresh of
 /// a stale policy). A stale policy is refreshed from the context first (INV-16). If it cannot be refreshed the
 /// key is not eaten, so a password field can never lose its keys to the IME.
-fn test_key(core: &Core, ctx: Option<&ITfContext>, vk: u16, lparam: isize) -> bool {
+fn test_key(core: &Rc<Core>, ctx: Option<&ITfContext>, vk: u16, lparam: isize) -> bool {
     if core.poisoned.get() {
         return false;
     }
     // R7: this OnTestKeyDown is for `vk`/`lparam`. Any other keystroke ends a pending record (fix 0006 §10).
     clear_ended_at_test_unless(core, vk, lparam);
+    // fix 0007 (R2 at key entry): the sinks follow the key's context before any policy decision.
+    if let Some(c) = ctx {
+        follow_key_context(core, c);
+    }
     let Some(key) = keymap::key_event(vk, current_mods(), printable(vk, lparam)) else {
         return false;
     };
@@ -1248,6 +1303,8 @@ fn key_down(core: &Rc<Core>, ctx: &ITfContext, vk: u16, lparam: isize) -> bool {
     if core.poisoned.get() {
         return false;
     }
+    // fix 0007 (R2 at key entry): the sinks follow the key's context before the Shift detector and the decision.
+    follow_key_context(core, ctx);
     let budget = IpcBudget::start();
     // R7 (fix 0006 §10): the keystroke whose OnTestKeyDown ended the composition is answered FALSE here, with no
     // re-read and no composition. The record is read before, and independently of, the Shift dedupe below.
@@ -2435,5 +2492,38 @@ mod tests {
             pick_top(Answer::Found(1u32), Some(&1), || Answer::Absent),
             Answer::Absent
         );
+    }
+
+    #[test]
+    fn fix0007_r2_sinks_on_the_key_context_stay_and_any_other_state_moves_them() {
+        // Feedback item 2: only the same known context keeps the sinks where they are.
+        assert!(!sinks_need_move(Some(&1u32), Some(&1u32)));
+        assert!(sinks_need_move(Some(&1u32), Some(&2u32)));
+        assert!(sinks_need_move(None, Some(&1u32)));
+        assert!(sinks_need_move(Some(&1u32), None));
+        assert!(sinks_need_move::<u32>(None, None));
+    }
+
+    #[test]
+    fn fix0007_r2_a_failed_advise_is_never_recorded_as_success() {
+        // Feedback item 3: both sinks must be advised, and the identity must be known.
+        assert_eq!(advised_context(true, Some(1u32)), Some(1));
+        assert_eq!(advised_context(false, Some(1u32)), None);
+        assert_eq!(advised_context(true, None::<u32>), None);
+    }
+
+    #[test]
+    fn fix0007_r2_unadvising_clears_the_recorded_context() {
+        // Feedback item 3: the record goes with the sinks, so a later key compares against nothing.
+        let core = core();
+        let key: ITfKeyEventSink = KeySink {
+            core: Weak::new(),
+            _alive: register::Alive::new(),
+        }
+        .into();
+        let id: IUnknown = key.cast().expect("every COM object is an IUnknown");
+        core.state.borrow_mut().sink_ctx = Some(id);
+        unadvise_context_sinks(&core);
+        assert!(core.state.borrow().sink_ctx.is_none());
     }
 }
