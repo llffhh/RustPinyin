@@ -1,7 +1,7 @@
 //! Acceptance tests: the release `rpy_tip.dll` driven through a real TSF thread manager in this process. Fix path
 //! "keys not eaten while composing" (fix_notes/0006-c59-keys-dropped-while-composing.md §6, option A). Covers C-59,
 //! C-60, C-61, C-62, INV-16, E-26 and the SEC-01 single-context protection. Windows-only. Written by the Reviewer
-//! (Fix path step 2); locked.
+//! (Fix path step 2); locked. Fix 0007 (context sinks and focus, fix_notes/0007 §6) adds C-58 and C-72 at the end.
 //!
 //! Every test is `#[ignore]`: it needs an interactive Windows desktop with TSF, so CI runs it with `--ignored` in the
 //! seam step of `.github/workflows/sdlc-ci.yml` (fix note §9, D-3 (i)).
@@ -69,18 +69,20 @@ use windows::Win32::System::Variant::{VARIANT, VARIANT_0, VARIANT_0_0, VARIANT_0
 use windows::Win32::UI::TextServices::{
     CLSID_TF_ThreadMgr, GUID_PROP_INPUTSCOPE, IEnumTfDocumentMgrs, IEnumTfFunctionProviders, IS_DEFAULT, IS_PASSWORD,
     ITextStoreACP, ITextStoreACP_Impl, ITextStoreACPSink, ITfClientId, ITfCompartmentMgr, ITfCompositionView,
-    ITfContext, ITfContextOwnerCompositionSink, ITfContextOwnerCompositionSink_Impl, ITfDocumentMgr, ITfEditRecord,
-    ITfEditSession, ITfEditSession_Impl, ITfFunctionProvider, ITfInputScope, ITfInputScope_Impl, ITfKeyEventSink,
-    ITfKeystrokeMgr, ITfKeystrokeMgr_Impl, ITfRange, ITfSource, ITfSource_Impl, ITfTextEditSink, ITfTextEditSink_Impl,
-    ITfTextInputProcessorEx, ITfThreadMgr, ITfThreadMgr_Impl, ITfThreadMgrEx, ITfThreadMgrEx_Impl, InputScope,
-    TEXT_STORE_LOCK_FLAGS, TF_CONTEXT_EDIT_CONTEXT_FLAGS, TF_ES_READ, TF_ES_SYNC, TF_POPF_ALL, TF_PRESERVEDKEY,
-    TF_TMAE_NOACTIVATETIP, TF_TMAE_SECUREMODE, TS_AE_END, TS_ATTRVAL, TS_DEFAULT_SELECTION, TS_E_INVALIDPOS,
-    TS_E_NOLOCK, TS_E_SYNCHRONOUS, TS_IAS_QUERYONLY, TS_LC_CHANGE, TS_LF_READ, TS_LF_READWRITE, TS_LF_SYNC,
-    TS_RT_PLAIN, TS_RUNINFO, TS_S_ASYNC, TS_SELECTION_ACP, TS_SELECTIONSTYLE, TS_SS_NOHIDDENTEXT, TS_STATUS,
-    TS_TEXTCHANGE,
+    ITfContext, ITfContextOwnerCompositionSink, ITfContextOwnerCompositionSink_Impl, ITfContextView, ITfDocumentMgr,
+    ITfEditRecord, ITfEditSession, ITfEditSession_Impl, ITfFunctionProvider, ITfInputScope, ITfInputScope_Impl,
+    ITfKeyEventSink, ITfKeystrokeMgr, ITfKeystrokeMgr_Impl, ITfRange, ITfSource, ITfSource_Impl, ITfTextEditSink,
+    ITfTextEditSink_Impl, ITfTextInputProcessorEx, ITfTextLayoutSink, ITfTextLayoutSink_Impl, ITfThreadMgr,
+    ITfThreadMgr_Impl, ITfThreadMgrEventSink, ITfThreadMgrEventSink_Impl, ITfThreadMgrEx, ITfThreadMgrEx_Impl,
+    InputScope, TEXT_STORE_LOCK_FLAGS, TF_CONTEXT_EDIT_CONTEXT_FLAGS, TF_ES_READ, TF_ES_SYNC, TF_POPF_ALL,
+    TF_PRESERVEDKEY, TF_TMAE_NOACTIVATETIP, TF_TMAE_SECUREMODE, TS_AE_END, TS_ATTRVAL, TS_DEFAULT_SELECTION,
+    TS_E_INVALIDPOS, TS_E_NOLOCK, TS_E_SYNCHRONOUS, TS_IAS_QUERYONLY, TS_LC_CHANGE, TS_LF_READ, TS_LF_READWRITE,
+    TS_LF_SYNC, TS_RT_PLAIN, TS_RUNINFO, TS_S_ASYNC, TS_SELECTION_ACP, TS_SELECTIONSTYLE, TS_SS_NOHIDDENTEXT,
+    TS_STATUS, TS_TEXTCHANGE, TfLayoutCode,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, EnumThreadWindows, GetClassNameW, IsWindowVisible, MSG, PM_REMOVE, PeekMessageW, TranslateMessage,
+    DispatchMessageW, EnumThreadWindows, GetClassNameW, GetWindowRect, IsWindowVisible, MSG, PM_REMOVE, PeekMessageW,
+    TranslateMessage,
 };
 use windows::core::{BOOL, BSTR, GUID, HRESULT, HSTRING, IUnknown, Interface, PCSTR, PCWSTR, PWSTR, Ref, implement};
 
@@ -451,6 +453,8 @@ struct StoreState {
     updates: u32,
     ends: u32,
     active: i32,
+    /// Added to every rectangle `GetTextExt` reports (fix 0007: the application scrolled or moved its text).
+    ext_shift: (i32, i32),
     log: Vec<String>,
 }
 
@@ -1056,14 +1060,15 @@ impl ITextStoreACP_Impl for Store_Impl {
         prc: *mut RECT,
         pfclipped: *mut BOOL,
     ) -> windows::core::Result<()> {
+        let (dx, dy) = self.state()?.ext_shift;
         // SAFETY: out pointers are checked for null.
         unsafe {
             if !prc.is_null() {
                 *prc = RECT {
-                    left: 200 + 10 * acpstart,
-                    top: 200,
-                    right: 210 + 10 * acpstart,
-                    bottom: 220,
+                    left: 200 + 10 * acpstart + dx,
+                    top: 200 + dy,
+                    right: 210 + 10 * acpstart + dx,
+                    bottom: 220 + dy,
                 };
             }
             if !pfclipped.is_null() {
@@ -1690,6 +1695,15 @@ struct Host {
     log_mark: usize,
     watch_mark: usize,
     proxy_mark: usize,
+    /// Fix 0007: the application's client id and thread, for contexts the harness pushes later.
+    app_tid: u32,
+    owner: u32,
+    /// Fix 0007: the harness's own thread-manager event sink and layout sinks (`Host::watch_events`), and the
+    /// contexts pushed with `Host::push_context`.
+    events: Rc<RefCell<EventState>>,
+    event_sink: Option<IUnknown>,
+    event_cookies: Vec<(ITfSource, u32)>,
+    pushed: Vec<Pushed>,
 }
 
 fn inconclusive_msg(clause: &str, why: &str) -> String {
@@ -1880,6 +1894,12 @@ impl Host {
             log_mark: 0,
             watch_mark: 0,
             proxy_mark: 0,
+            app_tid,
+            owner,
+            events: Rc::new(RefCell::new(EventState::default())),
+            event_sink: None,
+            event_cookies: Vec::new(),
+            pushed: Vec::new(),
         })
     }
 
@@ -1951,6 +1971,10 @@ impl Host {
                 let _ = write!(line, "\n      {l}");
             }
             self.proxy_mark = p.log.len();
+        }
+        // Fix 0007: what the harness's own thread-manager and layout sinks saw (empty unless `watch_events` ran).
+        for l in std::mem::take(&mut self.events.borrow_mut().log) {
+            let _ = write!(line, "\n      {l}");
         }
         self.steps.push(line);
     }
@@ -2190,6 +2214,10 @@ impl Host {
 
 impl Drop for Host {
     fn drop(&mut self) {
+        for (src, cookie) in self.event_cookies.drain(..) {
+            // SAFETY: undoes an advise made in `watch_events` or `push_context`.
+            let _ = unsafe { src.UnadviseSink(cookie) };
+        }
         for d in &mut self.docs {
             if let Some((src, cookie)) = d.watch_cookie.take() {
                 // SAFETY: undoes the advise made in `make_doc`.
@@ -3323,6 +3351,635 @@ fn c66_c18_converter_with_the_wrong_id_shows_source_text() {
                      and both scripts show the source text {want}; committed {x:?} (all: {a:?}, {b:?}, {c:?}, {d:?})"
                 ));
             }
+        }
+        h.trace();
+        h.verdict(&failures);
+    });
+}
+
+// ----------------------------------------------------------------------------- fix 0007: context sinks and focus
+//
+// fix_notes/0007-c58-context-sinks-and-focus.md §6 (Fix path step 2, Reviewer). Covers C-58, C-61, C-62, C-72 and
+// INV-16 for two defects in `service.rs`: (A) the focused context's text-edit and layout sinks are not advised when
+// the TIP is activated in a document that already has focus; (B) `OnPushContext` and `OnPopContext` act on the current
+// composition and move the sinks even when the context belongs to a document without focus.
+//
+// The harness adds, for these tests only:
+// - its own `ITfThreadMgrEventSink` on the real thread manager and its own `ITfTextLayoutSink` on every context
+//   (`Host::watch_events`), so it can tell whether TSF delivered a push, a pop or a layout change at all;
+// - `Host::push_context` / `Host::pop_context`: a new context (with its own store) pushed on, or the top context
+//   popped from, a document's stack through the real `ITfDocumentMgr::Push` / `Pop(0)`;
+// - `Host::move_text_and_report_layout`: the store shifts every `GetTextExt` rectangle and reports
+//   `ITextStoreACPSink::OnLayoutChange(TS_LC_CHANGE)`, as a host does when it scrolls;
+// - `window_rect`: the candidate window's screen rectangle.
+//
+// A setup step that fails, or an event TSF did not deliver to the harness's own sinks, fails the test with
+// INCONCLUSIVE (harness, not a product result). It never passes. Fix 0006 R1 (the TIP's own writes do not mark the
+// policy stale) stays guarded by `c58_c59_tip_activated_in_a_focused_document_composes_before_and_after_a_switch`:
+// once R1 of this fix advises the edit sink at activation, its KeyDown-only words before any focus change fail if
+// the TIP's own writes mark the policy stale.
+
+/// What the harness's own thread-manager event sink and layout sinks saw.
+#[derive(Default)]
+struct EventState {
+    pushes: u32,
+    pops: u32,
+    focus_changes: u32,
+    layouts: u32,
+    log: Vec<String>,
+}
+
+#[implement(ITfThreadMgrEventSink, ITfTextLayoutSink)]
+struct EventWatch {
+    owner: u32,
+    st: Rc<RefCell<EventState>>,
+}
+
+// SAFETY: as for `Store`: created on the test's STA thread; every method checks the thread before touching the `Rc`.
+unsafe impl Send for EventWatch {}
+// SAFETY: as above.
+unsafe impl Sync for EventWatch {}
+
+impl EventWatch_Impl {
+    fn note(&self, f: impl FnOnce(&mut EventState) -> String) -> windows::core::Result<()> {
+        if !on_owner_thread(self.owner) {
+            return Err(RPC_E_WRONG_THREAD.into());
+        }
+        if let Ok(mut s) = self.st.try_borrow_mut() {
+            let line = f(&mut s);
+            if s.log.len() < 500 {
+                s.log.push(line);
+            }
+        }
+        Ok(())
+    }
+}
+
+impl ITfThreadMgrEventSink_Impl for EventWatch_Impl {
+    fn OnInitDocumentMgr(&self, _pdim: Ref<ITfDocumentMgr>) -> windows::core::Result<()> {
+        Ok(())
+    }
+
+    fn OnUninitDocumentMgr(&self, _pdim: Ref<ITfDocumentMgr>) -> windows::core::Result<()> {
+        Ok(())
+    }
+
+    fn OnSetFocus(&self, _focus: Ref<ITfDocumentMgr>, _prev: Ref<ITfDocumentMgr>) -> windows::core::Result<()> {
+        self.note(|s| {
+            s.focus_changes += 1;
+            format!("harness thread sink: OnSetFocus #{}", s.focus_changes)
+        })
+    }
+
+    fn OnPushContext(&self, _pic: Ref<ITfContext>) -> windows::core::Result<()> {
+        self.note(|s| {
+            s.pushes += 1;
+            format!("harness thread sink: OnPushContext #{}", s.pushes)
+        })
+    }
+
+    fn OnPopContext(&self, _pic: Ref<ITfContext>) -> windows::core::Result<()> {
+        self.note(|s| {
+            s.pops += 1;
+            format!("harness thread sink: OnPopContext #{}", s.pops)
+        })
+    }
+}
+
+impl ITfTextLayoutSink_Impl for EventWatch_Impl {
+    fn OnLayoutChange(
+        &self,
+        _pic: Ref<ITfContext>,
+        lcode: TfLayoutCode,
+        _pview: Ref<ITfContextView>,
+    ) -> windows::core::Result<()> {
+        self.note(|s| {
+            s.layouts += 1;
+            format!("harness layout sink: OnLayoutChange #{} (code {})", s.layouts, lcode.0)
+        })
+    }
+}
+
+/// A context the harness pushed on a document's stack (`Host::push_context`), with its own store.
+struct Pushed {
+    ctx: ITfContext,
+    st: Rc<RefCell<StoreState>>,
+    _store: ITextStoreACP,
+}
+
+/// The visible candidate window's screen rectangle, if one is shown on this thread.
+fn window_rect() -> Option<RECT> {
+    let mut all: Vec<HWND> = Vec::new();
+    // SAFETY: enumerates this thread's windows into `all`.
+    unsafe {
+        let _ = EnumThreadWindows(
+            GetCurrentThreadId(),
+            Some(collect),
+            LPARAM(&mut all as *mut Vec<HWND> as isize),
+        );
+    }
+    all.into_iter().find_map(|h| {
+        let mut buf = [0u16; 256];
+        // SAFETY: valid buffer; `h` was just enumerated.
+        let n = unsafe { GetClassNameW(h, &mut buf) };
+        // SAFETY: as above.
+        let visible = unsafe { IsWindowVisible(h) }.as_bool();
+        if String::from_utf16_lossy(&buf[..n.max(0) as usize]) != WINDOW_CLASS || !visible {
+            return None;
+        }
+        let mut r = RECT::default();
+        // SAFETY: valid out buffer; `h` is a window of this thread.
+        unsafe { GetWindowRect(h, &mut r) }.ok().map(|()| r)
+    })
+}
+
+fn rect_text(r: &RECT) -> String {
+    format!("({},{})-({},{})", r.left, r.top, r.right, r.bottom)
+}
+
+/// How far the application moves its text in `move_text_and_report_layout` (screen pixels).
+const TEXT_MOVE: (i32, i32) = (160, 120);
+
+impl Host {
+    /// Advises the harness's own thread-manager event sink and a layout sink on every document's context. Any
+    /// failure is INCONCLUSIVE.
+    fn watch_events(&mut self) {
+        let sink: IUnknown = EventWatch {
+            owner: self.owner,
+            st: self.events.clone(),
+        }
+        .into();
+        let thread_sink: ITfThreadMgrEventSink = sink
+            .cast()
+            .unwrap_or_else(|e| self.inconclusive(&format!("EventWatch -> ITfThreadMgrEventSink: {e}")));
+        let src: ITfSource = self
+            .tm
+            .cast()
+            .unwrap_or_else(|e| self.inconclusive(&format!("ITfThreadMgr -> ITfSource: {e}")));
+        // SAFETY: advises the harness's sink on the real thread manager; undone in Drop.
+        match unsafe { src.AdviseSink(&ITfThreadMgrEventSink::IID, &thread_sink) } {
+            Ok(c) => self.event_cookies.push((src, c)),
+            Err(e) => self.inconclusive(&format!(
+                "the harness could not advise its own ITfThreadMgrEventSink: {e}"
+            )),
+        }
+        self.event_sink = Some(sink);
+        let ctxs: Vec<ITfContext> = self.docs.iter().map(|d| d.ctx.clone()).collect();
+        for ctx in ctxs {
+            self.watch_layout(&ctx);
+        }
+        self.record("harness: own ITfThreadMgrEventSink and ITfTextLayoutSink advised (fix 0007)".to_string());
+    }
+
+    fn watch_layout(&mut self, ctx: &ITfContext) {
+        let Some(sink) = self.event_sink.clone() else {
+            return;
+        };
+        let layout: ITfTextLayoutSink = sink
+            .cast()
+            .unwrap_or_else(|e| self.inconclusive(&format!("EventWatch -> ITfTextLayoutSink: {e}")));
+        let src: ITfSource = ctx
+            .cast()
+            .unwrap_or_else(|e| self.inconclusive(&format!("context -> ITfSource: {e}")));
+        // SAFETY: advises the harness's layout sink on a context of this thread; undone in Drop.
+        match unsafe { src.AdviseSink(&ITfTextLayoutSink::IID, &layout) } {
+            Ok(c) => self.event_cookies.push((src, c)),
+            Err(e) => self.inconclusive(&format!(
+                "the harness could not advise its own ITfTextLayoutSink on a context: {e}"
+            )),
+        }
+    }
+
+    /// Pushes a new context, over a store of its own with the given scope, on document `doc`'s stack. Returns its
+    /// index in `pushed`. INCONCLUSIVE when the push fails or TSF reported no OnPushContext to the harness.
+    fn push_context(&mut self, doc: usize, scope: Vec<i32>) -> usize {
+        let st = Rc::new(RefCell::new(StoreState {
+            scope,
+            ..Default::default()
+        }));
+        let store: ITextStoreACP = Store {
+            owner: self.owner,
+            st: st.clone(),
+        }
+        .into();
+        let unk: IUnknown = store
+            .cast()
+            .unwrap_or_else(|e| self.inconclusive(&format!("store -> IUnknown: {e}")));
+        let mut ctx: Option<ITfContext> = None;
+        let mut ec = 0u32;
+        // SAFETY: valid out pointers; the store lives as long as the host.
+        if let Err(e) = unsafe {
+            self.docs[doc]
+                .dim
+                .CreateContext(self.app_tid, 0, &unk, &mut ctx, &mut ec)
+        } {
+            self.inconclusive(&format!("ITfDocumentMgr::CreateContext (document {doc}): {e}"));
+        }
+        let Some(ctx) = ctx else {
+            self.inconclusive("CreateContext returned no context");
+        };
+        self.watch_layout(&ctx);
+        let before = self.events.borrow().pushes;
+        // SAFETY: pushes the new context on a document of this thread manager; popped in Drop (TF_POPF_ALL).
+        let r = unsafe { self.docs[doc].dim.Push(&ctx) }.map_err(|e| hr_text(e.code()));
+        pump();
+        let seen = self.events.borrow().pushes - before;
+        let k = self.pushed.len();
+        self.record(format!(
+            "ITfDocumentMgr::Push(new context #{k} on document {doc}{}): {r:?}; OnPushContext seen by the harness: \
+             {seen}",
+            if doc == self.cur {
+                ", the focused one"
+            } else {
+                ", no focus"
+            }
+        ));
+        if r.is_err() {
+            self.inconclusive("ITfDocumentMgr::Push of a second context failed");
+        }
+        if seen == 0 {
+            self.inconclusive(
+                "TSF reported no OnPushContext to the harness's own ITfThreadMgrEventSink, so the push cannot reach \
+                 the TIP either (fix note 0007 §6)",
+            );
+        }
+        if st.borrow().sink.is_none() {
+            self.inconclusive("TSF never advised ITextStoreACPSink on the pushed context's store");
+        }
+        self.pushed.push(Pushed { ctx, st, _store: store });
+        k
+    }
+
+    /// Pops the top context of document `doc` (`Pop(0)`). INCONCLUSIVE when the pop fails or TSF reported no
+    /// OnPopContext to the harness.
+    fn pop_context(&mut self, doc: usize) {
+        let before = self.events.borrow().pops;
+        // SAFETY: pops the top context of a document of this thread manager.
+        let r = unsafe { self.docs[doc].dim.Pop(0) }.map_err(|e| hr_text(e.code()));
+        pump();
+        let seen = self.events.borrow().pops - before;
+        self.record(format!(
+            "ITfDocumentMgr::Pop(0) (top context of document {doc}{}): {r:?}; OnPopContext seen by the harness: {seen}",
+            if doc == self.cur {
+                ", the focused one"
+            } else {
+                ", no focus"
+            }
+        ));
+        if r.is_err() {
+            self.inconclusive("ITfDocumentMgr::Pop(0) failed");
+        }
+        if seen == 0 {
+            self.inconclusive(
+                "TSF reported no OnPopContext to the harness's own ITfThreadMgrEventSink, so the pop cannot reach the \
+                 TIP either (fix note 0007 §6)",
+            );
+        }
+    }
+
+    /// From now on the keys go to pushed context `k`, and `text()` and the composition counts are its store's.
+    fn use_pushed(&mut self, k: usize) {
+        self.st = self.pushed[k].st.clone();
+        self.keys.ctx = self.pushed[k].ctx.clone();
+        self.log_mark = self.st.borrow().log.len();
+        self.record(format!(
+            "harness: keys now go to pushed context #{k} (the top of the focused document)"
+        ));
+    }
+
+    /// The application moves its text by `TEXT_MOVE` (every `GetTextExt` rectangle shifts) and reports
+    /// `OnLayoutChange(TS_LC_CHANGE)` outside any lock. Returns how many OnLayoutChange the harness's own layout
+    /// sinks received.
+    fn move_text_and_report_layout(&mut self) -> u32 {
+        let before = self.events.borrow().layouts;
+        let sink = {
+            let mut s = self.st.borrow_mut();
+            s.ext_shift = (s.ext_shift.0 + TEXT_MOVE.0, s.ext_shift.1 + TEXT_MOVE.1);
+            s.sink.clone()
+        };
+        let r = match sink {
+            // SAFETY: TSF's sink; called outside any lock, with no store borrow held.
+            Some(k) => unsafe { k.OnLayoutChange(TS_LC_CHANGE, 1) }.map_err(|e| hr_text(e.code())),
+            None => Err("no store sink".to_string()),
+        };
+        pump();
+        let seen = self.events.borrow().layouts - before;
+        self.record(format!(
+            "application moves its text by {TEXT_MOVE:?} and reports OnLayoutChange(TS_LC_CHANGE): {r:?}; \
+             OnLayoutChange seen by the harness's layout sink: {seen}"
+        ));
+        seen
+    }
+
+    /// C-72: while composing, the window follows the text when the application reports a layout change. A failure
+    /// is recorded; INCONCLUSIVE when TSF delivered the layout change to no sink of the harness.
+    fn expect_window_follows_layout(&mut self, failures: &mut Vec<String>, clause: &str) {
+        let Some(before) = window_rect() else {
+            failures.push(format!(
+                "{clause}: the candidate window shows while composing, before the layout change (C-71)"
+            ));
+            return;
+        };
+        if self.move_text_and_report_layout() == 0 {
+            self.inconclusive(
+                "TSF delivered the application's OnLayoutChange to none of the harness's own ITfTextLayoutSinks, so \
+                 it cannot reach the TIP either (fix note 0007 §6)",
+            );
+        }
+        match window_rect() {
+            None => failures.push(format!(
+                "{clause}: the candidate window stays visible after the layout change (it was at {})",
+                rect_text(&before)
+            )),
+            Some(after) if (after.left, after.top) == (before.left, before.top) => failures.push(format!(
+                "{clause}: the window moves on every layout change: the text moved by {TEXT_MOVE:?}, the window \
+                 stayed at {} (the TIP received no OnLayoutChange on the focused context)",
+                rect_text(&before)
+            )),
+            Some(_) => {}
+        }
+    }
+}
+
+/// `i` then Space after `n`: both eaten, `你` committed in the current document, still one composition in total.
+fn finish_ni(h: &mut Host, failures: &mut Vec<String>, clause: &str) {
+    let i = h.press(VK_I, Route::TestThenDown);
+    if !(i.test_eaten() && i.down_eaten()) {
+        failures.push(format!(
+            "{clause}: TestKeyDown+KeyDown('i') are eaten (the composition goes on)"
+        ));
+    }
+    let sp = h.press(VK_SPACE, Route::TestThenDown);
+    if !sp.down_eaten() {
+        failures.push(format!("{clause}: Space is eaten (commit)"));
+    }
+    if h.text() != "你" {
+        failures.push(format!(
+            "{clause}: `n`, the event, `i` and Space commit 你 in the focused document; it shows {:?}",
+            h.text()
+        ));
+    }
+    if h.starts() != 1 {
+        failures.push(format!(
+            "{clause}: `ni` stays one composition (1 start); got {} start(s): the composition was dropped and \
+             restarted",
+            h.starts()
+        ));
+    }
+}
+
+/// Fix 0007 §6 test 1 (A1). C-58, C-72 (R1): the TIP is activated while a document already has focus, so no focus
+/// event reaches it. Composing `ni`, the application scrolls (its text moves) and reports a layout change: the
+/// candidate window moves. Red before the fix: `activate` advises no layout sink, so the window stays where it was.
+#[test]
+#[ignore = "CI (windows-2025, seam step): needs an interactive desktop with TSF; run with --ignored"]
+fn c58_c72_fix0007_a1_activated_in_a_focused_document_window_follows_layout() {
+    on_sta(|| {
+        let mut h = Host::new(
+            "C-58/C-72 (fix 0007 A1: activated in a focused document, layout change)",
+            Options {
+                activate_after_focus: true,
+                ..Default::default()
+            },
+        );
+        h.watch_events();
+        require_idle_test_true(&mut h);
+        let mut failures = Vec::new();
+        compose_ni(
+            &mut h,
+            Route::TestThenDown,
+            false,
+            &mut failures,
+            "activated in a focused document",
+        );
+        h.expect_window_follows_layout(&mut failures, "C-58 (R1), C-72");
+        h.trace();
+        h.verdict(&failures);
+    });
+}
+
+/// Fix 0007 §6 test 2 (A2). C-58, INV-16 (R1): activated in a focused document, composing `n`, the field becomes a
+/// Password field and the application reports the change (a foreign selection change). `i` is not eaten, nothing is
+/// committed (the inline `n` stays), and the window hides. Red before the fix: without the edit sink no OnEndEdit
+/// reaches the TIP, the policy is not stale, and `i` is eaten.
+#[test]
+#[ignore = "CI (windows-2025, seam step): needs an interactive desktop with TSF; run with --ignored"]
+fn inv16_c58_fix0007_a2_activated_in_a_focused_document_switch_to_password() {
+    on_sta(|| {
+        let mut h = Host::new(
+            "INV-16/C-58 (fix 0007 A2: activated in a focused document, switch to Password)",
+            Options {
+                activate_after_focus: true,
+                ..Default::default()
+            },
+        );
+        let n = h.press(VK_N, Route::TestThenDown);
+        require_routed(&h, &n, "TestKeyDown+KeyDown 'n'");
+        let shown_after_n = window_visible();
+        h.set_scope(vec![IS_PASSWORD.0]);
+        h.foreign_change_or_inconclusive();
+        let mut failures = Vec::new();
+        if !shown_after_n {
+            failures.push("C-71: the candidate window shows for `n` before the switch".to_string());
+        }
+        let i = h.press(VK_I, Route::TestThenDown);
+        if i.test_eaten() || i.down_eaten() {
+            failures.push(format!(
+                "INV-16, C-58 (R1): after a switch to Password while composing, 'i' is not eaten (TestKeyDown {}, \
+                 KeyDown {}): the TIP got no OnEndEdit because activation advised no edit sink",
+                i.test.as_ref().map_or("not sent".to_string(), show_result),
+                show_result(&i.down)
+            ));
+        }
+        if h.text() != "n" {
+            failures.push(format!(
+                "C-62: nothing is committed and the inline text stays: the document is \"n\", got {:?}",
+                h.text()
+            ));
+        }
+        if shown_after_n && window_visible() {
+            failures.push("INV-16: the candidate window hides once the Password scope is seen".to_string());
+        }
+        if !failures.is_empty() && h.scope_queries() == 0 {
+            h.inconclusive(&format!(
+                "TSF never asked the store for GUID_PROP_INPUTSCOPE, so the TIP could not see the Password scope; \
+                 failures were: {failures:?}"
+            ));
+        }
+        h.trace();
+        h.verdict(&failures);
+    });
+}
+
+/// Fix 0007 §6 test 3 (B1). C-61, C-62 (R3): composing `n` in document A, a context is pushed on document B, which
+/// has no focus. The composition goes on (the window stays), and `i` then Space commit 你 in A as one composition.
+/// Red before the fix: `OnPushContext` always calls `focus_lost`, which drops the composition.
+#[test]
+#[ignore = "CI (windows-2025, seam step): needs an interactive desktop with TSF; run with --ignored"]
+fn c61_c62_fix0007_b1_push_on_a_document_without_focus_keeps_the_composition() {
+    on_sta(|| {
+        let mut h = Host::new(
+            "C-61/C-62 (fix 0007 B1: push on a document without focus)",
+            Options {
+                extra_docs: 1,
+                ..Default::default()
+            },
+        );
+        h.watch_events();
+        let n = h.press(VK_N, Route::TestThenDown);
+        require_routed(&h, &n, "TestKeyDown+KeyDown 'n'");
+        let shown = window_visible();
+        h.push_context(1, vec![IS_DEFAULT.0]);
+        let mut failures = Vec::new();
+        if shown && !window_visible() {
+            failures.push(
+                "C-61 (R3): a push on a document without focus leaves the candidate window as it is; it was hidden"
+                    .to_string(),
+            );
+        }
+        finish_ni(&mut h, &mut failures, "C-61, C-62 (R3)");
+        h.trace();
+        h.verdict(&failures);
+    });
+}
+
+/// Fix 0007 §6 test 4 (B2). C-58, C-72 (R2, R3): a context is pushed on document B, which has no focus, while A is
+/// idle. Then `ni` composes in A, and a layout change in A moves the window. Red before the fix: `OnPushContext`
+/// moved the TIP's layout sink to B's new context, so A's layout change does not reach it.
+#[test]
+#[ignore = "CI (windows-2025, seam step): needs an interactive desktop with TSF; run with --ignored"]
+fn c58_c72_fix0007_b2_push_on_a_document_without_focus_keeps_the_sinks() {
+    on_sta(|| {
+        let mut h = Host::new(
+            "C-58/C-72 (fix 0007 B2: sinks stay on the focused document after a push elsewhere)",
+            Options {
+                extra_docs: 1,
+                ..Default::default()
+            },
+        );
+        h.watch_events();
+        require_idle_test_true(&mut h);
+        h.push_context(1, vec![IS_DEFAULT.0]);
+        let mut failures = Vec::new();
+        compose_ni(
+            &mut h,
+            Route::TestThenDown,
+            false,
+            &mut failures,
+            "document A after a push on B",
+        );
+        h.expect_window_follows_layout(&mut failures, "C-58 (R2, R3), C-72");
+        h.trace();
+        h.verdict(&failures);
+    });
+}
+
+/// Fix 0007 §6 test 5, first part (B3, D-2 = yes). C-58, C-72 (R2, R4): a context is pushed on the focused document
+/// and popped again, while idle. `ni` then composes, the window follows a layout change, and Space commits 你. Red
+/// before the fix: `OnPopContext` removed the sinks and nothing advised them on the context now on top.
+#[test]
+#[ignore = "CI (windows-2025, seam step): needs an interactive desktop with TSF; run with --ignored"]
+fn c58_c72_fix0007_b3_push_and_pop_on_the_focused_document_then_layout() {
+    on_sta(|| {
+        let mut h = Host::new(
+            "C-58/C-72 (fix 0007 B3: push and pop on the focused document)",
+            Options::default(),
+        );
+        h.watch_events();
+        require_idle_test_true(&mut h);
+        h.push_context(0, vec![IS_DEFAULT.0]);
+        h.pop_context(0);
+        let mut failures = Vec::new();
+        compose_ni(
+            &mut h,
+            Route::TestThenDown,
+            false,
+            &mut failures,
+            "after a push and pop on the focused document",
+        );
+        h.expect_window_follows_layout(&mut failures, "C-58 (R2, R4), C-72");
+        let sp = h.press(VK_SPACE, Route::TestThenDown);
+        if !sp.down_eaten() || h.text() != "你" {
+            failures.push(format!(
+                "C-61: Space commits 你 after the layout change: eaten={} text {:?}",
+                sp.down_eaten(),
+                h.text()
+            ));
+        }
+        h.trace();
+        h.verdict(&failures);
+    });
+}
+
+/// Fix 0007 §6 test 5, second part (B3, D-2 = yes). C-61, C-62 (R3): document B holds a second context, pushed while
+/// idle. Composing `n` in A, B's top context is popped. The composition goes on (the window stays), and `i` then
+/// Space commit 你 in A as one composition. Red before the fix: `OnPopContext` always calls `focus_lost`.
+#[test]
+#[ignore = "CI (windows-2025, seam step): needs an interactive desktop with TSF; run with --ignored"]
+fn c61_c62_fix0007_b3_pop_on_a_document_without_focus_keeps_the_composition() {
+    on_sta(|| {
+        let mut h = Host::new(
+            "C-61/C-62 (fix 0007 B3: pop on a document without focus)",
+            Options {
+                extra_docs: 1,
+                ..Default::default()
+            },
+        );
+        h.watch_events();
+        require_idle_test_true(&mut h);
+        h.push_context(1, vec![IS_DEFAULT.0]);
+        let n = h.press(VK_N, Route::TestThenDown);
+        require_routed(&h, &n, "TestKeyDown+KeyDown 'n'");
+        let shown = window_visible();
+        h.pop_context(1);
+        let mut failures = Vec::new();
+        if shown && !window_visible() {
+            failures.push(
+                "C-61 (R3): a pop on a document without focus leaves the candidate window as it is; it was hidden"
+                    .to_string(),
+            );
+        }
+        finish_ni(&mut h, &mut failures, "C-61, C-62 (R3)");
+        h.trace();
+        h.verdict(&failures);
+    });
+}
+
+/// Fix 0007 §6 test 6 (guard, expected green before and after the fix). C-62 (R4): composing `n`, a context is
+/// pushed on the focused document. That is a context change: the composition ends without a commit (the inline `n`
+/// stays in the old context's text) and the window hides. Then `ni` + Space compose and commit 你 in the pushed
+/// context, which is now on top.
+#[test]
+#[ignore = "CI (windows-2025, seam step): needs an interactive desktop with TSF; run with --ignored"]
+fn c62_fix0007_guard_push_on_the_focused_document_ends_the_composition() {
+    on_sta(|| {
+        let mut h = Host::new(
+            "C-62 (fix 0007 guard: push on the focused document while composing)",
+            Options::default(),
+        );
+        h.watch_events();
+        let n = h.press(VK_N, Route::TestThenDown);
+        require_routed(&h, &n, "TestKeyDown+KeyDown 'n'");
+        let shown = window_visible();
+        let k = h.push_context(0, vec![IS_DEFAULT.0]);
+        let mut failures = Vec::new();
+        if h.text_of(0) != "n" {
+            failures.push(format!(
+                "C-62 (R4): nothing is committed and the inline text stays in the old context: \"n\", got {:?}",
+                h.text_of(0)
+            ));
+        }
+        if shown && window_visible() {
+            failures
+                .push("C-62 (R4): the candidate window hides when the focused document's context changes".to_string());
+        }
+        h.use_pushed(k);
+        compose_ni(&mut h, Route::TestThenDown, true, &mut failures, "the pushed context");
+        if h.text_of(0) != "n" {
+            failures.push(format!(
+                "C-62: composing in the pushed context leaves the old context's text alone: \"n\", got {:?}",
+                h.text_of(0)
+            ));
         }
         h.trace();
         h.verdict(&failures);
