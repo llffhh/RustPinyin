@@ -1174,6 +1174,37 @@ Coder checkpoint (fix 0006, round 2): the commit that adds this line, 2026-12-28
 - [x] The diff stays within `crates/rpy-tip/src/service.rs` (scope check)
 - [ ] **Manual check (user's PC):** right after Win+Space in Notepad and in a browser, the candidate window follows scrolling
 
+### Audit — fix 0007, Auditor (Fix path step 4), 2026-12-31
+- **Verdict:** PASS on `83bfb0a` (HEAD, the Coder's work committed unchanged on checkpoint `0d96588`). No `coder_feedback.md`. **Regression: pending CI** (conditions below).
+- **Lock / boundary / scope:**
+  - `git diff --stat cf1ed58 -- tests/acceptance` and `git status --porcelain -- tests/acceptance` print nothing.
+  - The working tree is clean and the stash is empty. The reflog after `0d96588` holds only the commit `83bfb0a`.
+  - `git diff --name-status 0d96588..HEAD`: `crates/rpy-tip/src/service.rs` and `task.md` (M).
+  - Every new item is private, so no public interface, error code or protocol changes. There is no manifest or lockfile change, and no file from fix note §4 is touched.
+- **R1–R6 review:**
+  - **R1:** `advise_focused_sinks` runs as the last step of `activate`, after the engine, the policy (stale) and the state are set and the borrow is dropped. Nothing after it can fail, so a failed activation never leaves sinks behind. A failed advise is ignored. With no focus, or an error, nothing is advised, and `OnSetFocus` advises as before. The policy stays stale, so the first key reads the scope (INV-16).
+  - **R2:** `advise_context_sinks` and `unadvise_context_sinks` are unchanged. Taking the cookies ensures each cookie is unadvised once. Every advise site is the top context of the focused document. `deactivate` unadvises first.
+  - **R3 to R5:**
+    - `change_of` is pure. Documents are compared by IUnknown identity.
+    - `Elsewhere` (focus on another document, or no focus while the owner is known) touches nothing: composition, engine, window, policy, Shift detector, the fix 0006 `ended_at_test` record and the sinks all stay.
+    - `Focused` gives `follow_top`: `focus_lost` (C-62), then the sinks and the policy from the new top.
+    - Any `Failed`, an `Absent` owner, or a null `pic` gives `fail_closed`: reset without learning, sinks removed, `policy_stale = true`, so the next key re-reads the policy before eating (R5, INV-16).
+  - **Null vs error:** checked against windows-core 0.101.0. `from_abi` on null gives `Error::empty()` (code S_OK). The wrapper's `.and_then` passes S_FALSE through. So `answer()` maps S_OK or S_FALSE with null to `Absent` and a failing HRESULT to `Failed`, and the unit test covers both.
+  - **Pop:** `pick_top` skips a popped context that `GetTop` still reports, by identity. It then reads `EnumContexts`, bounded to 64 entries, with any error giving `Failed`. Exactly one remaining context is the top, zero means `Absent` (behaves as losing focus), and more than one fails closed.
+  - **R6:** `test_key`, `key_down` and the 0006 rules R1–R7 are unchanged. `focus_lost` clears the same fields as before.
+- **Borrows / re-entrancy:** `context_changed` clones the thread manager out before any COM call. `GetFocus`, `GetDocumentMgr`, `GetTop`, `EnumContexts`, `AdviseSink` and `UnadviseSink` run with no `RefCell` borrow held. `refresh_policy` keeps its existing borrow pattern. Both sinks still run under `guard`, with the poisoned check first (C-68).
+- **Non-blocking (Low):**
+  - After `fail_closed`, no sinks are on any context until the next focus change. R5 accepts this (the policy is stale, so no key is eaten), but layout changes are missed until then.
+  - Whether `ITfContext::GetDocumentMgr` still names the owner inside `OnPopContext` is TSF behaviour that cannot be read from the code. If it answers null, every pop fails closed, and the two B3 tests stay red. CI decides this.
+- **Lint:** `cargo fmt --all -- --check` passes. Windows-target clippy `-p rpy-tip --all-targets -D warnings` passes, both plain and with `--features test-seam`. Portable suites: the Coder's run stands (`service.rs` is `cfg(windows)`). No SAST tool reachable; AI review found no critical or high issue.
+- **CI conditions (windows-2025, on `83bfb0a`):**
+  - The six fix 0007 tests in `tip_tsf_host.rs` pass with `--ignored`: `c58_c72_fix0007_a1_activated_in_a_focused_document_window_follows_layout`, `c61_c62_fix0007_b1_push_on_a_document_without_focus_keeps_the_composition`, `c58_c72_fix0007_b2_push_on_a_document_without_focus_keeps_the_sinks`, `c58_c72_fix0007_b3_push_and_pop_on_the_focused_document_then_layout`, `c61_c62_fix0007_b3_pop_on_a_document_without_focus_keeps_the_composition` and `c62_fix0007_guard_push_on_the_focused_document_ends_the_composition`.
+  - The other `tip_tsf_host` tests pass, the fix 0006 tests and `c58_c59_tip_activated_in_a_focused_document_composes_before_and_after_a_switch` among them.
+  - The full acceptance suite passes (debug and release, excluding `smoke/`), and so do all unit tests, `rpy-tip` and `rpy-broker` included.
+  - The seam step (`broker_c47_read`, `tip_unload`) passes.
+  - An INCONCLUSIVE result does not count as a pass.
+- **Manual check (user's PC):** still open, as listed above.
+
 ## 0.1.2 Coder Notes
 <!-- Append-only: each invocation adds a new Iteration block. -->
 
