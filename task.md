@@ -1080,6 +1080,7 @@ Coder checkpoint (fix 0006, round 2): the commit that adds this line, 2026-12-28
 - **Directory:** `tests/acceptance/`
 - **Baseline:** `1878ca14976de422c8c6a68a2dd30e032a6e9b64` (2026-12-31, design.md revision 6, batch 1; red as expected before coding)
 - **Re-baseline:** `033884fdafe091ab75a7850746957479cbef3b52` (2026-12-31, `engine_script.rs` INV-07/INV-18 property: a commit with a Literal segment learns nothing (C-15); defect reported by the Coder)
+- **Baseline (batch 2, fix 0007):** `cf1ed5806c5fd52fcacbd7deb873b086c98ccddf` (2026-12-31, `tip_tsf_host.rs` fix_notes/0007 §6: A1, A2, B1, B2, B3 push/pop and pop elsewhere red before the fix; the C-62 push guard green; Windows CI seam step, `--ignored`)
 - **Phase 1.5 notes (Reviewer, design.md revision 6, 2026-12-31):**
   - New test binaries: `dict_rev6.rs` (C-27 revision 6, INV-23 portable), `tip_data_share.rs` (C-102 through `rpy_tip::data::load_system`, portable, one data directory per test), `memory_c101.rs` and `memory_c102.rs` (release-only, real data, one test each with the counting allocator in `src/counting.rs`). Changed: `dictc_rev5.rs` and its Rime fixtures (C-96 revision 6), `real_data.rs` (INV-21 closed list of five, INV-23 on `system.rpylex`). `rpy-tip` is now a dev-dependency of `rpy-acceptance` on every target.
   - Stub: `rpy_tip::data::SystemData.simplifier` (always `None` today).
